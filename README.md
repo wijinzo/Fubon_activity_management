@@ -4,6 +4,12 @@ Python backend + HTML/CSS/JavaScript frontend, served by **one Python process**.
 
 The interface and HTML report use English. API routes, JSON keys and raw source data remain unchanged. `localization.py` contains report labels; `static/app.js` contains UI labels. The simplified interface uses blue `#0095b8` and teal `#00a29d`.
 
+## Before development
+
+Read [AI Development Instructions](AI_DEVELOPMENT_GUIDE.md) and [Project Specification](PROJECT_SPEC.md) before making changes.
+
+If you use an AI coding assistant, ask it to read both files first. Tell it your assigned role (A, B or C) and the specific task. It should preserve the existing interfaces, ask about unclear requirements, and coordinate shared-file changes with B before editing them.
+
 ## Development guides
 
 - [中文開發指南](DEVELOPMENT_GUIDE_ZH.md)
