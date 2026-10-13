@@ -1,0 +1,3 @@
+/* Local fonts keep the Chinese interface usable without network access. */
+html[lang="zh-Hant"] body{font-family:"Microsoft JhengHei","PingFang TC","Noto Sans TC","Segoe UI",sans-serif}
+html[lang="zh-Hant"] h1,html[lang="zh-Hant"] h2,html[lang="zh-Hant"] h3{font-family:inherit}

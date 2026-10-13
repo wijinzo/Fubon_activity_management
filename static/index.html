@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Activity Manager</title>
+  <link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/zh.css"><script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <aside class="sidebar">
+    <a class="brand" href="#activities"><span class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 3h14v18H5zM9 8h6M9 12h6M9 16h3"/></svg></span><span>Activity Manager</span></a>
+    <nav aria-label="Main navigation"><a class="nav-link active" href="#activities"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v6H3zM14 15h7v6h-7z"/></svg> Activities</a></nav>
+  </aside>
+  <div class="app-shell">
+    <header class="topbar"><span id="breadcrumb">Activities</span></header>
+    <main id="main" tabindex="-1"><div class="loading-state">Loading…</div></main>
+  </div>
+  <dialog id="modal" aria-labelledby="modal-title"><div id="modal-content"></div></dialog>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+</body></html>
