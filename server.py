@@ -203,7 +203,7 @@ def dispatch(method, path, body):
                 db.execute("INSERT INTO files VALUES (?,?,?,?,?,?,?,?,?)", (fid, aid, name, ALLOWED[ext], len(content), stored, "processing", "", now()))
                 try:
                     handler = a_excel_report.parse_excel if ALLOWED[ext] == "excel" else c_media.extract_media
-                    result = handler(target, {"activity_id": aid, "file_id": fid, "file_name": name})
+                    result = handler(target, {"activity_id": aid, "file_id": fid, "file_name": name, "activity_name": activity["activity_name"]})
                     if not isinstance(result, dict) or not isinstance(result.get("records"), list) or not isinstance(result.get("warnings"), list):
                         raise ValueError("Adapter must return records and warnings arrays")
                     # Savepoint prevents partially imported batches if an adapter returns invalid records.

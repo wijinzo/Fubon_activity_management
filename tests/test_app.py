@@ -76,16 +76,90 @@ class AppTests(unittest.TestCase):
         payload = {"name": "sample.xlsx", "content": base64.b64encode(b"test fixture, not a real workbook").decode()}
         result = self.call(f"/api/activities/{aid}/files", "POST", payload)["json"]
         self.assertEqual(result["records"], [])
-        self.assertEqual(result["files"][0]["status"], "awaiting_adapter")
+        self.assertEqual(result["files"][0]["status"], "error")
         original = self.call("/api/files/" + result["files"][0]["id"])
         self.assertEqual(original["body"], b"test fixture, not a real workbook")
         for name in ("../sample.xlsx", "script.html", "a\\b.xlsx"):
             self.assertTrue(self.call(f"/api/activities/{aid}/files", "POST", {**payload,"name":name})["status"].startswith("400"))
 
+    def test_excel_adapter_filters_activity_and_preserves_source_rows(self):
+        workbook = next(server.ROOT.glob("*.xlsx"))
+        result = server.a_excel_report.parse_excel(workbook, {
+            "activity_id": "act_test",
+            "file_id": "file_test",
+            "file_name": workbook.name,
+            "activity_name": "\u96fb\u5f71\u8ab2\u7a0b",
+        })
+        self.assertTrue(result["records"])
+        self.assertTrue(all(record["source"]["file_id"] == "file_test" for record in result["records"]))
+        self.assertTrue(all(record["source"]["row_number"] > 1 for record in result["records"]))
+        outputs = [record for record in result["records"] if record["category"] == "outputs"]
+        self.assertTrue(any(record["fields"]["participant_count"] == 24 for record in outputs))
+        self.assertNotIn("impact", {record["category"] for record in result["records"]})
+
+    def test_excel_adapter_retains_rows_without_activity_selection(self):
+        workbook = next(server.ROOT.glob("*.xlsx"))
+        result = server.a_excel_report.parse_excel(workbook, {
+            "activity_id": "act_test",
+            "file_id": "file_test",
+            "file_name": workbook.name,
+        })
+        self.assertTrue(result["records"])
+
+    def test_excel_adapter_detects_renamed_sheet_and_late_header(self):
+        workbook_data = {
+            "Renamed worksheet": [
+                (1, {0: "Monthly activity report"}),
+                (2, {}),
+                (3, {
+                    0: "活動名稱", 1: "活動日期", 2: "人員名稱", 3: "人力類別",
+                    4: "工時", 5: "人數", 6: "小計",
+                }),
+                (4, {
+                    0: "Excel activity", 1: 43073, 2: "Instructor",
+                    3: "外部人力", 4: 2, 5: 1, 6: 2,
+                }),
+            ],
+        }
+        with patch.object(server.a_excel_report, "_read_sheets", return_value=workbook_data):
+            result = server.a_excel_report.parse_excel("fixture.xlsx", {
+                "activity_id": "act_test",
+                "file_id": "file_test",
+                "file_name": "fixture.xlsx",
+                "activity_name": "Different web activity",
+            })
+        self.assertEqual(len(result["records"]), 1)
+        record = result["records"][0]
+        self.assertEqual(record["category"], "inputs")
+        self.assertEqual(record["source"]["sheet_name"], "Renamed worksheet")
+        self.assertEqual(record["source"]["row_number"], 4)
+        self.assertEqual(record["fields"]["working_hours"], 2)
+        self.assertTrue(any("all recognized worksheet rows were retained" in warning for warning in result["warnings"]))
+
+    def test_report_has_four_columns_and_excludes_pending_records(self):
+        report = server.a_excel_report.render_report(
+            {"activity_name": "Test", "project_name": "", "activity_date": "", "is_demo": 0},
+            [
+                {"category": "outputs", "title": "Confirmed output", "fields": {"participant_count": 3},
+                 "source": {"label": "Sample sheet, row 2"}, "review_status": "confirmed"},
+                {"category": "impact", "title": "Pending impact", "fields": {"evaluation_method": "interview"},
+                 "source": {}, "review_status": "pending_review"},
+                {"category": "observations", "title": "Hidden observation", "fields": {"content_description": "Text"},
+                 "source": {}, "review_status": "confirmed"},
+            ],
+        )
+        self.assertEqual(report.count('<section class="column '), 4)
+        self.assertIn("Stakeholders (利害關係人)", report)
+        self.assertIn("Impact (衝擊)", report)
+        self.assertIn("Confirmed output", report)
+        self.assertNotIn("Pending impact", report)
+        self.assertNotIn("Hidden observation", report)
+
     def test_adapter_contract_and_atomic_failure(self):
         aid = self.new_activity()
         payload = {"name": "sample.png", "content": base64.b64encode(b"test").decode()}
         def adapter(path, context):
+            self.assertEqual(context["activity_name"], "Test activity")
             return {"records": [self.record(source={"file_id":context["file_id"],"label":"Image text"})], "warnings":[]}
         with patch.object(server.c_media, "extract_media", adapter):
             result = self.call(f"/api/activities/{aid}/files", "POST", payload)["json"]
