@@ -1,5 +1,7 @@
 # Activity Manager Development Guide
 
+Workspace v0.1 adds the five-section UI in `static/workspace.js` / `static/workspace.css` and summaries in `workspace.py`. Read [WORKSPACE_SPEC.md](WORKSPACE_SPEC.md) before the older starter details below. A/C entry points are unchanged. Restart Python to apply additive database updates. Media AI remains C's integration task.
+
 This project uses one workspace per activity. Records are organized into Stakeholders, Inputs, Outputs and Impact, then reviewed before inclusion in a report. The interface, report labels and JSON keys are in English; source data retains its original language.
 
 A owns Excel conversion and reports, B owns the application, and C owns image and media extraction. **Start with one verifiable data path per person, then expand.** This is the current implementation framework, not a statement of finalized client requirements.
@@ -58,7 +60,7 @@ Upload a file → B saves the original
 
 Implemented: activity management, file storage, manual records, confirmation, HTML reports and JSON export.
 
-Not implemented: automatic Excel parsing and Gemini extraction. Both extraction functions currently return empty `records` with a not-connected warning. The sample activity is synthetic, not an analysis of uploaded files.
+Implemented: local `.xlsx` parsing for the agreed personnel input, capital input and activity output header layouts. Not implemented: Gemini/media extraction. The sample activity is synthetic, not an analysis of uploaded files.
 
 ## 4 Activities and records
 
@@ -189,7 +191,7 @@ B stores all extracted records as `pending_review`. If any record in a batch is 
 
 1. Select one authorized workbook and one clearly identified activity. Create a mapping from sheet and original column to category, JSON key and type.
 2. Implement that layout. Handle blanks, merged cells and numeric/text differences, and preserve sheet and row references.
-3. If the workbook contains multiple activities, do not import everything into the selected activity. The current context has no activity name or row filter; agree on an explicit selection flow with B first.
+3. Treat one uploaded workbook as one analysis scope. Import every recognized row and preserve its source activity name, date, worksheet and row. Do not use the file name or workspace title as a row filter.
 4. Deliver the test file, expected output, test results and supported scope before expanding to other layouts.
 5. Extend the existing report template. Include only confirmed records in the four report categories and HTML-escape all external text.
 
@@ -207,7 +209,7 @@ Choose the Gemini SDK, model and usage limits against its official documentation
 
 First use a test adapter that returns fixed, clearly labeled test records to verify upload → display → edit → confirm → report. Then replace it with A's and C's implementations independently; integration does not need to wait for both.
 
-When real extraction is connected, update the upload dialog, file statuses and warnings so the UI no longer incorrectly says it is not connected.
+When another extraction path is connected, update only that path's dialog, statuses and warnings. Excel is connected; media extraction still reports that it is not connected.
 
 ## 8 Collaboration and integration
 

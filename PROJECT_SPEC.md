@@ -1,5 +1,7 @@
 # Activity Manager Implementation Specification
 
+**Active workspace update (2026-10-16):** Read [WORKSPACE_SPEC.md](WORKSPACE_SPEC.md) for Overview, Data, Evidence, Review and Report, additive database changes and new APIs. It supersedes this baseline where workspace behavior differs. Adapter signatures and scalar field conventions below remain in use.
+
 Baseline date: 2026-10-13. This specification describes the English local starter application and the integration contract for roles A, B and C. It is an implementation agreement, not a confirmed client requirements document.
 
 **Current** means implemented in the inspected starter. **Required for adapter delivery** means behavior A or C must implement and verify. **Future decision** means not implemented or agreed for this task; do not build it automatically.
@@ -15,12 +17,12 @@ Current workflow: one activity → upload or manual records → review → confi
 | Manual record creation, editing and confirmation | Current |
 | HTML report preview and download | Current |
 | Full activity JSON export | Current |
-| Excel extraction | Placeholder owned by A |
+| Excel extraction for the agreed `.xlsx` layouts | Current, owned by A |
 | Image, audio and video extraction | Placeholder owned by C |
 | SROI valuation, causal analysis, RAG, MCP | Out of scope |
 | Login, public hosting, multi-user service, background queue | Future decision |
 
-Uploading a file currently saves it but does not parse Excel or call an AI service. Sample records are synthetic and must stay distinguishable from real results.
+Uploading a supported `.xlsx` file saves the original and synchronously extracts recognized rows. Media uploads are saved but do not call an AI service. Sample records are synthetic and must stay distinguishable from real results.
 
 ## 2 Runtime and ownership
 
@@ -42,7 +44,7 @@ A and C return data to B; they do not persist records, assign system IDs or run 
 
 ## 3 Data model
 
-One activity has many records and many files. Each record has exactly one category and a source object. A single file may produce multiple records.
+One activity workspace is one analysis scope and has many records and files. An Excel workbook may contain several named activities inside that scope. Each record has exactly one category and a source object. A single file may produce multiple records.
 
 | Table | Stored columns |
 |---|---|
@@ -72,7 +74,7 @@ The following are agreed default fields. Most text-field types are presentation 
 | Category | Fields and intended types |
 |---|---|
 | `stakeholders` | `personnel_type`, `personnel_role`, `participant_group`, `organization_name`: text or null |
-| `inputs` | `contribution_stage`, `personnel_type`, `personnel_role`, `resource_item`, `resource_unit`: text or null; `personnel_count`: integer or null; `working_hours`, `total_person_hours`, `resource_quantity`: number or null |
+| `inputs` | `contribution_stage`, `personnel_type`, `personnel_role`, `resource_item`, `resource_unit`, `notes`: text or null; `personnel_count`: integer or null; `working_hours`, `total_person_hours`, `resource_quantity`: number or null |
 | `outputs` | `participant_group`, `organization_name`: text or null; `participant_count`: integer or null; `activity_duration_hours`: number or null |
 | `impact` | `evaluation_method`, `quantitative_results`, `evaluation_notes`, `evidence_reference`: text or null |
 | `observations` | `content_description`: text or null |
@@ -216,6 +218,7 @@ Record lifecycle:
 New manual / extracted record → pending_review
 Human confirms               → confirmed
 Edit title or fields         → pending_review
+Delete record                → permanently removed; original upload retained
 ```
 
 Record edits preserve original category and source. Updating `fields` replaces the entire object. File status is not recomputed when all its records become confirmed.
@@ -257,16 +260,17 @@ Owned by B. Successful mutations generally return the complete activity object. 
 | POST | `/api/activities/{id}/records` | Create a record |
 | PATCH | `/api/records/{id}` | Update title or fields, reset confirmation |
 | POST | `/api/records/{id}/confirm` | Confirm; use body `{}` |
+| DELETE | `/api/records/{id}` | Permanently delete one record; original upload remains |
 | GET | `/api/files/{id}` | Download original file bytes |
 | GET | `/api/activities/{id}/report` | HTML preview; `?download=1` enables attachment |
 | GET | `/api/activities/{id}/export` | Full activity JSON attachment |
 | POST | `/api/demo` | Create or retrieve synthetic sample; use body `{}` |
 
-There are no deletion endpoints, reprocessing endpoints or background-job endpoints.
+There are no activity/file deletion, reprocessing or background-job endpoints.
 
 ## 10 Acceptance criteria
 
-Existing `tests/test_app.py` checks CRUD, review reset, persistence, invalid inputs, unconnected uploads, import rollback, English UI, origin/host checks and HTML escaping. It does not prove a future adapter's extraction accuracy.
+Existing `tests/test_app.py` checks CRUD and deletion, review reset, persistence, invalid inputs, whole-workbook Excel mapping, option-list exclusion, import rollback, English UI, origin/host checks and HTML escaping. It does not establish universal Excel extraction accuracy.
 
 Required for delivery of a changed adapter:
 
@@ -289,11 +293,11 @@ For A, declare the exact tested workbook layouts; do not claim universal Excel c
 
 These are not automatic implementation tasks:
 
-- A workbook may contain multiple activities. Current context cannot express activity selection; coordinate with B before importing ambiguous data.
+- The agreed rule is one workbook per analysis scope. All recognized rows are imported and preserve their source activity name/date; there is no per-activity selection flow.
 - Empty extraction currently looks like not-connected. B must agree on any new no-result status and UI wording.
 - Parsing runs synchronously in the request and database context. Slow media calls block the local service. Timeouts are needed for live calls; long jobs require an agreed background design.
 - No deduplication or retry/reprocessing workflow exists. Repeated uploads can create duplicate records.
-- UI upload notices still describe unconnected adapters. Update them honestly when B integrates working extraction.
+- Media upload notices still describe an unconnected adapter; Excel upload text describes whole-workbook extraction.
 - No production authentication, file malware scanning or shared-user isolation exists. Keep the server on loopback.
 - External SDKs, model selection, privacy approval and live-call budget remain integration decisions.
 

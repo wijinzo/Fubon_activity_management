@@ -1,0 +1,297 @@
+'use strict';
+// Workspace presentation layer. Existing A/C adapter and record APIs remain usable.
+Object.assign(LABELS, {organization_name:'Organization / school', reporting_period:'Reporting period',
+  content_description:'Description / transcript', excluded:'Excluded', no_records:'No records extracted', saved:'Saved'});
+const workspaceTabs = ['overview','data','evidence','review','report'];
+let workspacePage = 'overview', workspaceActivityId = null;
+let dataQuery = '', dataStatus = 'active', dataSort = 'source', dataView = 'table', dataGroup = 'default', dataPage = 0;
+let reviewQueue = 'pending', evidenceQuery = '', listStatus = 'all';
+let overviewScope = 'all';
+const pageSize = 50, customColumns = {}, rawCache = new Map();
+const groupPendingState = new Map();
+let rawFile = null, rawSheet = '', rawPage = 0;
+const rawSelected = new Set();
+const fmt = value => present(value) ? (typeof value==='number' ? value.toLocaleString('en-US',{maximumFractionDigits:2}) : esc(value)) : '<span class="null-value">Not provided</span>';
+const nativeOpenModal = openModal;
+openModal = (title,content) => { modal.classList.remove('detail-drawer','raw-dialog'); nativeOpenModal(title,content); };
+const nativeBadge = badge;
+badge = status => ({excluded:'<span class="badge outline">Excluded</span>',saved:'<span class="badge green">Saved</span>',no_records:'<span class="badge amber">No records extracted</span>'}[status] || nativeBadge(status));
+
+activityForm = function(edit=false) {
+  const a=edit?activity:{};
+  openModal(edit?'Activity details':'New activity',`<form id="activity-form">${field('activity_name',a.activity_name,'text',true)}<div class="form-grid">${field('project_name',a.project_name)}${field('organization_name',a.organization_name)}${field('reporting_period',a.reporting_period)}${field('activity_date',a.activity_date,'date')}</div>${field('notes',a.notes,'long')}${actionsFooter(edit?'Save changes':'Create activity')}</form>`);
+  $('#activity-form').onsubmit=e=>{e.preventDefault();formSubmit(e.target,async fd=>{activity=await api(edit?`/activities/${a.id}`:'/activities',edit?'PATCH':'POST',Object.fromEntries(fd));modal.close();if(edit)renderWorkspace();else location.hash=`activity/${activity.id}/overview`;toast('Activity saved.');});};
+};
+
+renderList = function() {
+  $('#breadcrumb').textContent='Activities';
+  const pending=activities.reduce((sum,a)=>sum+a.pending_count,0);
+  main.innerHTML=`<div class="page-heading"><div><span class="eyebrow">Workspace</span><h1>Activities</h1><p>${activities.length} activities · ${pending} records pending review</p></div><button class="btn primary" data-action="new">${icon('plus')} New activity</button></div><section class="panel"><div class="data-toolbar"><div class="search">${icon('search')}<input id="activity-search" type="search" aria-label="Search activities" placeholder="Search activity, project or organization"></div><select id="list-status" aria-label="Filter activity status"><option value="all">All statuses</option><option value="draft">Draft</option><option value="review">In review</option><option value="ready">Reviewed</option></select><button class="btn text" data-action="demo">Open sample</button></div><div id="activity-list"></div></section>`;
+  $('#list-status').value=listStatus;
+  $('#activity-search').oninput=e=>listRows(e.target.value);
+  $('#list-status').onchange=e=>{listStatus=e.target.value;listRows($('#activity-search').value);};
+  listRows('');
+};
+listRows = function(query) {
+  const rows=activities.filter(a=>[a.activity_name,a.project_name,a.organization_name,a.reporting_period].join(' ').toLowerCase().includes(query.toLowerCase())).filter(a=>listStatus==='all'||(listStatus==='draft'?!a.record_count:listStatus==='review'?a.pending_count>0:a.record_count>0&&!a.pending_count));
+  $('#activity-list').innerHTML=rows.length?`<div class="table-scroll"><table class="dense-table"><thead><tr><th>Activity / project</th><th>Organization</th><th>Period</th><th>Files</th><th>Records</th><th>Review</th><th>Updated</th></tr></thead><tbody>${rows.map(a=>`<tr class="activity-row" data-activity-id="${a.id}" tabindex="0" role="link" aria-label="Open ${esc(a.activity_name)}"><td><strong>${esc(a.activity_name)}</strong>${a.is_demo?'<span class="badge outline">Sample</span>':''}<span class="subtext">${esc(a.project_name||'Not provided')}</span></td><td>${fmt(a.organization_name)}</td><td>${fmt(a.reporting_period||a.activity_date)}</td><td>${a.file_count}</td><td>${a.record_count}</td><td>${a.pending_count?`<span class="badge amber">${a.pending_count} pending</span>`:a.record_count?'<span class="badge green">Reviewed</span>':'<span class="badge outline">Draft</span>'}</td><td>${esc(new Date(a.updated_at).toLocaleDateString('en-GB'))}</td></tr>`).join('')}</tbody></table></div>`:empty('No activities found','Create an activity or change your filters.');
+};
+function empty(title,text='') { return `<div class="empty-state"><div class="empty-symbol">${icon('folder')}</div><h3>${esc(title)}</h3>${text?`<p>${esc(text)}</p>`:''}</div>`; }
+function metricCard(name,value,note='') {return `<div class="metric-card"><span>${esc(name)}</span><strong>${fmt(value)}</strong>${note?`<small>${esc(note)}</small>`:''}</div>`;}
+function scopeRecords() {return activity.records.filter(r=>r.review_status!=='excluded');}
+function queueMatches(record) {
+  if(record.review_status==='excluded')return false;
+  if(reviewQueue==='pending')return record.review_status==='pending_review';
+  if(reviewQueue==='all')return record.review_status==='pending_review'||record.issues?.length;
+  return record.issues?.some(issue=>issue.kind===reviewQueue);
+}
+function filteredRecords() {
+  let records=activity.records.filter(r=>workspacePage==='review'?queueMatches(r):(currentCategory==='all'||r.category===currentCategory));
+  if(workspacePage!=='review')records=records.filter(r=>dataStatus==='all'||(dataStatus==='active'?r.review_status!=='excluded':r.review_status===dataStatus));
+  records=records.filter(r=>[r.title,r.category,...Object.values(r.fields),...Object.values(r.source)].join(' ').toLowerCase().includes(dataQuery.toLowerCase()));
+  if(dataSort==='title')records.sort((a,b)=>a.title.localeCompare(b.title));
+  if(dataSort==='organization')records.sort((a,b)=>String(a.fields.organization_name||'').localeCompare(String(b.fields.organization_name||'')));
+  if(dataSort==='updated')records.sort((a,b)=>b.updated_at.localeCompare(a.updated_at));
+  return records;
+}
+categoryRecords = () => filteredRecords().slice(dataPage*pageSize,(dataPage+1)*pageSize);
+function tableColumns() {
+  if(customColumns[currentCategory])return customColumns[currentCategory];
+  return ({stakeholders:['participant_group','organization_name','personnel_role'],inputs:['personnel_type','personnel_count','working_hours','total_person_hours','resource_item','resource_quantity'],outputs:['participant_group','organization_name','participant_count','activity_duration_hours'],impact:['evaluation_method','quantitative_results','evidence_reference'],observations:['content_description'],all:['organization_name','participant_group']})[currentCategory]||[];
+}
+function recordRow(record,columns) {
+  const problems=record.issues?.length||0;
+  return `<tr><td class="select-cell"><input type="checkbox" data-select-record data-id="${record.id}" aria-label="Select ${esc(record.title)}" ${selectedRecordIds.has(record.id)?'checked':''}></td><td class="record-name"><button class="cell-link" data-work="detail" data-id="${record.id}">${esc(record.title)}</button><span class="subtext">${esc(record.source.activity_name||label(record.category))}${problems?` · <button class="issue-link" data-work="detail" data-id="${record.id}">${problems} review hint${problems===1?'':'s'}</button>`:''}</span></td>${columns.map(key=>`<td><button class="cell-edit" data-work="inline" data-id="${record.id}" data-field="${key}" aria-label="Edit ${esc(label(key))} for ${esc(record.title)}">${fmt(displayValue(key,record.fields[key]))}</button></td>`).join('')}<td>${badge(record.review_status)}</td><td class="source-cell"><button class="source-link" data-work="detail" data-id="${record.id}">${esc(record.source.label||'Manual entry')}</button><small>${record.evidence_ids.length} linked evidence</small></td><td><button class="btn icon-btn" data-work="detail" data-id="${record.id}" aria-label="Open ${esc(record.title)}">${icon('arrow')}</button></td></tr>`;
+}
+function recordsTable(records) {
+  const columns=tableColumns();
+  return `<div class="table-scroll"><table class="dense-table data-table"><thead><tr><th class="select-cell">Select</th><th>Record</th>${columns.map(key=>`<th>${esc(label(key))}</th>`).join('')}<th>Status</th><th>Source / evidence</th><th><span class="sr-only">Details</span></th></tr></thead><tbody>${records.map(r=>recordRow(r,columns)).join('')}</tbody></table></div>`;
+}
+function groupedRecords(records) {
+  const groups=new Map();
+  for(const r of records) {
+    const key=dataGroup==='organization'?r.fields.organization_name||'Organization not provided':dataGroup==='activity'?recordActivity(r):currentCategory==='all'?label(r.category):groupTitle(r);
+    if(!groups.has(key))groups.set(key,[]);groups.get(key).push(r);
+  }
+  return [...groups].map(([title,rows])=>{
+    const key=[activity.id,currentCategory,title].join(':::');
+    const pending=rows.filter(r=>r.review_status!=='confirmed').length;
+    if(groupPendingState.get(key)>0&&!pending)expandedGroupKeys.delete(key);
+    groupPendingState.set(key,pending);
+    if(groupsToOpen.delete(key))expandedGroupKeys.add(key);
+    return `<details class="record-group" data-group-key="${esc(key)}" ${expandedGroupKeys.has(key)?'open':''}><summary><span><strong>${esc(title)}</strong><small>${esc(groupDescription(rows[0].category,rows))}</small></span><span class="group-meta">${rows.length} records · ${pending?`${pending} pending`:'Confirmed'}</span></summary>${recordsTable(rows)}</details>`;
+  }).join('');
+}
+function bulkToolbar() {
+  return `<div class="batch-toolbar"><label class="select-all"><input type="checkbox" data-select-all aria-label="Select all visible records"> Select page</label><span class="selection-count" aria-live="polite">0 selected</span><button class="btn small soft" data-action="confirm-selected" disabled>${icon('check')} Confirm</button><button class="btn small" data-action="reopen-selected" disabled>${icon('review')} Return to review</button><button class="btn small" data-work="batch-edit" disabled>Edit selected</button><button class="btn small" data-work="exclude" disabled>Exclude</button><button class="btn small danger-text" data-action="delete-selected" disabled>${icon('trash')} Delete</button></div>`;
+}
+function dataBody() {
+  const all=filteredRecords();
+  dataPage=Math.min(dataPage,Math.max(0,Math.ceil(all.length/pageSize)-1));
+  const page=categoryRecords();
+  return `<div class="data-toolbar"><div class="search">${icon('search')}<input id="record-query" type="search" aria-label="Search records" placeholder="Search records, values or sources" value="${esc(dataQuery)}"></div>${workspacePage!=='review'?`<select id="data-status" aria-label="Review status">${[['active','Active records'],['all','All statuses'],['pending_review','Pending review'],['confirmed','Confirmed'],['excluded','Excluded']].map(([value,text])=>`<option value="${value}" ${dataStatus===value?'selected':''}>${text}</option>`).join('')}</select>`:''}<select id="data-sort" aria-label="Sort records">${[['source','Source order'],['title','Record name'],['organization','Organization'],['updated','Recently updated']].map(([value,text])=>`<option value="${value}" ${dataSort===value?'selected':''}>${text}</option>`).join('')}</select><button class="btn small" data-work="columns">Columns</button><div class="view-switch" aria-label="Data view"><button class="${dataView==='table'?'active':''}" data-work="view" data-value="table" aria-pressed="${dataView==='table'}">Table</button><button class="${dataView==='grouped'?'active':''}" data-work="view" data-value="grouped" aria-pressed="${dataView==='grouped'}">Grouped</button></div></div>${dataView==='grouped'?`<div class="group-controls"><label for="data-group">Group by</label><select id="data-group"><option value="default">Category default</option><option value="organization">Organization / school</option><option value="activity">Source activity</option></select></div>`:''}${bulkToolbar()}<div class="table-content">${page.length?(dataView==='table'?recordsTable(page):groupedRecords(page)):empty('No matching records',workspacePage==='review'?'Nothing in this review queue.':'Upload a file, add a record or change your filters.')}</div><div class="pagination"><span>${all.length?dataPage*pageSize+1:0}–${Math.min((dataPage+1)*pageSize,all.length)} of ${all.length} records</span><div class="actions"><button class="btn small" data-work="page" data-value="-1" ${dataPage?'':'disabled'}>Previous</button><span>Page ${dataPage+1} of ${Math.max(1,Math.ceil(all.length/pageSize))}</span><button class="btn small" data-work="page" data-value="1" ${(dataPage+1)*pageSize<all.length?'':'disabled'}>Next</button></div></div>`;
+}
+function overviewPanel() {
+  const s=activity.summary, active=scopeRecords(), confirmed=active.filter(r=>r.review_status==='confirmed');
+  const selected=overviewScope==='all'?active:confirmed;
+  const categories=Object.entries(s.categories);
+  const all=overviewScope==='all', scopeLabel=all?'All active records · includes pending review':'Confirmed records only';
+  return `
+    <div class="scope-toolbar"><span>${scopeLabel}</span><label for="overview-scope">Summary scope</label><select id="overview-scope"><option value="all" ${all?'selected':''}>All active records</option><option value="confirmed" ${all?'':'selected'}>Confirmed only</option></select></div>
+    <div class="metrics">
+      ${metricCard('Participant attendances',all?s.recorded_participant_attendances:s.participant_attendances,scopeLabel)}
+      ${metricCard('Personnel hours',all?s.recorded_personnel_hours:s.personnel_hours,'Person-hours · '+(all?'all active':'confirmed only'))}
+      ${metricCard('Organizations',all?s.recorded_organization_count:s.organization_count,all?'Across active records':'Across confirmed records')}
+      ${metricCard('Supporting files',activity.files.length,'Original files retained')}
+    </div>
+    <div class="overview-grid">
+      <section class="panel overview-section"><div class="section-head"><h2>Data by category</h2><a class="text-link" href="#activity/${activity.id}/data">Open data ${icon('arrow')}</a></div>
+        <table class="dense-table"><thead><tr><th>Category</th><th>Total</th><th>Confirmed</th><th>Progress</th></tr></thead><tbody>${categories.map(([c,v])=>`<tr><td><button class="cell-link" data-work="category-link" data-value="${c}">${label(c)}</button></td><td>${v.total}</td><td>${v.confirmed}</td><td><progress value="${v.confirmed}" max="${v.total||1}" aria-label="${label(c)} confirmation"></progress></td></tr>`).join('')}</tbody></table>
+        ${!s.categories.impact.confirmed?'<p class="section-note">No confirmed impact data provided.</p>':''}
+      </section>
+      <section class="panel overview-section"><div class="section-head"><h2>Review progress</h2><a class="text-link" href="#activity/${activity.id}/review">Review ${icon('arrow')}</a></div>
+        <div class="progress-number">${active.length?Math.round(100*confirmed.length/active.length):0}<small>% confirmed</small></div><progress value="${confirmed.length}" max="${active.length||1}" aria-label="Review completion"></progress>
+        <div class="review-stats"><span><strong>${s.pending_count}</strong> pending</span><span><strong>${s.attention_count}</strong> with review hints</span><span><strong>${s.excluded_count}</strong> excluded</span></div>
+        <div class="coverage"><strong>${s.field_coverage===null?'Not available':s.field_coverage+'%'} field coverage</strong><p>Suggested fields populated. These are provisional review hints, not client-required completeness.</p></div>
+      </section>
+      <section class="panel overview-section"><h2>Participant attendances by organization</h2>${barChart(selected.filter(r=>r.category==='outputs'),'organization_name','participant_count')}</section>
+      <section class="panel overview-section"><h2>Personnel hours by type</h2>${barChart(selected.filter(r=>r.category==='inputs'),'personnel_type','total_person_hours')}</section>
+    </div>
+    <section class="panel overview-section"><div class="section-head"><h2>Activity information</h2><button class="btn small" data-action="edit-activity">${icon('edit')} Edit</button></div><dl class="info-grid">${[['Project',activity.project_name],['Organization',activity.organization_name],['Reporting period',activity.reporting_period||activity.activity_date],['Description',activity.notes]].map(([key,value])=>`<div><dt>${key}</dt><dd>${fmt(value)}</dd></div>`).join('')}</dl></section>`;
+}
+function barChart(records,groupKey,valueKey) {
+  const groups=new Map();
+  for(const record of records) {
+    const value=record.fields[valueKey];if(typeof value!=='number')continue;
+    const key=displayValue(groupKey,record.fields[groupKey])||'Not provided';groups.set(key,(groups.get(key)||0)+value);
+  }
+  const sorted=[...groups].sort((a,b)=>b[1]-a[1]).slice(0,8), max=Math.max(...sorted.map(([,v])=>v),1);
+  return sorted.length?`<div class="bar-chart">${sorted.map(([key,value])=>`<div class="bar-row"><span>${esc(key)}</span><div class="bar-track"><div style="width:${100*value/max}%"></div></div><strong>${fmt(value)}</strong></div>`).join('')}</div><p class="section-note">${overviewScope==='all'?'All active records':'Confirmed records only'} · ${label(valueKey)}${groups.size>8?' · Top 8 groups':''}</p>`:'<p class="chart-empty">No numeric data in the selected scope.</p>';
+}
+function reviewPanel() {
+  const queues=[['pending','Pending review'],['missing','Missing fields'],['duplicate','Possible duplicates'],['conflict','Conflicting values'],['ai','Media extractions'],['evidence','Missing evidence']];
+  return `<div class="review-layout"><aside class="panel queue-list"><h2>Review queues</h2>${queues.map(([key,title])=>{const count=scopeRecords().filter(r=>key==='pending'?r.review_status==='pending_review':r.issues?.some(i=>i.kind===key)).length;return `<button class="queue ${reviewQueue===key?'active':''}" data-work="queue" data-value="${key}" aria-pressed="${reviewQueue===key}"><span>${title}</span><span>${count}</span></button>`;}).join('')}<div class="queue-divider"></div><a class="queue" href="#activity/${activity.id}/evidence"><span>Import / processing issues</span><span>${activity.files.filter(f=>['error','no_records','awaiting_adapter'].includes(f.status)||f.warning).length}</span></a></aside><section class="panel"><div class="section-head review-title"><h2>${queues.find(([key])=>key===reviewQueue)?.[1]||'Review'}</h2><span class="muted">Hints require human judgment</span></div>${dataBody()}</section></div>`;
+}
+function evidencePanel() {
+  const files=activity.files.filter(f=>f.name.toLowerCase().includes(evidenceQuery.toLowerCase()));
+  return `<section class="panel"><div class="data-toolbar"><div class="search">${icon('search')}<input id="evidence-query" type="search" placeholder="Search files" aria-label="Search evidence files" value="${esc(evidenceQuery)}"></div><button class="btn" data-action="upload-excel">${icon('file')} Upload Excel</button><button class="btn primary" data-action="upload-media">${icon('upload')} Upload evidence</button></div><div class="table-scroll"><table class="dense-table"><thead><tr><th>File</th><th>Status</th><th>Records</th><th>Uploaded</th><th>Actions</th></tr></thead><tbody>${files.map(f=>{const rows=activity.records.filter(r=>r.source.file_id===f.id||r.evidence_ids.includes(f.id));return `<tr><td><div class="file-title">${icon(f.kind==='excel'?'file':f.kind==='media'?'image':'folder')}<div><strong>${esc(f.name)}</strong><span class="subtext">${esc(f.kind)} · ${(f.size/1024).toFixed(1)} KB</span></div></div>${f.warning?`<details class="file-details"><summary>Processing details</summary><p>${esc(f.warning)}</p></details>`:''}</td><td>${badge(f.status)}</td><td>${rows.length}</td><td>${esc(new Date(f.created_at).toLocaleDateString('en-GB'))}</td><td><div class="actions">${f.name.toLowerCase().endsWith('.xlsx')?`<button class="btn small" data-work="raw" data-id="${f.id}">Raw data / mapping</button>`:''}<button class="btn small" data-work="evidence-detail" data-id="${f.id}">Open</button><a class="btn small" href="/api/files/${f.id}" aria-label="Download ${esc(f.name)}">${icon('download')}</a></div></td></tr>`;}).join('')}</tbody></table></div>${files.length?'':empty('No source files','Upload an Excel workbook or supporting evidence.')}</section>`;
+}
+function reportPanel() {
+  return `<div class="report-tools"><span class="muted">${activity.summary.confirmed_count} confirmed report records · ${activity.summary.pending_count} pending</span><div class="actions"><a class="btn" href="/api/activities/${activity.id}/export">${icon('download')} JSON</a><button class="btn" data-work="print">Print / Save PDF</button><a class="btn primary" href="/api/activities/${activity.id}/report?download=1">${icon('download')} Download HTML</a></div></div><iframe class="report-frame" title="Confirmed activity report" src="/api/activities/${activity.id}/report" sandbox="allow-same-origin allow-modals"></iframe>`;
+}
+renderWorkspace = function() {
+  rememberExpandedGroups();
+  const scroll=window.scrollY;
+  if(workspaceActivityId!==activity.id) {
+    workspaceActivityId=activity.id;selectedRecordIds.clear();dataQuery='';dataStatus='active';dataPage=0;currentCategory='all';rawCache.clear();
+  }
+  const requested=location.hash.split('/')[2];
+  workspacePage=workspaceTabs.includes(requested)?requested:'overview';
+  const valid=new Set(activity.records.map(r=>r.id));for(const id of selectedRecordIds)if(!valid.has(id))selectedRecordIds.delete(id);
+  const s=activity.summary;
+  $('#breadcrumb').textContent=`Activities / ${activity.activity_name} / ${label(workspacePage)}`;
+  main.innerHTML=`<a class="back-link" href="#activities">${icon('back')} Activities</a><div class="page-heading workspace-heading"><div><div class="title-line"><h1>${esc(activity.activity_name)}</h1>${activity.is_demo?'<span class="badge outline">Sample data</span>':''}<span class="badge ${s.pending_count?'amber':'green'}">${!s.record_count?'Draft':s.pending_count?'In review':'Reviewed'}</span></div><p>${esc(activity.project_name||'Project not provided')} · ${esc(activity.reporting_period||activity.activity_date||'Period not provided')}</p></div><div class="actions"><button class="btn" data-action="edit-activity">${icon('edit')} Edit</button><button class="btn primary" data-action="upload-excel">${icon('upload')} Import Excel</button></div></div><nav class="workspace-nav" aria-label="Activity workspace">${workspaceTabs.map(tab=>`<a class="${workspacePage===tab?'selected':''}" href="#activity/${activity.id}/${tab}" ${workspacePage===tab?'aria-current="page"':''}>${label(tab)}${tab==='review'&&s.pending_count?`<span class="count">${s.pending_count}</span>`:''}</a>`).join('')}</nav><div id="workspace-content">${workspacePage==='overview'?overviewPanel():workspacePage==='evidence'?evidencePanel():workspacePage==='review'?reviewPanel():workspacePage==='report'?reportPanel():`<section class="panel"><div class="category-tabs" role="tablist" aria-label="Data categories">${['all','stakeholders','inputs','outputs','impact','observations'].map(c=>`<button id="tab-${c}" role="tab" aria-selected="${currentCategory===c}" class="${currentCategory===c?'selected':''}" data-work="category" data-value="${c}">${c==='all'?'All records':label(c)} <span class="count">${activity.records.filter(r=>(c==='all'||r.category===c)&&r.review_status!=='excluded').length}</span></button>`).join('')}<button class="btn small" data-action="add-record">${icon('plus')} Add record</button></div>${dataBody()}</section>`}</div>`;
+  bindWorkspaceControls();syncSelectionControls();window.scrollTo(0,scroll);
+};
+renderReport = function() {location.hash=`activity/${activity.id}/report`;};
+const nativeSyncSelection = syncSelectionControls;
+syncSelectionControls = function() {
+  nativeSyncSelection();
+  const count=categoryRecords().filter(r=>selectedRecordIds.has(r.id)).length;
+  main.querySelectorAll('[data-work="batch-edit"],[data-work="exclude"]').forEach(button=>button.disabled=!count);
+  const selected=categoryRecords().filter(r=>selectedRecordIds.has(r.id));
+  const confirm=main.querySelector('[data-action="confirm-selected"]');if(confirm)confirm.disabled=!selected.some(r=>r.review_status==='pending_review');
+  const restore=main.querySelector('[data-action="reopen-selected"]');if(restore)restore.disabled=!selected.some(r=>r.review_status!=='pending_review');
+};
+function refreshData() {
+  const focus=document.activeElement?.id, start=document.activeElement?.selectionStart;
+  rememberExpandedGroups();renderWorkspace();
+  const input=focus?document.getElementById(focus):null;if(input){input.focus();if(typeof start==='number')input.setSelectionRange?.(start,start);}
+}
+function bindWorkspaceControls() {
+  if($('#overview-scope'))$('#overview-scope').onchange=e=>{overviewScope=e.target.value;renderWorkspace();};
+  const query=$('#record-query');if(query)query.oninput=e=>{dataQuery=e.target.value;dataPage=0;selectedRecordIds.clear();refreshData();};
+  for(const [id,setter] of [['data-status',v=>dataStatus=v],['data-sort',v=>dataSort=v],['data-group',v=>dataGroup=v]]) {
+    const select=document.getElementById(id);if(select)select.onchange=e=>{setter(e.target.value);dataPage=0;selectedRecordIds.clear();refreshData();};
+  }
+  if($('#data-group'))$('#data-group').value=dataGroup;
+  if($('#evidence-query'))$('#evidence-query').oninput=e=>{evidenceQuery=e.target.value;refreshData();};
+  main.querySelectorAll('details.record-group').forEach(group=>group.addEventListener('toggle',()=>{group.open?expandedGroupKeys.add(group.dataset.groupKey):expandedGroupKeys.delete(group.dataset.groupKey);}));
+  const tabs=main.querySelector('.category-tabs');if(tabs)tabs.onkeydown=event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;const categories=['all',...Object.keys(definitions)];let index=categories.indexOf(currentCategory);index=event.key==='Home'?0:event.key==='End'?categories.length-1:(index+(event.key==='ArrowRight'?1:categories.length-1))%categories.length;event.preventDefault();currentCategory=categories[index];selectedRecordIds.clear();dataPage=0;renderWorkspace();$('#tab-'+currentCategory).focus();};
+}
+
+function detailDrawer(record) {
+  const fields=[...new Set([...Object.keys(definitions[record.category].fields),...Object.keys(record.fields)])];
+  const source=record.source, file=activity.files.find(f=>f.id===source.file_id), f=record.fields;
+  const calculation=record.category==='inputs'&&typeof f.personnel_count==='number'&&typeof f.working_hours==='number'?`<section class="drawer-section"><h3>Calculation</h3><p class="calculation">${fmt(f.personnel_count)} people × ${fmt(f.working_hours)} hours = <strong>${fmt(f.personnel_count*f.working_hours)} person-hours</strong></p><p class="muted">Recorded total: ${fmt(f.total_person_hours)} person-hours</p></section>`:'';
+  openModal(record.title,`<div class="drawer-status">${badge(record.review_status)}<span>${label(record.category)}</span></div><div class="drawer-actions"><button class="btn small" data-action="edit-record" data-id="${record.id}">${icon('edit')} Edit</button><button class="btn small ${record.review_status==='confirmed'?'':'soft'}" data-work="detail-status" data-id="${record.id}" data-value="${record.review_status==='confirmed'?'reopen':'confirm'}">${record.review_status==='confirmed'?'Return to review':'Confirm'}</button><button class="btn small danger-text" data-action="delete-record" data-id="${record.id}">${icon('trash')} Delete</button></div>${record.issues.length?`<section class="drawer-section"><h3>Review hints</h3><ul class="hint-list">${record.issues.map(i=>`<li>${esc(i.kind==='missing'?`Not provided: ${label(i.field)}`:i.message)}</li>`).join('')}</ul></section>`:''}<section class="drawer-section"><h3>Record details</h3><dl class="info-grid">${fields.map(key=>`<div><dt>${esc(label(key))}</dt><dd>${fmt(displayValue(key,record.fields[key]))}</dd></div>`).join('')}</dl></section>${calculation}<section class="drawer-section"><div class="section-head"><h3>Linked evidence</h3><button class="btn small" data-work="link-evidence" data-id="${record.id}">Link files</button></div>${record.evidence_ids.map(id=>`<p><a class="text-link" href="/api/files/${id}">${esc(activity.files.find(f=>f.id===id)?.name||id)}</a></p>`).join('')||'<p class="muted">No supporting evidence linked.</p>'}</section><section class="drawer-section"><h3>Source</h3><p>${esc(file?.name||source.label||'Manual entry')}</p><p class="muted">${esc(source.sheet_name||'')} ${source.row_number?`· Row ${source.row_number}`:''}${source.activity_date?` · ${esc(source.activity_date)}`:''}</p>${file?`<div class="actions"><a class="btn small" href="/api/files/${file.id}">Download original</a>${source.sheet_name?`<button class="btn small" data-work="raw" data-id="${file.id}" data-sheet="${esc(source.sheet_name)}" data-row="${source.row_number}">View original row</button>`:''}</div>`:''}<details><summary>Source metadata</summary><pre class="code">${esc(JSON.stringify(source,null,2))}</pre></details></section><section class="drawer-section"><h3>Review history</h3>${record.history.length?`<ol class="history">${record.history.map(event=>`<li><strong>${esc(label(event.action))}</strong><time>${esc(new Date(event.created_at).toLocaleString('en-GB'))}</time><span>Local workspace</span></li>`).join('')}</ol>`:'<p class="muted">No history recorded before this update.</p>'}</section>`);
+  if(record.issues.some(issue=>issue.kind==='duplicate'))modal.querySelector('.hint-list').insertAdjacentHTML('afterend',`<button class="btn small" data-work="keep-separate" data-id="${record.id}">Keep as a separate record</button>`);
+  modal.classList.add('detail-drawer');
+}
+const nativeRecordForm = recordForm;
+recordForm = function(record=null,category=currentCategory) {
+  if(!record&&['all',undefined].includes(category)) {
+    openModal('Add record',`<label for="new-category">Category</label><select id="new-category">${Object.keys(definitions).map(c=>`<option value="${c}">${label(c)}</option>`).join('')}</select><div class="modal-actions"><button class="btn primary" data-work="new-category">Continue</button></div>`);return;
+  }
+  // Show missing fields alongside imported values; preserve extension fields.
+  if(record){const fields={...Object.fromEntries(Object.keys(definitions[record.category].fields).map(k=>[k,null])),...record.fields};if(Object.keys(fields).length<=40)record={...record,fields};}
+  nativeRecordForm(record,category);
+};
+function inlineEdit(record,key) {
+  const type=definitions[record.category].fields[key]||(typeof record.fields[key]==='number'?'number':'text');
+  openModal(`Edit ${label(key)}`,`<form id="inline-form">${field(key,record.fields[key],type)}${actionsFooter('Save and return to review')}</form>`);
+  $('#inline-form').onsubmit=e=>{e.preventDefault();formSubmit(e.target,async fd=>{const raw=fd.get(key).trim(),value=raw===''?null:['number','integer'].includes(type)?Number(raw):raw;activity=await api(`/records/${record.id}`,'PATCH',{fields:{...record.fields,[key]:value}});modal.close();renderWorkspace();toast('Value saved. Record returned to review.');});};
+}
+function columnPicker() {
+  const keys=[...new Set(filteredRecords().flatMap(r=>Object.keys(r.fields)))];
+  const selected=tableColumns();
+  openModal('Visible columns',`<form id="columns-form"><div class="checkbox-list">${unique([...selected,...keys]).map(key=>`<label><input type="checkbox" name="columns" value="${esc(key)}" ${selected.includes(key)?'checked':''}> ${esc(label(key))}</label>`).join('')}</div>${actionsFooter('Apply')}</form>`);
+  $('#columns-form').onsubmit=e=>{e.preventDefault();customColumns[currentCategory]=new FormData(e.target).getAll('columns');modal.close();renderWorkspace();};
+}
+function batchEdit() {
+  const records=categoryRecords().filter(r=>selectedRecordIds.has(r.id));
+  const keys=unique(records.flatMap(r=>Object.keys(r.fields)));
+  openModal(`Edit ${records.length} selected records`,`<form id="batch-edit-form"><div class="form-field"><label for="batch-key">Field</label><select id="batch-key" name="key">${keys.map(key=>`<option value="${key}">${esc(label(key))}</option>`).join('')}</select></div><div class="form-field"><label for="batch-value">New value (empty = not provided)</label><input id="batch-value" name="value"></div><p class="helper">All selected records will return to pending review.</p>${actionsFooter('Update selected')}</form>`);
+  $('#batch-edit-form').onsubmit=e=>{e.preventDefault();formSubmit(e.target,async fd=>{const key=fd.get('key'),raw=fd.get('value').trim(),numeric=['personnel_count','participant_count','working_hours','total_person_hours','resource_quantity','activity_duration_hours'].includes(key);const value=raw===''?null:numeric?Number(raw):raw;if(numeric&&raw!==''&&!Number.isFinite(value))throw new Error('Enter a valid number.');activity=await api(`/activities/${activity.id}/batch-edit`,'POST',{record_ids:records.map(r=>r.id),fields:{[key]:value}});selectedRecordIds.clear();modal.close();renderWorkspace();toast('Selected records updated.');});};
+}
+function linkEvidence(record) {
+  openModal('Link supporting evidence',`<form id="link-form"><div class="checkbox-list">${activity.files.map(file=>`<label><input type="checkbox" name="files" value="${file.id}" ${record.evidence_ids.includes(file.id)?'checked':''}> ${esc(file.name)}</label>`).join('')||'<p>No files uploaded. Upload evidence first.</p>'}</div>${actionsFooter('Save links')}</form>`);
+  $('#link-form').onsubmit=e=>{e.preventDefault();formSubmit(e.target,async fd=>{activity=await api(`/records/${record.id}/evidence`,'POST',{file_ids:fd.getAll('files')});renderWorkspace();detailDrawer(activity.records.find(r=>r.id===record.id));toast('Evidence linked. Record returned to review.');});};
+}
+function evidenceDetail(file) {
+  const records=activity.records.filter(r=>r.source.file_id===file.id||r.evidence_ids.includes(file.id));
+  const ext=file.name.split('.').pop().toLowerCase(),url=`/api/files/${file.id}/content`;
+  const preview=['png','jpg','jpeg','webp'].includes(ext)?`<img class="evidence-preview" src="${url}" alt="${esc(file.name)}">`:['mp4','mov'].includes(ext)?`<video class="evidence-preview" src="${url}" controls></video>`:['mp3','wav','m4a'].includes(ext)?`<audio src="${url}" controls></audio>`:'';
+  openModal(file.name,`${badge(file.status)}${preview}${file.warning?`<p class="helper">${esc(file.warning)}</p>`:''}<section class="drawer-section"><h3>Descriptions and related records</h3>${records.map(r=>`<div class="evidence-record"><button class="cell-link" data-work="detail" data-id="${r.id}">${esc(r.title)}</button>${badge(r.review_status)}${r.fields.content_description?`<p>${esc(r.fields.content_description)}</p><small>${r.source.kind==='manual'?'Human-authored description':'Extracted description · requires human review'}</small>`:''}</div>`).join('')||'<p class="muted">No related records yet.</p>'}</section><div class="actions"><button class="btn" data-work="describe" data-id="${file.id}">Add description</button><a class="btn" href="/api/files/${file.id}">Download original</a></div>`);modal.classList.add('detail-drawer');
+}
+function describeFile(file) {
+  openModal('Add evidence description',`<form id="description-form">${field('content_description','','long',true)}${actionsFooter('Save description')}</form>`);
+  $('#description-form').onsubmit=e=>{e.preventDefault();formSubmit(e.target,async fd=>{activity=await api(`/activities/${activity.id}/records`,'POST',{category:'observations',title:`Description: ${file.name}`.slice(0,180),fields:{content_description:fd.get('content_description')},source:{kind:'manual',file_id:file.id,label:file.name}});modal.close();renderWorkspace();toast('Description saved for review.');});};
+}
+uploadForm = function(kind) {
+  const accept=kind==='excel'?'.xlsx,.xls':'.png,.jpg,.jpeg,.webp,.mp3,.wav,.m4a,.mp4,.mov,.pdf,.txt,.docx,.csv';
+  openModal(kind==='excel'?'Import Excel':'Upload evidence',`<form id="upload-form"><div class="form-field"><label for="upload-file">Choose file</label><input id="upload-file" type="file" accept="${accept}" required><p class="helper">Maximum 12 MB. ${kind==='excel'?'All supported rows will be imported. Other rows remain available in Raw data / mapping.':'Media is saved locally. C’s AI extractor is not connected yet.'}</p></div>${actionsFooter('Upload')}</form>`);
+  $('#upload-form').onsubmit=e=>{e.preventDefault();formSubmit(e.target,async()=>{const file=$('#upload-file').files[0];if(!file||file.size>12*1024*1024)throw new Error('Choose a file up to 12 MB.');const content=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=()=>reject(new Error('Cannot read file.'));reader.readAsDataURL(file);});activity=await api(`/activities/${activity.id}/files`,'POST',{name:file.name,content});rawCache.clear();modal.close();renderWorkspace();toast(activity.files[0].status==='error'?'Processing failed. Original file retained.':'File saved. Review it in Evidence.');});};
+}
+
+async function rawPreview(fileId,sheetName='',rowNumber=null) {
+  if(!rawCache.has(fileId))rawCache.set(fileId,await api(`/files/${fileId}/preview`));
+  rawFile=rawCache.get(fileId);rawSheet=sheetName||rawFile.sheets[0]?.name||'';rawSelected.clear();
+  const rows=rawFile.sheets.find(s=>s.name===rawSheet)?.rows||[];
+  rawPage=rowNumber?Math.max(0,Math.floor(rows.findIndex(r=>r.row_number===Number(rowNumber))/pageSize)):0;
+  renderRaw();
+}
+function renderRaw() {
+  const sheet=rawFile.sheets.find(s=>s.name===rawSheet),rows=sheet?.rows||[];
+  const page=rows.slice(rawPage*pageSize,(rawPage+1)*pageSize).map(row=>({...row,values:row.display_values||row.values}));
+  const cols=[...new Set(rows.flatMap(r=>Object.keys(r.values)))].sort((a,b)=>Number(a)-Number(b));
+  openModal('Raw workbook data',`<div class="data-toolbar"><label for="raw-sheet">Worksheet</label><select id="raw-sheet">${rawFile.sheets.map(s=>`<option value="${esc(s.name)}" ${s.name===rawSheet?'selected':''}>${esc(s.name)}</option>`).join('')}</select><button class="btn primary" data-work="mapping" ${rawSelected.size?'':'disabled'}>Map ${rawSelected.size} selected rows</button></div><p class="helper">Original cell values. Mapped means a source record exists; it does not mean every column was imported. Select data rows, excluding headers and totals.</p><div class="table-scroll raw-scroll"><table class="dense-table"><thead><tr><th><input type="checkbox" id="raw-all" aria-label="Select visible raw rows"></th><th>Row</th><th>Mapping</th>${cols.map(c=>`<th>Column ${Number(c)+1}</th>`).join('')}</tr></thead><tbody>${page.map(r=>`<tr><td><input type="checkbox" data-raw-select="${r.row_number}" aria-label="Select source row ${r.row_number}" ${rawSelected.has(r.row_number)?'checked':''}></td><td>${r.row_number}</td><td>${r.mapped?'Mapped':'Not mapped'}</td>${cols.map(c=>`<td>${fmt(r.values[c])}</td>`).join('')}</tr>`).join('')}</tbody></table></div><div class="pagination"><span>${rows.length} source rows · page ${rawPage+1}</span><div class="actions"><button class="btn small" data-work="raw-page" data-value="-1" ${rawPage?'':'disabled'}>Previous</button><button class="btn small" data-work="raw-page" data-value="1" ${(rawPage+1)*pageSize<rows.length?'':'disabled'}>Next</button></div></div>`);
+  modal.classList.add('raw-dialog');
+  $('#raw-sheet').onchange=e=>{rawSheet=e.target.value;rawPage=0;rawSelected.clear();renderRaw();};
+  modal.querySelectorAll('[data-raw-select]').forEach(input=>input.onchange=()=>{input.checked?rawSelected.add(Number(input.dataset.rawSelect)):rawSelected.delete(Number(input.dataset.rawSelect));syncRaw();});
+  $('#raw-all').onchange=e=>{for(const row of page)e.target.checked?rawSelected.add(row.row_number):rawSelected.delete(row.row_number);modal.querySelectorAll('[data-raw-select]').forEach(input=>input.checked=rawSelected.has(Number(input.dataset.rawSelect)));syncRaw();};
+  function syncRaw(){const button=modal.querySelector('[data-work="mapping"]');button.disabled=!rawSelected.size;button.textContent=`Map ${rawSelected.size} selected rows`;}
+}
+function mappingForm(category='outputs') {
+  const sheet=rawFile.sheets.find(s=>s.name===rawSheet),cols=[...new Set(sheet.rows.flatMap(r=>Object.keys(r.values)))].sort((a,b)=>Number(a)-Number(b));
+  openModal('Map selected source rows',`<form id="mapping-form"><label for="mapping-category">Target category</label><select id="mapping-category">${Object.keys(definitions).map(c=>`<option value="${c}" ${c===category?'selected':''}>${label(c)}</option>`).join('')}</select><p class="helper">${rawSelected.size} rows in ${esc(rawSheet)}. Blank fields remain unmapped. Existing rows in this category cannot be imported twice.</p><div class="mapping-grid">${Object.keys(definitions[category].fields).map(key=>`<label>${esc(label(key))}<select name="${key}"><option value="">Do not map</option>${cols.map(c=>`<option value="${c}">Column ${Number(c)+1}: ${esc(String(sheet.rows.find(r=>present(r.values[c]))?.values[c]??'').slice(0,60))}</option>`).join('')}</select></label>`).join('')}</div>${actionsFooter('Import mapped rows')}</form>`);
+  $('#mapping-category').onchange=e=>mappingForm(e.target.value);
+  $('#mapping-form').onsubmit=e=>{e.preventDefault();formSubmit(e.target,async fd=>{const mapping={};for(const [key,value] of fd)if(value!=='')mapping[key]=Number(value);activity=await api(`/files/${rawFile.file_id}/map`,'POST',{sheet_name:rawSheet,category,mapping,row_numbers:[...rawSelected]});rawCache.delete(rawFile.file_id);modal.close();renderWorkspace();toast('Mapped rows imported for review.');});};
+}
+
+document.addEventListener('click',async event=>{
+  const button=event.target.closest('[data-work],[data-action="confirm-selected"],[data-action="reopen-selected"]');if(!button||button.disabled)return;
+  event.stopImmediatePropagation();event.preventDefault();
+  const action=button.dataset.work||button.dataset.action,value=button.dataset.value,id=button.dataset.id;
+  try {
+    if(action==='confirm-selected'||action==='reopen-selected') {
+      const confirm=action==='confirm-selected';
+      const records=categoryRecords().filter(r=>selectedRecordIds.has(r.id)&&(confirm?r.review_status==='pending_review':r.review_status!=='pending_review'));
+      if(!records.length)return;
+      setButtonBusy(button,true);
+      activity=await api(`/activities/${activity.id}/${confirm?'confirm':'reopen'}`,'POST',{record_ids:records.map(r=>r.id)});
+      if(!confirm)for(const r of records){const title=dataGroup==='organization'?r.fields.organization_name||'Organization not provided':dataGroup==='activity'?recordActivity(r):currentCategory==='all'?label(r.category):groupTitle(r);expandedGroupKeys.add([activity.id,currentCategory,title].join(':::'));}
+      selectedRecordIds.clear();renderWorkspace();toast(`${records.length} records ${confirm?'confirmed':'returned to review'}.`);
+    }
+    if(action==='category'||action==='category-link'){currentCategory=value;dataPage=0;selectedRecordIds.clear();if(action==='category-link')location.hash=`activity/${activity.id}/data`;else renderWorkspace();}
+    if(action==='view'){dataView=value;renderWorkspace();}
+    if(action==='page'){dataPage+=Number(value);selectedRecordIds.clear();renderWorkspace();}
+    if(action==='queue'){reviewQueue=value;currentCategory='all';dataPage=0;dataQuery='';selectedRecordIds.clear();renderWorkspace();}
+    if(action==='detail')detailDrawer(activity.records.find(r=>r.id===id));
+    if(action==='keep-separate'){setButtonBusy(button,true);activity=await api(`/records/${id}/keep-separate`,'POST',{});renderWorkspace();detailDrawer(activity.records.find(r=>r.id===id));toast('Marked as a separate record.');}
+    if(action==='detail-status'){setButtonBusy(button,true);activity=await api(`/records/${id}/${value}`,'POST',{});modal.close();renderWorkspace();toast(value==='confirm'?'Record confirmed.':'Record returned to review.');}
+    if(action==='inline')inlineEdit(activity.records.find(r=>r.id===id),button.dataset.field);
+    if(action==='columns')columnPicker();
+    if(action==='batch-edit')batchEdit();
+    if(action==='exclude'){const ids=categoryRecords().filter(r=>selectedRecordIds.has(r.id)).map(r=>r.id);setButtonBusy(button,true);activity=await api(`/activities/${activity.id}/exclude`,'POST',{record_ids:ids});selectedRecordIds.clear();renderWorkspace();toast('Records excluded. Use the Excluded filter to restore them.');}
+    if(action==='new-category')recordForm(null,$('#new-category').value);
+    if(action==='link-evidence')linkEvidence(activity.records.find(r=>r.id===id));
+    if(action==='evidence-detail')evidenceDetail(activity.files.find(f=>f.id===id));
+    if(action==='describe')describeFile(activity.files.find(f=>f.id===id));
+    if(action==='raw'){setButtonBusy(button,true);await rawPreview(id,button.dataset.sheet,button.dataset.row);setButtonBusy(button,false);}
+    if(action==='raw-page'){rawPage+=Number(value);rawSelected.clear();renderRaw();}
+    if(action==='mapping')mappingForm();
+    if(action==='print'){const frame=$('.report-frame');frame.contentWindow.focus();frame.contentWindow.print();}
+  }catch(error){toast(error.message);if(button.isConnected)setButtonBusy(button,false);}
+},true);
+route();
