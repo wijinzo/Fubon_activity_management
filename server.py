@@ -14,11 +14,12 @@ from wsgiref.simple_server import make_server
 
 from adapters import a_excel_report, c_media
 from localization import field_label
+from workspace import enrich_activity
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("FIELDNOTE_DATA_DIR", ROOT / "data"))
 CATEGORIES = {"stakeholders", "inputs", "outputs", "impact", "observations"}
-ALLOWED = {".xlsx": "excel", ".xls": "excel", ".png": "media", ".jpg": "media", ".jpeg": "media", ".webp": "media", ".mp3": "media", ".wav": "media", ".m4a": "media", ".mp4": "media", ".mov": "media"}
+ALLOWED = {".xlsx": "excel", ".xls": "excel", ".png": "media", ".jpg": "media", ".jpeg": "media", ".webp": "media", ".mp3": "media", ".wav": "media", ".m4a": "media", ".mp4": "media", ".mov": "media", ".pdf": "document", ".txt": "document", ".docx": "document", ".csv": "document"}
 MAX_FILE = 12 * 1024 * 1024
 
 
@@ -60,7 +61,19 @@ def init_db():
           id TEXT PRIMARY KEY, activity_id TEXT NOT NULL, name TEXT NOT NULL,
           kind TEXT NOT NULL, size INTEGER NOT NULL, stored_name TEXT NOT NULL,
           status TEXT NOT NULL, warning TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS evidence_links (
+          record_id TEXT NOT NULL, file_id TEXT NOT NULL,
+          PRIMARY KEY(record_id, file_id));
+        CREATE TABLE IF NOT EXISTS review_events (
+          id INTEGER PRIMARY KEY, activity_id TEXT NOT NULL, record_id TEXT NOT NULL,
+          action TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS review_decisions (
+          record_id TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(record_id, kind));
         ''')
+        columns = {row[1] for row in db.execute("PRAGMA table_info(activities)")}
+        for column in ("organization_name", "reporting_period"):
+            if column not in columns:
+                db.execute(f"ALTER TABLE activities ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
 
 
 def clean_text(value, label, limit=500, required=False):
@@ -107,7 +120,7 @@ def validate_record(body):
         if key in ("working_hours", "total_person_hours", "resource_quantity", "activity_duration_hours") and value is not None and (type(value) not in (int, float) or value < 0):
             raise RequestError(f"{field_label(key)} must be a non-negative number or null.")
     source = body.get("source", {"kind": "manual", "label": "Manual entry"})
-    if not isinstance(source, dict) or len(json.dumps(source)) > 5000:
+    if not isinstance(source, dict) or len(json.dumps(source)) > 100000:
         raise RequestError("Invalid source format.")
     return title, fields, source
 
@@ -126,18 +139,76 @@ def get_activity(db, activity_id):
     result = dict(row)
     result["records"] = [unpack(r) for r in db.execute("SELECT * FROM records WHERE activity_id=? ORDER BY rowid", (activity_id,))]
     result["files"] = [dict(r) for r in db.execute("SELECT id, name, kind, size, status, warning, created_at FROM files WHERE activity_id=? ORDER BY rowid DESC", (activity_id,))]
-    return result
+    links = {}
+    for link in db.execute("SELECT e.* FROM evidence_links e JOIN records r ON r.id=e.record_id WHERE r.activity_id=?", (activity_id,)):
+        links.setdefault(link["record_id"], []).append(link["file_id"])
+    history = {}
+    for event in db.execute("SELECT * FROM review_events WHERE activity_id=? ORDER BY id DESC", (activity_id,)):
+        history.setdefault(event["record_id"], []).append(dict(event))
+    for record in result["records"]:
+        record["evidence_ids"] = links.get(record["id"], [])
+        record["history"] = history.get(record["id"], [])
+    decisions = {}
+    for decision in db.execute("SELECT d.* FROM review_decisions d JOIN records r ON r.id=d.record_id WHERE r.activity_id=?", (activity_id,)):
+        decisions.setdefault(decision["record_id"], []).append(decision["kind"])
+    for record in result["records"]:
+        record["dismissed_issue_kinds"] = decisions.get(record["id"], [])
+    return enrich_activity(result)
+
+
+def record_event(db, activity_id, record_id, action):
+    db.execute("INSERT INTO review_events(activity_id,record_id,action,created_at) VALUES (?,?,?,?)", (activity_id, record_id, action, now()))
+    db.execute("UPDATE activities SET updated_at=? WHERE id=?", (now(), activity_id))
+
+
+def check_confirmation(db, activity_id, record_ids):
+    records = {r["id"]: r for r in get_activity(db, activity_id)["records"]}
+    for rid in record_ids:
+        record = records[rid]
+        if record["category"] == "impact" and (not record["evidence_ids"] and not record["fields"].get("evidence_reference")):
+            raise RequestError("Link supporting evidence before confirming impact data.")
+
+
+def save_activity_extras(db, activity_id, body):
+    for key in ("organization_name", "reporting_period"):
+        if key in body:
+            value = clean_text(body[key], key, 160)
+            db.execute(f"UPDATE activities SET {key}=? WHERE id=?", (value, activity_id))
+
+
+def calculate_person_hours(category, fields, changed):
+    if category == "inputs" and any(key in changed for key in ("personnel_count", "working_hours")):
+        people, hours = fields.get("personnel_count"), fields.get("working_hours")
+        fields["total_person_hours"] = people * hours if type(people) in (int, float) and type(hours) in (int, float) else None
+    return fields
 
 
 def add_record(db, activity_id, body, status="pending_review"):
     title, fields, source = validate_record(body)
+    if source.get("kind") == "manual":
+        fields = calculate_person_hours(body["category"], fields, fields)
+        validate_record({**body, "fields": fields})
     file_id = source.get("file_id")
     if file_id and not db.execute("SELECT 1 FROM files WHERE id=? AND activity_id=?", (file_id, activity_id)).fetchone():
         raise RequestError("The source file does not belong to this activity.")
     record_id = "rec_" + uuid.uuid4().hex
     db.execute("INSERT INTO records VALUES (?,?,?,?,?,?,?,?)", (record_id, activity_id, body["category"], title, json.dumps(fields, ensure_ascii=False), json.dumps(source, ensure_ascii=False), status, now()))
     db.execute("UPDATE activities SET updated_at=? WHERE id=?", (now(), activity_id))
+    record_event(db, activity_id, record_id, "created" if source.get("kind") == "manual" else "imported")
     return record_id
+
+
+def validate_record_selection(db, activity_id, body):
+    record_ids = body.get("record_ids")
+    if not isinstance(record_ids, list) or not 1 <= len(record_ids) <= 500:
+        raise RequestError("Select 1 to 500 records.")
+    if any(not isinstance(rid, str) or not re.fullmatch(r"rec_[a-f0-9]+", rid) for rid in record_ids) or len(set(record_ids)) != len(record_ids):
+        raise RequestError("Invalid record selection.")
+    placeholders = ",".join("?" for _ in record_ids)
+    owned = db.execute(f"SELECT COUNT(*) FROM records WHERE activity_id=? AND id IN ({placeholders})", (activity_id, *record_ids)).fetchone()[0]
+    if owned != len(record_ids):
+        raise RequestError("One or more selected records do not belong to this activity.")
+    return record_ids, placeholders
 
 
 def demo_activity(db):
@@ -145,7 +216,7 @@ def demo_activity(db):
     if existing:
         return get_activity(db, existing["id"])
     aid = "act_" + uuid.uuid4().hex
-    db.execute("INSERT INTO activities VALUES (?,?,?,?,?,?,?,?)", (aid, "Film & Storytelling Workshop", "Youth Learning · Sample project", "", "Synthetic sample for interface testing. Not based on the supplied workbook.", 1, now(), now()))
+    db.execute("INSERT INTO activities(id,activity_name,project_name,activity_date,notes,is_demo,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)", (aid, "Film & Storytelling Workshop", "Youth Learning · Sample project", "", "Synthetic sample for interface testing. Not based on the supplied workbook.", 1, now(), now()))
     examples = [
         ("stakeholders", "Students & teaching team", {"participant_group": "High school students", "organization_name": "Sample High School", "personnel_role": "Facilitator"}),
         ("inputs", "Workshop preparation", {"personnel_type": "internal", "personnel_role": "Facilitator", "contribution_stage": "before", "personnel_count": 2, "working_hours": 3, "total_person_hours": 6}),
@@ -164,13 +235,50 @@ def dispatch(method, path, body):
             rows = db.execute('''SELECT a.*, (SELECT COUNT(*) FROM records r WHERE r.activity_id=a.id) AS record_count,
               (SELECT COUNT(*) FROM records r WHERE r.activity_id=a.id AND r.review_status='pending_review') AS pending_count
               FROM activities a ORDER BY updated_at DESC''')
-            return [dict(r) for r in rows]
+            result = [dict(r) for r in rows]
+            for row in result:
+                detail = get_activity(db, row["id"])
+                row.update(confirmed_count=detail["summary"]["confirmed_count"], field_coverage=detail["summary"]["field_coverage"],
+                           file_count=len(detail["files"]), attention_count=detail["summary"]["attention_count"])
+            return result
         if path == "/api/activities" and method == "POST":
             aid = "act_" + uuid.uuid4().hex
-            db.execute("INSERT INTO activities VALUES (?,?,?,?,?,?,?,?)", (aid, *activity_values(body), 0, now(), now()))
+            db.execute("INSERT INTO activities(id,activity_name,project_name,activity_date,notes,is_demo,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)", (aid, *activity_values(body), 0, now(), now()))
+            save_activity_extras(db, aid, body)
             return get_activity(db, aid)
         if path == "/api/demo" and method == "POST":
             return demo_activity(db)
+        match = re.fullmatch(r"/api/activities/(act_[a-f0-9]+)/(confirm|reopen|delete-records|exclude|batch-edit)", path)
+        if match and method == "POST":
+            aid, action = match.groups()
+            get_activity(db, aid)
+            record_ids, placeholders = validate_record_selection(db, aid, body)
+            timestamp = now()
+            if action == "confirm":
+                check_confirmation(db, aid, record_ids)
+                db.execute(f"UPDATE records SET review_status='confirmed',updated_at=? WHERE activity_id=? AND id IN ({placeholders})", (timestamp, aid, *record_ids))
+            elif action == "reopen":
+                db.execute(f"UPDATE records SET review_status='pending_review',updated_at=? WHERE activity_id=? AND id IN ({placeholders})", (timestamp, aid, *record_ids))
+            elif action == "exclude":
+                db.execute(f"UPDATE records SET review_status='excluded',updated_at=? WHERE activity_id=? AND id IN ({placeholders})", (timestamp, aid, *record_ids))
+            elif action == "batch-edit":
+                changes = body.get("fields")
+                if not isinstance(changes, dict) or not changes:
+                    raise RequestError("Provide fields to update.")
+                for row in db.execute(f"SELECT * FROM records WHERE activity_id=? AND id IN ({placeholders})", (aid, *record_ids)).fetchall():
+                    record = unpack(row)
+                    fields = calculate_person_hours(record["category"], {**record["fields"], **changes}, changes)
+                    _, fields, _ = validate_record({**record, "fields": fields})
+                    db.execute("UPDATE records SET fields_json=?,review_status='pending_review',updated_at=? WHERE id=?", (json.dumps(fields, ensure_ascii=False), timestamp, row["id"]))
+                    db.execute("DELETE FROM review_decisions WHERE record_id=?", (row["id"],))
+            else:
+                db.execute(f"DELETE FROM records WHERE activity_id=? AND id IN ({placeholders})", (aid, *record_ids))
+                db.execute(f"DELETE FROM evidence_links WHERE record_id IN ({placeholders})", record_ids)
+                db.execute(f"DELETE FROM review_decisions WHERE record_id IN ({placeholders})", record_ids)
+            for rid in record_ids:
+                record_event(db, aid, rid, action)
+            db.execute("UPDATE activities SET updated_at=? WHERE id=?", (timestamp, aid))
+            return get_activity(db, aid)
         match = re.fullmatch(r"/api/activities/(act_[a-f0-9]+)(?:/(records|files|report|export))?", path)
         if match:
             aid, action = match.groups()
@@ -179,6 +287,7 @@ def dispatch(method, path, body):
                 return activity
             if not action and method == "PATCH":
                 db.execute("UPDATE activities SET activity_name=?,project_name=?,activity_date=?,notes=?,updated_at=? WHERE id=?", (*activity_values(body), now(), aid))
+                save_activity_extras(db, aid, body)
                 return get_activity(db, aid)
             if action == "records" and method == "POST":
                 add_record(db, aid, body)
@@ -189,7 +298,7 @@ def dispatch(method, path, body):
                     raise RequestError("Invalid file name.")
                 ext = Path(name).suffix.lower()
                 if ext not in ALLOWED:
-                    raise RequestError("Choose a supported Excel, image, audio or video format.")
+                    raise RequestError("Choose a supported Excel, image, audio, video or document format.")
                 try:
                     content = base64.b64decode(body.get("content", ""), validate=True)
                 except (ValueError, TypeError):
@@ -203,7 +312,13 @@ def dispatch(method, path, body):
                 db.execute("INSERT INTO files VALUES (?,?,?,?,?,?,?,?,?)", (fid, aid, name, ALLOWED[ext], len(content), stored, "processing", "", now()))
                 try:
                     handler = a_excel_report.parse_excel if ALLOWED[ext] == "excel" else c_media.extract_media
-                    result = handler(target, {"activity_id": aid, "file_id": fid, "file_name": name, "activity_name": activity["activity_name"]})
+                    if ALLOWED[ext] == "document":
+                        handler = lambda *_: {"records": [], "warnings": ["Saved as supporting evidence. No automatic document extraction was performed."]}
+                    result = handler(target, {
+                        "activity_id": aid,
+                        "file_id": fid,
+                        "file_name": name,
+                    })
                     if not isinstance(result, dict) or not isinstance(result.get("records"), list) or not isinstance(result.get("warnings"), list):
                         raise ValueError("Adapter must return records and warnings arrays")
                     # Savepoint prevents partially imported batches if an adapter returns invalid records.
@@ -214,7 +329,7 @@ def dispatch(method, path, body):
                         add_record(db, aid, r)
                     db.execute("RELEASE imported_records")
                     warning = " ".join(str(w) for w in result["warnings"])
-                    status = "needs_review" if result["records"] else "awaiting_adapter"
+                    status = "needs_review" if result["records"] else ("saved" if ALLOWED[ext] == "document" else "no_records" if ALLOWED[ext] == "excel" else "awaiting_adapter")
                 except Exception:
                     if db.in_transaction:
                         try:
@@ -229,25 +344,112 @@ def dispatch(method, path, body):
                 return (a_excel_report.render_report(activity, activity["records"]).encode(), "text/html; charset=utf-8", [])
             if action == "export" and method == "GET":
                 return (json.dumps(activity, ensure_ascii=False, indent=2).encode(), "application/json", [("Content-Disposition", 'attachment; filename="activity.json"')])
-        match = re.fullmatch(r"/api/records/(rec_[a-f0-9]+)(?:/(confirm))?", path)
+        match = re.fullmatch(r"/api/records/(rec_[a-f0-9]+)(?:/(confirm|reopen|evidence|keep-separate))?", path)
         if match:
             rid, action = match.groups()
             row = db.execute("SELECT * FROM records WHERE id=?", (rid,)).fetchone()
             if not row:
                 raise RequestError("Record not found.", 404)
             if action == "confirm" and method == "POST":
+                check_confirmation(db, row["activity_id"], [rid])
                 db.execute("UPDATE records SET review_status='confirmed',updated_at=? WHERE id=?", (now(), rid))
+                record_event(db, row["activity_id"], rid, "confirmed")
+                return get_activity(db, row["activity_id"])
+            if action == "reopen" and method == "POST":
+                db.execute("UPDATE records SET review_status='pending_review',updated_at=? WHERE id=?", (now(), rid))
+                record_event(db, row["activity_id"], rid, "returned_to_review")
+                return get_activity(db, row["activity_id"])
+            if action == "evidence" and method == "POST":
+                file_ids = body.get("file_ids")
+                if not isinstance(file_ids, list) or len(file_ids) > 100 or any(not isinstance(fid, str) for fid in file_ids) or len(file_ids) != len(set(file_ids)):
+                    raise RequestError("Provide up to 100 distinct file IDs.")
+                for fid in file_ids:
+                    if not db.execute("SELECT 1 FROM files WHERE id=? AND activity_id=?", (fid, row["activity_id"])).fetchone():
+                        raise RequestError("Evidence must belong to this activity.")
+                db.execute("DELETE FROM evidence_links WHERE record_id=?", (rid,))
+                db.executemany("INSERT INTO evidence_links VALUES (?,?)", [(rid, fid) for fid in file_ids])
+                db.execute("UPDATE records SET review_status='pending_review',updated_at=? WHERE id=?", (now(), rid))
+                record_event(db, row["activity_id"], rid, "evidence_updated")
+                return get_activity(db, row["activity_id"])
+            if action == "keep-separate" and method == "POST":
+                db.execute("INSERT OR IGNORE INTO review_decisions VALUES (?, 'duplicate')", (rid,))
+                record_event(db, row["activity_id"], rid, "kept_separate")
+                return get_activity(db, row["activity_id"])
+            if not action and method == "DELETE":
+                db.execute("DELETE FROM records WHERE id=?", (rid,))
+                db.execute("DELETE FROM evidence_links WHERE record_id=?", (rid,))
+                db.execute("DELETE FROM review_decisions WHERE record_id=?", (rid,))
+                record_event(db, row["activity_id"], rid, "deleted")
                 return get_activity(db, row["activity_id"])
             if not action and method == "PATCH":
                 original = unpack(row)
+                if isinstance(body.get("fields"), dict):
+                    changed = {key: value for key, value in body["fields"].items() if value != original["fields"].get(key)}
+                    body = {**body, "fields": calculate_person_hours(original["category"], dict(body["fields"]), changed)}
                 title, fields, source = validate_record({**original, **body, "source": original["source"], "category": original["category"]})
                 db.execute("UPDATE records SET title=?,fields_json=?,review_status='pending_review',updated_at=? WHERE id=?", (title, json.dumps(fields, ensure_ascii=False), now(), rid))
+                db.execute("DELETE FROM review_decisions WHERE record_id=?", (rid,))
+                record_event(db, row["activity_id"], rid, "edited")
                 return get_activity(db, row["activity_id"])
-        match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)", path)
+        match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)/(preview|map)", path)
+        if match and method == "POST" and match[2] == "map":
+            file = db.execute("SELECT * FROM files WHERE id=?", (match[1],)).fetchone()
+            if not file:
+                raise RequestError("File not found.", 404)
+            if not file["stored_name"].endswith(".xlsx"):
+                raise RequestError("Mapping is available for .xlsx files.")
+            category, mapping, numbers = body.get("category"), body.get("mapping"), body.get("row_numbers")
+            if category not in CATEGORIES or not isinstance(mapping, dict) or not mapping or len(mapping) > 40:
+                raise RequestError("Choose a category and at least one field mapping.")
+            if not isinstance(numbers, list) or not 1 <= len(numbers) <= 500 or any(type(n) is not int for n in numbers) or len(set(numbers)) != len(numbers):
+                raise RequestError("Choose 1 to 500 distinct source rows.")
+            if any(not isinstance(key, str) or type(column) is not int or column < 0 for key, column in mapping.items()):
+                raise RequestError("Invalid column mapping.")
+            sheets = a_excel_report._read_sheets(DATA / "uploads" / file["stored_name"])
+            sheet_name = body.get("sheet_name")
+            if not isinstance(sheet_name, str) or sheet_name not in sheets:
+                raise RequestError("Choose an existing worksheet.")
+            rows = dict(sheets[sheet_name])
+            existing = {(r["category"], r["source"].get("sheet_name"), r["source"].get("row_number")) for r in get_activity(db, file["activity_id"])["records"] if r["source"].get("file_id") == file["id"]}
+            for number in numbers:
+                if number not in rows or (category, sheet_name, number) in existing:
+                    raise RequestError("A selected row is missing or already mapped into this category.")
+                fields = {key: rows[number].get(column) if rows[number].get(column) != "" else None for key, column in mapping.items()}
+                for key, value in fields.items():
+                    if key in ("personnel_count", "participant_count", "working_hours", "total_person_hours", "resource_quantity", "activity_duration_hours"):
+                        warnings = []
+                        parsed = a_excel_report._number(value, warnings, key, integer=key in ("personnel_count", "participant_count"))
+                        if warnings:
+                            raise RequestError(f"Cannot map row {number}: {key} must be numeric or blank.")
+                        fields[key] = parsed
+                add_record(db, file["activity_id"], {"category": category, "title": f"{sheet_name} — row {number}", "fields": fields,
+                           "source": {"kind": "excel", "file_id": file["id"], "sheet_name": sheet_name, "row_number": number, "label": f"{sheet_name}, row {number}", "mapping": mapping, "original_values": rows[number]}})
+            db.execute("UPDATE files SET status='needs_review' WHERE id=?", (file["id"],))
+            return get_activity(db, file["activity_id"])
+        if match and method == "GET" and match[2] == "preview":
+            row = db.execute("SELECT * FROM files WHERE id=?", (match[1],)).fetchone()
+            if not row:
+                raise RequestError("File not found.", 404)
+            if not row["stored_name"].endswith(".xlsx"):
+                raise RequestError("Raw table preview is available for .xlsx files.")
+            try:
+                sheets = a_excel_report._read_sheets(DATA / "uploads" / row["stored_name"])
+                display_sheets = a_excel_report._read_sheets(DATA / "uploads" / row["stored_name"], display_dates=True)
+            except Exception:
+                raise RequestError("Cannot read this workbook. The original remains available.")
+            references = {(r["source"].get("sheet_name"), r["source"].get("row_number")) for r in get_activity(db, row["activity_id"])["records"] if r["source"].get("file_id") == row["id"]}
+            display_rows = {name: dict(rows) for name, rows in display_sheets.items()}
+            return {"file_id": row["id"], "sheets": [{"name": name, "rows": [{"row_number": number, "values": values, "display_values": display_rows.get(name, {}).get(number, values), "mapped": (name, number) in references} for number, values in rows]} for name, rows in sheets.items()]}
+        match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)(/content)?", path)
         if match and method == "GET":
             row = db.execute("SELECT * FROM files WHERE id=?", (match[1],)).fetchone()
             if not row:
                 raise RequestError("File not found.", 404)
+            if match[2]:
+                mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".mp4": "video/mp4", ".mov": "video/quicktime", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4"}.get(Path(row["stored_name"]).suffix)
+                if not mime:
+                    raise RequestError("Inline preview is not supported for this file type.")
+                return ((DATA / "uploads" / row["stored_name"]).read_bytes(), mime, [])
             return ((DATA / "uploads" / row["stored_name"]).read_bytes(), "application/octet-stream", [("Content-Disposition", f'attachment; filename="{row["stored_name"]}"')])
         raise RequestError("Endpoint not found.", 404)
 
@@ -284,10 +486,10 @@ def application(environ, start_response):
                     extra.append(("Content-Disposition", 'attachment; filename="activity-report.html"'))
             else:
                 content, mime = json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8"
-        elif method == "GET" and path in ("/", "/app.js", "/style.css", "/zh.css"):
+        elif method == "GET" and path in ("/", "/app.js", "/workspace.js", "/style.css", "/workspace.css", "/zh.css"):
             name = "index.html" if path == "/" else path[1:]
             content = (ROOT / "static" / name).read_bytes()
-            mime = {"index.html": "text/html", "app.js": "text/javascript", "style.css": "text/css", "zh.css": "text/css"}[name] + "; charset=utf-8"
+            mime = ("text/html" if name.endswith(".html") else "text/javascript" if name.endswith(".js") else "text/css") + "; charset=utf-8"
         else:
             raise RequestError("Page not found.", 404)
         status = "200 OK"

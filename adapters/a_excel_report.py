@@ -17,10 +17,9 @@ _PKG_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 _NS = {"a": _MAIN_NS, "r": _REL_NS, "p": _PKG_REL_NS}
 
 _HEADER_SCAN_ROWS = 10
-_HEADER_MARKERS = {
-    "投入區間", "人力類別", "人員名稱", "工時", "小計", "人數",
-    "數量", "活動時數", "參與人數", "參與對象", "所屬單位/學校",
-    "成效評估方式", "量化評估結果", "評估特殊事項",
+_REQUIRED_HEADERS = {
+    "personnel": {"人力類別", "人員名稱", "人數", "工時"},
+    "outputs": {"活動時數", "參與人數", "參與對象", "所屬單位/學校"},
 }
 
 
@@ -92,7 +91,25 @@ def _cell_value(cell, shared_strings):
     return int(number) if number.is_integer() else number
 
 
-def _read_sheets(file_path):
+def _date_style_indexes(archive):
+    """Identify date styles without interpreting ordinary quantities as dates."""
+    if "xl/styles.xml" not in archive.namelist():
+        return set()
+    root = ET.fromstring(archive.read("xl/styles.xml"))
+    formats = {int(node.attrib["numFmtId"]): node.attrib.get("formatCode", "")
+               for node in root.findall("a:numFmts/a:numFmt", _NS)}
+    built_in_dates = {14, 15, 16, 17, 22, *range(27, 37), *range(50, 59)}
+    indexes = set()
+    for index, style in enumerate(root.findall("a:cellXfs/a:xf", _NS)):
+        format_id = int(style.attrib.get("numFmtId", 0))
+        code = formats.get(format_id, "").lower()
+        code = re.sub(r'"[^"]*"|\\.|\[[^\]]*\]', "", code)
+        if format_id in built_in_dates or re.search(r"[yd]", code):
+            indexes.add(index)
+    return indexes
+
+
+def _read_sheets(file_path, display_dates=False):
     with ZipFile(file_path) as archive:
         workbook = ET.fromstring(archive.read("xl/workbook.xml"))
         relationships = ET.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
@@ -101,6 +118,9 @@ def _read_sheets(file_path):
             for relation in relationships.findall("p:Relationship", _NS)
         }
         shared_strings = _shared_strings(archive)
+        properties = workbook.find("a:workbookPr", _NS)
+        date1904 = properties is not None and properties.attrib.get("date1904") in ("1", "true")
+        date_styles = _date_style_indexes(archive) if display_dates else set()
         sheets = {}
         for sheet in workbook.findall("a:sheets/a:sheet", _NS):
             relationship_id = sheet.attrib.get(f"{{{_REL_NS}}}id")
@@ -116,8 +136,21 @@ def _read_sheets(file_path):
                 for cell in row_node.findall("a:c", _NS):
                     column = _column_index(cell.attrib.get("r", ""))
                     if column is not None:
-                        values[column] = _cell_value(cell, shared_strings)
+                        value = _cell_value(cell, shared_strings)
+                        if display_dates and int(cell.attrib.get("s", 0)) in date_styles and type(value) in (int, float):
+                            value = _excel_date(value, date1904) or value
+                        values[column] = value
                 rows.append((row_number, values))
+            if display_dates:
+                # Some workbooks omit a date style. Use explicit date headers only.
+                date_columns = {column for _, values in rows[:_HEADER_SCAN_ROWS]
+                                for column, value in values.items() if isinstance(value, str)
+                                and re.sub(r"[\s_]", "", value).lower() in ("活動日期", "日期", "activitydate", "date")}
+                for _, values in rows:
+                    for column in date_columns:
+                        value = values.get(column)
+                        if type(value) in (int, float):
+                            values[column] = _excel_date(value, date1904) or value
             sheets[sheet.attrib.get("name", "")] = rows
     return sheets
 
@@ -139,12 +172,13 @@ def _number(value, warnings, label, integer=False):
     return int(number) if number.is_integer() else number
 
 
-def _excel_date(value):
+def _excel_date(value, date1904=False):
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         if value < 0 or not math.isfinite(value):
             return None
         try:
-            return (date(1899, 12, 30) + timedelta(days=int(value))).isoformat()
+            origin = date(1904, 1, 1) if date1904 else date(1899, 12, 30)
+            return (origin + timedelta(days=int(value))).isoformat()
         except (OverflowError, ValueError):
             return None
     text = _text(value)
@@ -174,7 +208,10 @@ def _evaluation_method(value):
     )
 
 
-def _record(category, title, fields, file_id, sheet_name, row_number):
+def _record(
+    category, title, fields, file_id, sheet_name, row_number,
+    activity_name=None, activity_date=None,
+):
     return {
         "category": category,
         "title": title[:180],
@@ -185,6 +222,8 @@ def _record(category, title, fields, file_id, sheet_name, row_number):
             "label": f"{sheet_name}, row {row_number}",
             "sheet_name": sheet_name,
             "row_number": row_number,
+            "activity_name": activity_name,
+            "activity_date": activity_date,
         },
     }
 
@@ -193,7 +232,6 @@ def _detect_sheet_header(sheet_rows):
     if not sheet_rows:
         return None, {}, None
 
-    best = None
     for header_index, (row_number, cells) in enumerate(sheet_rows[:_HEADER_SCAN_ROWS]):
         headers = {
             column: _normalized_header(_text(value))
@@ -201,49 +239,23 @@ def _detect_sheet_header(sheet_rows):
             if _text(value)
         }
         names = set(headers.values())
-        marker_count = len(names & _HEADER_MARKERS)
-        has_capital_header = any(name.startswith("製造資本") for name in names)
-        if marker_count == 0 and not has_capital_header:
-            continue
+        matches = []
+        if _REQUIRED_HEADERS["personnel"].issubset(names):
+            matches.append("personnel")
+        if "數量" in names and any(name.startswith("製造資本") for name in names):
+            matches.append("resources")
+        if _REQUIRED_HEADERS["outputs"].issubset(names):
+            matches.append("outputs")
+        if len(matches) == 1:
+            return (header_index, row_number), headers, matches[0]
 
-        personnel_score = sum(
-            weight for marker, weight in {
-                "工時": 4, "人員名稱": 4, "人力類別": 4,
-                "小計": 2, "投入區間": 1,
-            }.items() if marker in names
-        )
-        resource_score = sum(
-            weight for marker, weight in {
-                "數量": 3, "投入區間": 1,
-            }.items() if marker in names
-        )
-        if has_capital_header:
-            resource_score += 6
-        output_score = sum(
-            3 for marker in (
-                "活動時數", "參與人數", "參與對象", "所屬單位/學校",
-                "成效評估方式", "量化評估結果", "評估特殊事項",
-            ) if marker in names
-        )
-        scores = {
-            "personnel": personnel_score,
-            "resources": resource_score,
-            "outputs": output_score,
-        }
-        kind = max(scores, key=scores.get)
-        score = scores[kind]
-        if best is None or score > best[0]:
-            best = (score, header_index, row_number, headers, kind)
-
-    if best is None:
-        return None, {}, None
-    _, header_index, header_row, headers, kind = best
-    return (header_index, header_row), headers, kind
+    return None, {}, None
 
 
 def _mapped_sheet_rows(sheet_rows, headers, header_index):
     rows = []
     has_unheaded_values = False
+    current_activity_name = None
     for row_number, cells in sheet_rows[header_index + 1:]:
         if any(column not in headers and _text(value) for column, value in cells.items()):
             has_unheaded_values = True
@@ -252,6 +264,11 @@ def _mapped_sheet_rows(sheet_rows, headers, header_index):
             for column, value in cells.items()
             if column in headers
         }
+        row_activity_name = _text(values.get("活動名稱"))
+        if row_activity_name:
+            current_activity_name = row_activity_name
+        elif current_activity_name:
+            values["活動名稱"] = current_activity_name
         if any(_text(value) for value in values.values()):
             rows.append((row_number, values))
     return rows, has_unheaded_values
@@ -266,7 +283,6 @@ def parse_excel(file_path, context):
             "Legacy .xls files are not supported; save this workbook as .xlsx and upload it again."
         ]}
 
-    activity_name = _text(context.get("activity_name"))
     file_id = _text(context.get("file_id"))
     if not file_id:
         raise ValueError("The upload context must include file_id.")
@@ -276,9 +292,12 @@ def parse_excel(file_path, context):
     warnings = []
     all_rows = []
     has_unheaded_values = False
+    skipped_sheets = []
     for sheet_name, sheet_rows in workbook_sheets.items():
         header_info, headers, kind = _detect_sheet_header(sheet_rows)
         if header_info is None:
+            if "選項" not in sheet_name and "list" not in sheet_name.lower():
+                skipped_sheets.append(sheet_name)
             continue
         header_index, _ = header_info
         rows, has_unheaded = _mapped_sheet_rows(sheet_rows, headers, header_index)
@@ -288,17 +307,11 @@ def parse_excel(file_path, context):
             for row_number, row in rows
         )
 
-    activity_matches = []
-    if activity_name:
-        normalized_activity_name = _compact_text(activity_name)
-        activity_matches = [
-            item for item in all_rows
-            if _compact_text(_text(item[3].get("活動名稱"))) == normalized_activity_name
-        ]
-    selected_rows = activity_matches or all_rows
-    if activity_name and not activity_matches and all_rows:
+    selected_rows = all_rows
+    if skipped_sheets:
         warnings.append(
-            f"No rows matched activity_name {activity_name!r}; all recognized worksheet rows were retained."
+            "These worksheets were not imported because no supported data-table header was found: "
+            + ", ".join(skipped_sheets) + "."
         )
     if has_unheaded_values:
         warnings.append(
@@ -309,31 +322,47 @@ def parse_excel(file_path, context):
     for sheet_name, kind, row_number, row in selected_rows:
         row_activity_name = (
             _text(row.get("活動名稱"))
-            or activity_name
-            or Path(str(file_name)).stem
+            or "Unlabeled activity"
         )
         activity_date = _excel_date(row.get("活動日期"))
         suffix = f" ({activity_date})" if activity_date else ""
         if kind == "personnel":
             role = _text(row.get("人員名稱"))
+            personnel_count = _number(
+                row.get("人數"), warnings, f"人數 at row {row_number}", integer=True
+            )
+            working_hours = _number(
+                row.get("工時"), warnings, f"工時 at row {row_number}"
+            )
+            reported_total = _number(
+                row.get("小計"), warnings, f"小計 at row {row_number}"
+            )
+            calculated_total = (
+                personnel_count * working_hours
+                if personnel_count is not None and working_hours is not None
+                else None
+            )
+            if (
+                reported_total is not None and calculated_total is not None
+                and not math.isclose(reported_total, calculated_total)
+            ):
+                warnings.append(
+                    f"Reported subtotal at row {row_number} differs from personnel count × working hours; the calculated value was used."
+                )
             fields = {
                 "contribution_stage": _stage(row.get("投入區間")),
                 "personnel_type": _personnel_type(row.get("人力類別")),
                 "personnel_role": role,
-                "personnel_count": _number(
-                    row.get("人數"), warnings, f"人數 at row {row_number}", integer=True
-                ),
-                "working_hours": _number(
-                    row.get("工時"), warnings, f"工時 at row {row_number}"
-                ),
-                "total_person_hours": _number(
-                    row.get("小計"), warnings, f"小計 at row {row_number}"
-                ),
+                "personnel_count": personnel_count,
+                "working_hours": working_hours,
+                "total_person_hours": calculated_total if calculated_total is not None else reported_total,
+                "notes": _text(row.get("備註")),
             }
             if any(value is not None for value in fields.values()):
                 title = f"{row_activity_name} - 人力投入 - {role or '未分類'}{suffix}"
                 records.append(_record(
-                    "inputs", title, fields, file_id, sheet_name, row_number
+                    "inputs", title, fields, file_id, sheet_name, row_number,
+                    row_activity_name, activity_date,
                 ))
         elif kind == "resources":
             resource = next(
@@ -347,11 +376,12 @@ def parse_excel(file_path, context):
                 "resource_quantity": _number(
                     row.get("數量"), warnings, f"數量 at row {row_number}"
                 ),
+                "notes": _text(row.get("備註")),
             }
             if any(value is not None for value in fields.values()):
                 records.append(_record(
                     "inputs", f"{row_activity_name} - 資本投入{suffix}", fields,
-                    file_id, sheet_name, row_number
+                    file_id, sheet_name, row_number, row_activity_name, activity_date,
                 ))
         else:
             participant_group = _text(row.get("參與對象"))
@@ -371,7 +401,7 @@ def parse_excel(file_path, context):
                 records.append(_record(
                     "stakeholders",
                     f"{row_activity_name} - 利害關係人{suffix}", stakeholder_fields,
-                    file_id, sheet_name, row_number
+                    file_id, sheet_name, row_number, row_activity_name, activity_date,
                 ))
             if any(value is not None for value in (
                 participant_group, organization, participant_count, duration
@@ -384,7 +414,7 @@ def parse_excel(file_path, context):
                 }
                 records.append(_record(
                     "outputs", f"{row_activity_name} - 活動產出{suffix}", output_fields,
-                    file_id, sheet_name, row_number
+                    file_id, sheet_name, row_number, row_activity_name, activity_date,
                 ))
 
             method = _text(row.get("成效評估方式"))
@@ -400,7 +430,7 @@ def parse_excel(file_path, context):
                     impact_fields["evaluation_notes"] = evaluation_notes
                 records.append(_record(
                     "impact", f"{row_activity_name} - 成效評估{suffix}", impact_fields,
-                    file_id, sheet_name, row_number
+                    file_id, sheet_name, row_number, row_activity_name, activity_date,
                 ))
             elif method:
                 methods_without_results = True
@@ -412,6 +442,10 @@ def parse_excel(file_path, context):
             "Evaluation methods without recorded results or notes were not treated as impact."
         )
     warnings = list(dict.fromkeys(warnings))
+    raw_rows = {name: dict(rows) for name, rows in workbook_sheets.items()}
+    for record in records:
+        source = record["source"]
+        source["original_values"] = raw_rows.get(source["sheet_name"], {}).get(source["row_number"], {})
     return {"records": records, "warnings": warnings}
 
 
@@ -428,7 +462,7 @@ def render_report(activity, records):
         if record.get("review_status") == "confirmed"
         and record.get("category") in {category for category, _ in categories}
     ]
-    pending = sum(record.get("review_status") != "confirmed" for record in records)
+    pending = sum(record.get("review_status") == "pending_review" for record in records)
     sections = []
     for category, heading in categories:
         entries = [record for record in confirmed if record.get("category") == category]
@@ -443,10 +477,17 @@ def render_report(activity, records):
             source = record.get("source") or {}
             source_label = source.get("label", "Manual entry")
             source_text = SOURCE_LABELS.get(str(source_label), str(source_label))
+            evidence = [file for file in activity.get("files", []) if file["id"] in record.get("evidence_ids", [])]
+            evidence_html = "".join(f'<li>{escape(file["name"])}</li>' for file in evidence)
+            evidence_html = f'<p class="source">Supporting evidence:</p><ul class="fields">{evidence_html}</ul>' if evidence else ""
+            calculation = ""
+            if category == "inputs" and all(type(fields.get(key)) in (int, float) for key in ("personnel_count", "working_hours")):
+                people, hours = fields["personnel_count"], fields["working_hours"]
+                calculation = f'<p class="source">Calculation: {people:g} people × {hours:g} hours = {people * hours:g} person-hours. Recorded total: {escape(str(fields.get("total_person_hours", "Not provided")))}.</p>'
             items.append(
                 f'<li class="record"><h3>{escape(display_text(record.get("title"), activity.get("is_demo", False)))}</h3>'
                 f'<ul class="fields">{field_items}</ul>'
-                f'<p class="source">Source: {escape(source_text)}</p></li>'
+                f'<p class="source">Source: {escape(source_text)}</p>{calculation}{evidence_html}</li>'
             )
         empty = (
             "No evaluation evidence provided; impact cannot yet be assessed."
@@ -469,6 +510,34 @@ def render_report(activity, records):
         '<span class="notice">Synthetic sample data</span>'
         if activity.get("is_demo") else ""
     )
+    def sum_measure(category, key):
+        values = [r.get("fields", {}).get(key) for r in confirmed if r["category"] == category]
+        values = [v for v in values if type(v) in (int, float)]
+        return f"{sum(values):g}" if values else "Not provided"
+    summary_html = (
+        f'<div class="summary"><div><span>Participant attendances</span><strong>{sum_measure("outputs", "participant_count")}</strong></div>'
+        f'<div><span>Personnel hours</span><strong>{sum_measure("inputs", "total_person_hours")}</strong></div>'
+        f'<div><span>Confirmed records</span><strong>{len(confirmed)}</strong></div>'
+        f'<div><span>Pending review</span><strong>{pending}</strong></div></div>'
+    )
+    source_ids = {r.get("source", {}).get("file_id") for r in confirmed}
+    source_ids.update(fid for r in confirmed for fid in r.get("evidence_ids", []))
+    source_names = [file["name"] for file in activity.get("files", []) if file["id"] in source_ids]
+    sources_html = "<h2>Source files</h2><ul>" + "".join(f"<li>{escape(name)}</li>" for name in source_names) + "</ul>" if source_names else ""
+    limitations = "Confirmed records only. Participant counts represent recorded attendances, not unique people. Missing values are not zero. Record counts are not session counts."
+    def chart(category, group_key, value_key, title):
+        groups = {}
+        for record in confirmed:
+            fields = record.get("fields", {})
+            value = fields.get(value_key)
+            if record["category"] != category or type(value) not in (int, float):
+                continue
+            group = display_text(fields.get(group_key), False, group_key)
+            groups[group] = groups.get(group, 0) + value
+        maximum = max([1, *groups.values()])
+        rows = "".join(f'<div class="bar-row"><span>{escape(str(key))}</span><div class="track"><div style="width:{100 * value / maximum:g}%"></div></div><strong>{value:g}</strong></div>' for key, value in sorted(groups.items(), key=lambda item: item[1], reverse=True)[:8])
+        return f'<section class="chart"><h2>{title}</h2>{rows or "<p>No confirmed numeric data provided.</p>"}</section>'
+    charts_html = '<div class="charts">' + chart("outputs", "organization_name", "participant_count", "Participant attendances by organization") + chart("inputs", "personnel_type", "total_person_hours", "Personnel hours by type") + '</div>'
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{activity_name} - Activity report</title><style>
@@ -479,6 +548,8 @@ main{{max-width:1480px;margin:24px auto;padding:28px;background:var(--paper)}}
 h1{{margin:8px 0 14px;font-size:26px;line-height:1.25;overflow-wrap:anywhere}}
 .meta{{display:flex;gap:24px;flex-wrap:wrap;color:var(--muted);padding-bottom:16px;border-bottom:2px solid var(--line)}}
 .notice{{display:inline-block;margin:0 0 10px;padding:3px 8px;border:1px solid var(--teal);color:#08746f;font-size:12px}}
+.summary{{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:22px 0}}.summary>div{{border:1px solid var(--line);border-top:3px solid var(--teal);padding:14px}}.summary span{{display:block;font-size:12px;color:var(--muted)}}.summary strong{{display:block;font-size:24px;margin-top:6px}}.limitations{{font-size:12px;color:var(--muted);margin-top:22px}}.limitations h2{{font-size:16px}}
+.charts{{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin:20px 0}}.chart{{border:1px solid var(--line);padding:18px}}.chart h2{{font-size:16px;margin:0 0 16px}}.chart p{{font-size:12px;color:var(--muted)}}.bar-row{{display:grid;grid-template-columns:1fr 1fr 50px;gap:12px;align-items:center;font-size:12px;margin:12px 0}}.track{{background:#edf3f5;height:8px}}.track>div{{background:var(--blue);height:100%}}.bar-row strong{{text-align:right}}.bar-row span{{overflow-wrap:anywhere}}
 .grid-scroll{{overflow-x:auto;margin-top:20px}}.grid{{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));min-width:980px;border:1px solid var(--line)}}
 .column{{min-width:0;border-right:1px solid var(--line);background:#fff}}.column:last-child{{border-right:0}}
 .column h2{{min-height:54px;margin:0;padding:14px 12px;background:var(--blue);color:white;font-size:17px;line-height:1.45}}
@@ -491,6 +562,9 @@ h1{{margin:8px 0 14px;font-size:26px;line-height:1.25;overflow-wrap:anywhere}}
 @media(max-width:700px){{main{{margin:0;padding:18px}}}}
 @media print{{body{{background:#fff}}main{{max-width:none;margin:0;padding:0}}.grid-scroll{{overflow:visible}}.grid{{min-width:0;grid-template-columns:repeat(4,minmax(0,1fr))}}.column h2{{print-color-adjust:exact;-webkit-print-color-adjust:exact}}.record{{break-inside:avoid}}@page{{size:A4 landscape;margin:10mm}}}}
 </style></head><body><main><div class="eyebrow">Activity report</div><h1>{activity_name}</h1>{demo}
-<div class="meta"><span>Project: {project_name}</span><span>Date: {activity_date}</span></div>
+<div class="meta"><span>Project: {project_name}</span><span>Date: {activity_date}</span><span>Organization: {escape(activity.get("organization_name") or "Not provided")}</span><span>Reporting period: {escape(activity.get("reporting_period") or "Not provided")}</span></div>
+{summary_html}
+{charts_html}
 <div class="grid-scroll"><div class="grid">{''.join(sections)}</div></div>
+<section class="limitations"><h2>Data limitations</h2><p>{limitations}</p>{sources_html}</section>
 <footer>Confirmed records only. Pending review: {pending}.</footer></main></body></html>'''

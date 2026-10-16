@@ -55,6 +55,9 @@ class AppTests(unittest.TestCase):
         confirmed = self.call(f"/api/records/{r['id']}/confirm", "POST")["json"]
         self.assertEqual(confirmed["records"][0]["review_status"], "confirmed")
         self.assertIn("<h3>Attendance</h3>", self.call(f"/api/activities/{aid}/report")["body"].decode())
+        reopened = self.call(f"/api/records/{r['id']}/reopen", "POST")["json"]
+        self.assertEqual(reopened["records"][0]["review_status"], "pending_review")
+        self.assertNotIn("<h3>Attendance</h3>", self.call(f"/api/activities/{aid}/report")["body"].decode())
         changed = self.call(f"/api/records/{r['id']}", "PATCH", {"title": "Updated", "fields": {"participant_count": 3}, "source": {"label": "forged"}})["json"]["records"][0]
         self.assertEqual(changed["review_status"], "pending_review")
         self.assertEqual(changed["source"]["label"], "Manual entry")
@@ -71,6 +74,31 @@ class AppTests(unittest.TestCase):
             self.assertTrue(self.call(f"/api/activities/{aid}/records", "POST", self.record(fields=fields))["status"].startswith("400"), fields)
         self.assertTrue(self.call(f"/api/activities/{aid}/records", "POST", self.record(category="other"))["status"].startswith("400"))
 
+    def test_record_delete_returns_updated_activity(self):
+        aid = self.new_activity()
+        record = self.call(f"/api/activities/{aid}/records", "POST", self.record())["json"]["records"][0]
+        deleted = self.call(f"/api/records/{record['id']}", "DELETE")["json"]
+        self.assertEqual(deleted["id"], aid)
+        self.assertEqual(deleted["records"], [])
+        self.assertTrue(self.call(f"/api/records/{record['id']}", "DELETE")["status"].startswith("404"))
+
+    def test_bulk_review_actions_only_accept_records_from_the_activity(self):
+        aid = self.new_activity()
+        first = self.call(f"/api/activities/{aid}/records", "POST", self.record(title="First"))["json"]["records"][0]
+        second = self.call(f"/api/activities/{aid}/records", "POST", self.record(title="Second"))["json"]["records"][1]
+        confirmed = self.call(f"/api/activities/{aid}/confirm", "POST", {"record_ids": [first["id"], second["id"]]})["json"]
+        self.assertTrue(all(record["review_status"] == "confirmed" for record in confirmed["records"]))
+        reopened = self.call(f"/api/activities/{aid}/reopen", "POST", {"record_ids": [second["id"]]})["json"]
+        self.assertEqual({record["id"]: record["review_status"] for record in reopened["records"]}, {first["id"]: "confirmed", second["id"]: "pending_review"})
+        deleted = self.call(f"/api/activities/{aid}/delete-records", "POST", {"record_ids": [first["id"]]})["json"]
+        self.assertEqual([record["id"] for record in deleted["records"]], [second["id"]])
+        other_aid = self.new_activity()
+        other = self.call(f"/api/activities/{other_aid}/records", "POST", self.record(title="Other"))["json"]["records"][0]
+        self.assertTrue(self.call(f"/api/activities/{aid}/confirm", "POST", {"record_ids": [other["id"]]})["status"].startswith("400"))
+        self.assertTrue(self.call(f"/api/activities/{aid}/reopen", "POST", {"record_ids": [other["id"]]})["status"].startswith("400"))
+        self.assertTrue(self.call(f"/api/activities/{aid}/delete-records", "POST", {"record_ids": [other["id"]]})["status"].startswith("400"))
+        self.assertTrue(self.call(f"/api/activities/{aid}/confirm", "POST", {"record_ids": []})["status"].startswith("400"))
+
     def test_mock_upload_does_not_invent_data(self):
         aid = self.new_activity()
         payload = {"name": "sample.xlsx", "content": base64.b64encode(b"test fixture, not a real workbook").decode()}
@@ -82,29 +110,40 @@ class AppTests(unittest.TestCase):
         for name in ("../sample.xlsx", "script.html", "a\\b.xlsx"):
             self.assertTrue(self.call(f"/api/activities/{aid}/files", "POST", {**payload,"name":name})["status"].startswith("400"))
 
-    def test_excel_adapter_filters_activity_and_preserves_source_rows(self):
-        workbook = next(server.ROOT.glob("*.xlsx"))
-        result = server.a_excel_report.parse_excel(workbook, {
-            "activity_id": "act_test",
-            "file_id": "file_test",
-            "file_name": workbook.name,
-            "activity_name": "\u96fb\u5f71\u8ab2\u7a0b",
-        })
-        self.assertTrue(result["records"])
-        self.assertTrue(all(record["source"]["file_id"] == "file_test" for record in result["records"]))
-        self.assertTrue(all(record["source"]["row_number"] > 1 for record in result["records"]))
+    def test_excel_adapter_imports_entire_workbook_and_skips_option_list(self):
+        workbook_data = {
+            "Personnel": [
+                (1, {0: "活動名稱", 1: "活動日期", 2: "投入區間", 3: "人力類別", 4: "人員名稱", 5: "人數", 6: "工時", 7: "小計", 8: "備註"}),
+                (2, {0: "Activity A", 1: "2026-01-01", 2: "活動期間", 3: "內部人力", 4: "Coordinator", 5: 2, 6: 3, 7: 6, 8: "Preparation"}),
+                (3, {2: "活動期間", 3: "內部人力", 4: "Support", 5: 1, 6: 2, 7: 2, 8: "Delivery"}),
+                (4, {0: "Activity B", 1: "2026-01-02", 2: "活動期間", 3: "外部人力", 4: "Teacher", 5: 3, 6: 4, 7: 12}),
+            ],
+            "Outputs": [
+                (1, {0: "活動名稱", 1: "活動日期", 2: "活動時數", 3: "參與人數", 4: "參與對象", 5: "所屬單位/學校"}),
+                (2, {0: "Activity A", 1: "2026-01-01", 2: 2, 3: 24, 4: "高中生", 5: "XX高中"}),
+                (3, {0: "Activity B", 1: "2026-01-02", 2: 3, 3: 30, 4: "高中生", 5: "OO高中"}),
+            ],
+            "選項清單": [
+                (1, {0: "活動名稱", 1: "投入區間", 2: "人力類別", 3: "人員名稱"}),
+                (2, {0: "Dropdown value", 1: "活動前期", 2: "內部人力", 3: "Option"}),
+            ],
+        }
+        with patch.object(server.a_excel_report, "_read_sheets", return_value=workbook_data):
+            result = server.a_excel_report.parse_excel("unrelated-file-name.xlsx", {
+                "activity_id": "act_test",
+                "file_id": "file_test",
+                "file_name": "unrelated-file-name.xlsx",
+                "activity_name": "Different web activity",
+            })
+        inputs = [record for record in result["records"] if record["category"] == "inputs"]
         outputs = [record for record in result["records"] if record["category"] == "outputs"]
-        self.assertTrue(any(record["fields"]["participant_count"] == 24 for record in outputs))
-        self.assertNotIn("impact", {record["category"] for record in result["records"]})
-
-    def test_excel_adapter_retains_rows_without_activity_selection(self):
-        workbook = next(server.ROOT.glob("*.xlsx"))
-        result = server.a_excel_report.parse_excel(workbook, {
-            "activity_id": "act_test",
-            "file_id": "file_test",
-            "file_name": workbook.name,
-        })
-        self.assertTrue(result["records"])
+        self.assertEqual(len(inputs), 3)
+        self.assertEqual(len(outputs), 2)
+        self.assertEqual(inputs[1]["source"]["activity_name"], "Activity A")
+        self.assertEqual(inputs[1]["fields"]["total_person_hours"], 2)
+        self.assertEqual({record["source"]["activity_name"] for record in outputs}, {"Activity A", "Activity B"})
+        self.assertTrue(all(record["source"]["file_id"] == "file_test" for record in result["records"]))
+        self.assertFalse(any(record["source"]["sheet_name"] == "選項清單" for record in result["records"]))
 
     def test_excel_adapter_detects_renamed_sheet_and_late_header(self):
         workbook_data = {
@@ -126,15 +165,15 @@ class AppTests(unittest.TestCase):
                 "activity_id": "act_test",
                 "file_id": "file_test",
                 "file_name": "fixture.xlsx",
-                "activity_name": "Different web activity",
             })
         self.assertEqual(len(result["records"]), 1)
         record = result["records"][0]
         self.assertEqual(record["category"], "inputs")
         self.assertEqual(record["source"]["sheet_name"], "Renamed worksheet")
         self.assertEqual(record["source"]["row_number"], 4)
+        self.assertEqual(record["source"]["activity_name"], "Excel activity")
         self.assertEqual(record["fields"]["working_hours"], 2)
-        self.assertTrue(any("all recognized worksheet rows were retained" in warning for warning in result["warnings"]))
+        self.assertEqual(record["fields"]["total_person_hours"], 2)
 
     def test_report_has_four_columns_and_excludes_pending_records(self):
         report = server.a_excel_report.render_report(
@@ -159,7 +198,7 @@ class AppTests(unittest.TestCase):
         aid = self.new_activity()
         payload = {"name": "sample.png", "content": base64.b64encode(b"test").decode()}
         def adapter(path, context):
-            self.assertEqual(context["activity_name"], "Test activity")
+            self.assertEqual(set(context), {"activity_id", "file_id", "file_name"})
             return {"records": [self.record(source={"file_id":context["file_id"],"label":"Image text"})], "warnings":[]}
         with patch.object(server.c_media, "extract_media", adapter):
             result = self.call(f"/api/activities/{aid}/files", "POST", payload)["json"]
@@ -181,11 +220,16 @@ class AppTests(unittest.TestCase):
         self.assertIn("#00a29d", css)
         self.assertIn("Preview report", script)
         self.assertIn("Upload media", script)
+        self.assertIn('id="sidebar-toggle"', page)
+        self.assertIn("activity-manager-sidebar-collapsed", script)
+        self.assertIn("data-activity-id", script)
+        self.assertIn("cursor:not-allowed", css)
+        self.assertIn("button.is-loading", css)
         from localization import display_text
         self.assertEqual(display_text("原始中文資料", True), "原始中文資料")
         for removed in ("展示版本", "展示原型", "welcome-panel", "guidance", "how-button"):
             self.assertNotIn(removed, page + script)
-        for action in ("upload-excel", "upload-media", "add-record", "confirm"):
+        for action in ("upload-excel", "upload-media", "add-record", "confirm", "confirm-selected", "reopen", "reopen-selected", "delete-record", "delete-selected"):
             self.assertIn(action, script)
 
     def test_sample_security_and_escaping(self):

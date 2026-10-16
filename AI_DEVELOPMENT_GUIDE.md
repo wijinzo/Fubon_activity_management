@@ -23,7 +23,7 @@ Locate the folder containing `server.py`. It may be the repository root or a nes
 Read, in this order:
 
 1. Applicable `AGENTS.md` and the human's current task.
-2. `PROJECT_SPEC.md` and `README.md`.
+2. `PROJECT_SPEC.md`, `WORKSPACE_SPEC.md` and `README.md`.
 3. `DEVELOPMENT_GUIDE_EN.md`, if present.
 4. Your adapter and the relevant caller, validator and tests.
 
@@ -82,7 +82,7 @@ A clear implementation request does not require another approval for ordinary in
 
 Create or identify a small, authorized fixture and expected output before implementing extraction.
 
-For A, document sheet, header, row selection, category, key and type mappings. If a workbook contains multiple activities and selection is ambiguous, stop. The current context does not include activity metadata or a row filter.
+For A, document sheet, header, category, key and type mappings. The agreed scope is the entire workbook: import every recognized data row and preserve its source activity name, date, worksheet and row. Never use the file name or workspace title as a row filter.
 
 For C, define source-supported facts or transcript segments a human can check. Images showing participants are not evidence of total attendance, learning improvement or causal impact.
 
@@ -141,7 +141,7 @@ Do not delete or replace `data/`, originals, existing records, or another person
 
 ## Stop and ask when
 
-- The activity-to-file association or Excel field meaning is ambiguous.
+- The workbook-to-analysis association or Excel field meaning is ambiguous.
 - The task needs an undocumented field, nested JSON structure or status.
 - No suitable input or expected output exists for the requested accuracy claim.
 - Real API testing needs credentials, a spending decision or data-sharing permission.
@@ -160,10 +160,10 @@ These are starting messages, not instructions to execute all tasks. Replace brac
 You are working as role A. Read AI_DEVELOPMENT_GUIDE.md and
 PROJECT_SPEC.md first, then inspect the caller and tests.
 Task: implement parse_excel for [authorized fixture and exact layout].
-Use [agreed activity selection and field mapping].
+Use [agreed whole-workbook scope and field mapping].
 Preserve the adapter contract. Work in A's adapter, helpers and tests.
 Do not change the report renderer unless this task requires it.
-If input, mapping or activity selection is missing, ask before coding.
+If input or field mapping is missing, ask before coding.
 ```
 
 ### Assign C
