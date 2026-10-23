@@ -128,7 +128,41 @@ UI 改版後，審核、佐證、手動對應、摘要都屬於 B 的範圍。A 
 
 ## 8 協作
 
-- Repo 已建立，目前分支有 `main`、`sonia`、`sonia-test`。每人在自己的分支開發，以可驗證的小改動提交。
+### 共用伺服器上的工作資料夾
+
+大家共用同一個登入帳號（genai08），所以每人各有一個資料夾和分支（git worktree），避免互相覆蓋：
+
+| 資料夾 | 分支 | 啟動伺服器 |
+|---|---|---|
+| `/workspace/users/genai08/Fubon-wijinzo` | `wijinzo` | `python server.py --port 8765` |
+| `/workspace/users/genai08/Fubon-sonia` | `sonia` | `python server.py --port 8766` |
+| `/workspace/users/genai08/Fubon-yeo` | `yeo` | `python server.py --port 8767` |
+| `/workspace/users/genai08/Fubon` | `main` | 只用來檢視，不直接修改 |
+
+- 在 VS Code 用 File → Open Folder 開啟自己的資料夾，不要開整個 `genai08`。使用 Claude Code 也要在自己的資料夾裡啟動。
+- 每個資料夾的 `data/` 是分開的，同時執行時請用不同的 port。
+- 不要在自己的資料夾裡切換到別人的分支。
+
+### 日常流程
+
+```sh
+# 儲存並上傳
+git add -A
+git commit --author="名字 <email>" -m "改了什麼"
+git push
+
+# 取得 main 的最新內容
+git fetch
+git merge origin/main
+```
+
+- 一定要加 `--author`。帳號是共用的，伺服器上沒有設定作者，不加的話 commit 會失敗。
+- 伺服器透過 repo 專用的 deploy key 連到 GitHub，不需要個人帳號；不要在這台機器上存個人 token。
+- main 只透過 GitHub 上的 Pull Request 合併：先 push 自己的分支，再開 PR。
+
+### 提交原則
+
+- 每次提交一個可驗證的小改動。
 - 提交時說明改了什麼、如何測試，以及新增的套件、環境變數和已知限制。
 - A、C 主要改自己的 adapter；`server.py`、`static/`、`workspace.py`、共用欄位與狀態由 B 整合。要改接口時，先一起更新 `PROJECT_SPEC.md` 和測試。
 - 不要提交 `data/`、個人資料、API key。

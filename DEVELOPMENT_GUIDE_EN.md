@@ -128,7 +128,41 @@ Hierarchy, required fields, person vs attendance definitions, aggregation period
 
 ## 8 Collaboration
 
-- The repository has branches `main`, `sonia` and `sonia-test`. Work on your own branch and commit small, verifiable changes.
+### Folders on the shared server
+
+We share one login (genai08), so each person has their own folder and branch (git worktree) to avoid overwriting each other:
+
+| Folder | Branch | Run the server |
+|---|---|---|
+| `/workspace/users/genai08/Fubon-wijinzo` | `wijinzo` | `python server.py --port 8765` |
+| `/workspace/users/genai08/Fubon-sonia` | `sonia` | `python server.py --port 8766` |
+| `/workspace/users/genai08/Fubon-yeo` | `yeo` | `python server.py --port 8767` |
+| `/workspace/users/genai08/Fubon` | `main` | View only, do not edit |
+
+- In VS Code, use File → Open Folder on your own folder, not the whole `genai08` folder. Start Claude Code inside your own folder too.
+- Each folder has its own `data/`. Use different ports when running at the same time.
+- Do not check out someone else's branch in your folder.
+
+### Daily flow
+
+```sh
+# save and upload
+git add -A
+git commit --author="Your Name <your@email>" -m "what you did"
+git push
+
+# get the latest main
+git fetch
+git merge origin/main
+```
+
+- Always add `--author`. The login is shared and has no author configured, so commits fail without it.
+- The server reaches GitHub through a repo-only deploy key, not a personal account. Do not store personal tokens on this machine.
+- main changes only through Pull Requests on GitHub: push your branch, then open a PR.
+
+### Commit rules
+
+- Commit small, verifiable changes.
 - Each commit explains what changed, how it was tested, and any new packages, environment variables or known limits.
 - A and C mainly edit their adapters. B integrates `server.py`, `static/`, `workspace.py`, shared fields and states. Interface changes update `PROJECT_SPEC.md` and the tests together.
 - Never commit `data/`, personal data or API keys.
