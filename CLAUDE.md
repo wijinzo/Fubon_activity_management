@@ -21,7 +21,8 @@ Each person has their own git worktree. Work out who the user is from the curren
 ## Git
 
 - There is no git identity configured. Every commit must pass the author from the table, e.g. `git -c user.name="wijinzo" -c user.email="112306026@g.nccu.edu.tw" commit ...`. If the person is unclear, ask.
-- Commit only when the user asks. Push only the current person's own branch (`git push`).
+- Commit only when the user asks.
+- Never push on your own initiative, not even after a commit the user approved. Push only when the user explicitly asks to push in their current message, and then only the current person's own branch (`git push`). After committing, stop and tell the user the commit is local and ready to push.
 - Never push to `main`, never force push, never delete remote branches. Changes reach `main` only through a Pull Request on GitHub.
 - To get the latest main: `git fetch` then `git merge origin/main`.
 - GitHub access uses a repo-only deploy key (`origin` = `git@github-fubon:...`). Do not change the remote, and never ask for, store or print personal tokens or passwords.
