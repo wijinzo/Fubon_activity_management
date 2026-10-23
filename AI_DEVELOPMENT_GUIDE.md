@@ -13,18 +13,18 @@ Roles are responsibility labels, not separate servers:
 | Role | Primary ownership |
 |---|---|
 | A | Excel extraction and HTML reports in `adapters/a_excel_report.py` |
-| B | Backend, persistence, validation, integration and UI in `server.py` and `static/` |
+| B | Backend, persistence, validation, review hints, mapping, integration and UI in `server.py`, `workspace.py`, `localization.py` and `static/` |
 | C | Image, audio and video extraction in `adapters/c_media.py` |
 
 ## Required reading
 
-Locate the folder containing `server.py`. It may be the repository root or a nested `activity-demo/` folder. Do not assume the current terminal folder is the application root.
+The application root is the repository root, which contains `server.py`.
 
 Read, in this order:
 
 1. Applicable `AGENTS.md` and the human's current task.
-2. `PROJECT_SPEC.md`, `WORKSPACE_SPEC.md` and `README.md`.
-3. `DEVELOPMENT_GUIDE_EN.md`, if present.
+2. `PROJECT_SPEC.md` (the single current specification) and `README.md`.
+3. `DEVELOPMENT_GUIDE_EN.md` for current status and next work.
 4. Your adapter and the relevant caller, validator and tests.
 
 For A or C, read `dispatch`, `validate_record` and `add_record` in `server.py` before changing an adapter. A must also inspect `localization.py` before changing report labels. Read enough existing code to understand the actual call path.
@@ -43,7 +43,8 @@ For an assigned implementation task:
 
 For A or C, stop and request coordination with B before changing:
 
-- `server.py`, `static/`, `localization.py` or shared database behavior.
+- `server.py`, `workspace.py`, `static/`, `localization.py` or shared database behavior.
+- For A: `_read_sheets` or `_number` in `adapters/a_excel_report.py`, which B's preview and mapping routes call directly.
 - Function signatures, category names, JSON keys, field types or status semantics.
 - Authentication, hosting, background jobs, upload routing or file limits.
 - Shared dependency configuration or another owner's implementation.
@@ -59,8 +60,9 @@ An approved scope expansion can include those changes. Do not edit unrelated fil
 - Do not set imported records to confirmed or bypass review.
 - Missing evidence stays missing. Never insert sample values into real extraction results.
 - Descriptions and transcripts normally belong to `observations`, not `impact`.
-- Keep UI and report labels in English. Preserve raw source values in their original language.
-- Keep the current minimal blue and teal interface. Do not add banners, tutorials or new pages without a request.
+- Keep UI and report labels in English (report column headings also show the Chinese category name). Preserve raw source values in their original language.
+- Keep the current blue and teal interface and its five workspace tabs. Do not add banners, tutorials or new pages without a request.
+- When a change alters documented behavior, update `PROJECT_SPEC.md` in the same change.
 - Do not implement MCP, RAG or SROI calculations as part of adapter work unless separately assigned and specified.
 
 ## Development loop

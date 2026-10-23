@@ -1,308 +1,305 @@
-# Activity Manager Implementation Specification
+# Activity Manager Specification
 
-**Active workspace update (2026-10-16):** Read [WORKSPACE_SPEC.md](WORKSPACE_SPEC.md) for Overview, Data, Evidence, Review and Report, additive database changes and new APIs. It supersedes this baseline where workspace behavior differs. Adapter signatures and scalar field conventions below remain in use.
+Checked against the code on branch `main`, commit `bfd6dc7` (2026-10-16). This is the single current specification. It replaces the earlier baseline and `WORKSPACE_SPEC.md`. It is an implementation agreement, not a confirmed client requirements document.
 
-Baseline date: 2026-10-13. This specification describes the English local starter application and the integration contract for roles A, B and C. It is an implementation agreement, not a confirmed client requirements document.
-
-**Current** means implemented in the inspected starter. **Required for adapter delivery** means behavior A or C must implement and verify. **Future decision** means not implemented or agreed for this task; do not build it automatically.
+**Current** means implemented in this checkout. **Placeholder** means the entry point exists but returns no data. **Open decision** means not implemented or agreed; do not build it automatically.
 
 ## 1 Scope
 
-Current workflow: one activity → upload or manual records → review → confirmed four-category HTML report.
+Workflow: one workspace → upload files or enter records → review → confirmed four-category HTML report.
 
-| Capability | Baseline |
+| Capability | Status |
 |---|---|
-| Activity creation, editing and search | Current |
-| Local file storage and downloads | Current |
-| Manual record creation, editing and confirmation | Current |
-| HTML report preview and download | Current |
-| Full activity JSON export | Current |
-| Excel extraction for the agreed `.xlsx` layouts | Current, owned by A |
+| Workspace creation, editing, search and status filter | Current |
+| Original file storage, download and inline media preview | Current |
+| Manual records, inline editing, batch edit, confirm, return to review, exclude, delete | Current |
+| Review hints: missing fields, duplicates, person-hour conflicts, missing impact evidence, media review | Current |
+| Evidence links between records and uploaded files | Current |
+| Per-record review history | Current |
+| Automatic `.xlsx` extraction for three header layouts | Current, owned by A |
+| Raw `.xlsx` preview and manual row/column mapping | Current, owned by B |
+| HTML report with summaries and charts; JSON export | Current |
 | Image, audio and video extraction | Placeholder owned by C |
+| Document (`.pdf`, `.docx`, `.txt`, `.csv`) extraction | Not implemented; saved as evidence only |
 | SROI valuation, causal analysis, RAG, MCP | Out of scope |
-| Login, public hosting, multi-user service, background queue | Future decision |
+| Login, public hosting, multi-user service, background jobs, server-side PDF/Word | Open decision |
 
-Uploading a supported `.xlsx` file saves the original and synchronously extracts recognized rows. Media uploads are saved but do not call an AI service. Sample records are synthetic and must stay distinguishable from real results.
+## 2 Runtime and files
 
-## 2 Runtime and ownership
+- Python 3.10+, standard library only (WSGI + SQLite). No pip or npm dependencies. No API key.
+- `python server.py [--port N]`; default `http://127.0.0.1:8765`. The server binds to loopback only.
+- Data defaults to `data/`; set `FIELDNOTE_DATA_DIR` to use another directory. No `.env` loading.
+- Restart Python after backend changes; startup applies additive database upgrades. Refresh the browser after frontend changes.
 
-- Python 3.10 or later, standard library backend using WSGI and SQLite.
-- Plain HTML, CSS and JavaScript frontend served by the same Python process.
-- Start with `python server.py`; default address `http://127.0.0.1:8765`.
-- No pip or npm dependencies are required by the starter. No external SDK or API key is configured.
-- Files and database default to `data/`; `FIELDNOTE_DATA_DIR` can select another data directory.
-- No automatic `.env` loading.
-- Python changes require a restart; frontend changes require a refresh.
+| File | Purpose | Owner |
+|---|---|---|
+| `server.py` | HTTP routing, validation, persistence, upload dispatch, mapping API | B |
+| `workspace.py` | Read-only summaries and review hints added to every activity response | B |
+| `localization.py` | English field and value labels used by the backend | B |
+| `static/app.js` | Base UI: activity list, forms, modal, labels | B |
+| `static/workspace.js`, `static/workspace.css` | Overview / Data / Evidence / Review / Report workspace | B |
+| `static/style.css`, `static/zh.css`, `static/index.html` | Layout, colors (`#0095b8`, `#00a29d`), CJK font fallback | B |
+| `adapters/a_excel_report.py` | `parse_excel`, `render_report`, workbook reader used by B's preview/mapping | A |
+| `adapters/c_media.py` | `extract_media` | C |
+| `tests/test_app.py` | Automated tests | All |
 
-| Owner | Entry points |
-|---|---|
-| A | `adapters/a_excel_report.py: parse_excel, render_report` |
-| B | `server.py`, `static/`, shared labels and integration |
-| C | `adapters/c_media.py: extract_media` |
-
-A and C return data to B; they do not persist records, assign system IDs or run additional servers.
+A and C return data to B. They do not persist records, assign IDs or run separate servers. B's mapping and preview routes call A's internal helpers `_read_sheets` and `_number`; A must coordinate with B before changing them.
 
 ## 3 Data model
 
-One activity workspace is one analysis scope and has many records and files. An Excel workbook may contain several named activities inside that scope. Each record has exactly one category and a source object. A single file may produce multiple records.
+One workspace is one analysis scope. A workbook may contain several source activities; all recognized rows are imported and keep their source activity name and date. File names and workspace titles never filter rows.
 
-| Table | Stored columns |
+| Table | Columns |
 |---|---|
-| `activities` | `id, activity_name, project_name, activity_date, notes, is_demo, created_at, updated_at` |
+| `activities` | `id, activity_name, project_name, activity_date, notes, is_demo, created_at, updated_at, organization_name, reporting_period` |
 | `records` | `id, activity_id, category, title, fields_json, source_json, review_status, updated_at` |
 | `files` | `id, activity_id, name, kind, size, stored_name, status, warning, created_at` |
+| `evidence_links` | `record_id, file_id` |
+| `review_events` | `id, activity_id, record_id, action, created_at` |
+| `review_decisions` | `record_id, kind` (currently only `duplicate`) |
 
-On JSON responses, `fields_json` and `source_json` become `fields` and `source`. The activity detail response includes `records` and `files`. File metadata responses do not expose the internal storage name.
+IDs use `act_`, `rec_` and `file_` prefixes and are generated by B. `organization_name` and `reporting_period` are added by `ALTER TABLE` on startup if missing.
 
-IDs are generated by B with `act_`, `rec_` and `file_` prefixes. A or C must not create them or migrate the schema.
+Activity response (`GET /api/activities/{id}`) contains the activity columns, `records`, `files` (without `stored_name`) and `summary`. Each record contains `fields`, `source`, `evidence_ids`, `history`, `dismissed_issue_kinds` and `issues`.
 
-## 4 Activity metadata
+### Activity metadata
 
-| Field | Current validation |
+| Field | Validation |
 |---|---|
-| `activity_name` | Required nonblank string, maximum 160 characters |
-| `project_name` | String, maximum 160 characters; default empty string |
-| `activity_date` | Valid YYYY-MM-DD string or empty string |
-| `notes` | String, maximum 4,000 characters; default empty string |
+| `activity_name` | Required, ≤ 160 characters |
+| `project_name` | ≤ 160 characters, default `""` |
+| `activity_date` | `YYYY-MM-DD` or `""` |
+| `notes` | ≤ 4,000 characters |
+| `organization_name` | ≤ 160 characters; saved only when present in the body |
+| `reporting_period` | Free text ≤ 160 characters; saved only when present in the body |
 
-Whitespace is trimmed. Use empty strings, not null, for missing activity metadata. Activity metadata is separate from the four record categories.
+Whitespace is trimmed. Missing metadata is `""`, not null.
 
-## 5 Record categories and field dictionary
+## 4 Record categories and fields
 
-The following are agreed default fields. Most text-field types are presentation conventions; the generic backend permits scalar values unless a numeric rule below applies. Adapters must follow the agreed meanings rather than exploit permissive validation.
-
-| Category | Fields and intended types |
+| Category | Fields |
 |---|---|
-| `stakeholders` | `personnel_type`, `personnel_role`, `participant_group`, `organization_name`: text or null |
-| `inputs` | `contribution_stage`, `personnel_type`, `personnel_role`, `resource_item`, `resource_unit`, `notes`: text or null; `personnel_count`: integer or null; `working_hours`, `total_person_hours`, `resource_quantity`: number or null |
-| `outputs` | `participant_group`, `organization_name`: text or null; `participant_count`: integer or null; `activity_duration_hours`: number or null |
-| `impact` | `evaluation_method`, `quantitative_results`, `evaluation_notes`, `evidence_reference`: text or null |
-| `observations` | `content_description`: text or null |
+| `stakeholders` | `personnel_type`, `personnel_role`, `participant_group`, `organization_name` |
+| `inputs` | `contribution_stage`, `personnel_type`, `personnel_role`, `personnel_count`, `working_hours`, `total_person_hours`, `resource_item`, `resource_quantity`, `resource_unit`, `notes` |
+| `outputs` | `participant_group`, `organization_name`, `participant_count`, `activity_duration_hours` |
+| `impact` | `evaluation_method`, `quantitative_results`, `evaluation_notes`, `evidence_reference` |
+| `observations` | `content_description` (workspace only, never a report column) |
 
-`observations` is a separate workspace section for descriptions and transcripts, not a fifth report column.
-
-Meaning constraints:
-
-- Inputs describe resources used. Outputs describe delivered activity, not demonstrated change.
-- Impact requires evaluation evidence. An evaluation method alone does not establish an outcome.
-- Unknown is `null`, not zero. Preserve genuine zero values.
-- Quantitative results currently use a text summary, not a nested object.
-- Hours are in hours; total person-hours are distinct from per-person working hours.
-- Do not infer unique people from attendance counts or sessions from row counts.
-- Do not duplicate numeric measures and then sum both copies.
-- Suggested text values: `internal/external`, `before/during/after`, `questionnaire/interview/other`. These are not backend-enforced enums.
-- New fields and mappings require coordination with B before implementation.
-
-Current generic record validation:
+Validation (`validate_record` in `server.py`):
 
 | Item | Rule |
 |---|---|
 | `category` | One of the five names above |
-| `title` | Required nonblank text, at most 180 characters |
-| `fields` | Object containing 1–40 keys |
-| Key format | Full match of `[a-z][a-z0-9_]{0,59}` |
-| Values | String up to 10,000 characters, finite number, boolean, or null; no arrays or objects |
-| Counts | `personnel_count`, `participant_count`: non-negative integers, not booleans |
-| Measures | `working_hours`, `total_person_hours`, `resource_quantity`, `activity_duration_hours`: non-negative numbers, not booleans |
-| `source` | JSON-serializable object; current validator limits `len(json.dumps(source))` to 5,000 |
+| `title` | Required, ≤ 180 characters |
+| `fields` | Object with 1–40 keys matching `[a-z][a-z0-9_]{0,59}` |
+| Values | String ≤ 10,000 characters, finite number, boolean or null |
+| `personnel_count`, `participant_count` | Non-negative integer or null |
+| `working_hours`, `total_person_hours`, `resource_quantity`, `activity_duration_hours` | Non-negative number or null |
+| `source` | Object; `json.dumps(source)` ≤ 100,000 characters. A `file_id` must belong to the same workspace |
 
-## 6 Extraction function contract
+Meaning rules:
 
-Public signatures:
+- Attendance belongs to Outputs; person-hours belong to Inputs. Stakeholder records never own attendance totals.
+- `participant_count` is attendances, not unique people. Record count is not session count.
+- Resource quantities with different units are not summed.
+- Unknown is `null`; genuine zero stays zero.
+- Impact needs evaluation results or notes. An evaluation method alone is not impact.
+- Suggested values `internal/external`, `before/during/after`, `questionnaire/interview/other` are display conventions, not enforced enums.
+- New fields require coordination with B (form labels in `static/app.js`, `localization.py`, hints in `workspace.py`).
 
-```python
-def parse_excel(file_path, context):
-    ...
+Person-hours: for `inputs`, when a manual entry, a single edit or a batch edit changes `personnel_count` or `working_hours`, `total_person_hours` is recalculated as count × hours, or null if either factor is missing. Imported Excel values are not recalculated on import.
 
-def extract_media(file_path, context):
-    ...
-```
+## 5 Record and file states
 
-Both receive a `pathlib.Path` to the saved original and this Python dict, represented here as JSON:
-
-```json
-{
-  "activity_id": "act_...",
-  "file_id": "file_...",
-  "file_name": "source.xlsx"
-}
-```
-
-The stored file name is system-generated. Use `context["file_name"]` when the original name is needed. Context does not currently contain activity name, date, sheet selection or row filters.
-
-Return a Python dict, not a JSON string. This synthetic example demonstrates the exact shape:
-
-```json
-{
-  "records": [
-    {
-      "category": "outputs",
-      "title": "Student participation",
-      "fields": {
-        "participant_group": "High school students",
-        "participant_count": 20,
-        "activity_duration_hours": null
-      },
-      "source": {
-        "kind": "excel",
-        "file_id": "file_...",
-        "label": "Attendance, row 2",
-        "sheet_name": "Attendance",
-        "row_number": 2
-      }
-    }
-  ],
-  "warnings": []
-}
-```
-
-Replace the illustrative file ID with the actual `context["file_id"]`. Do not return or trust adapter-supplied system IDs, timestamps or confirmation state. B generates record IDs and stores all imports as pending review.
-
-Required for adapter delivery:
-
-- `records` is a list of valid record objects; `warnings` is a list of readable strings.
-- Every record references exactly the uploaded file ID.
-- Excel sources include real sheet and row references when available.
-- Media sources use `kind: image/audio/video`; provide real timestamps only when available.
-- Source kind and location conventions are adapter obligations; the backend does not fully validate their truth or structure.
-- Missing or ambiguous values remain null or are omitted; explain meaningful limitations in warnings.
-- Unsupported or unreadable input never produces synthetic fallback data.
-- Expected no-result cases may return empty records with an explanation. Processing failures should raise an exception rather than masquerade as success.
-- Do not silently discard invalid records and return an incomplete batch as a complete import.
-
-A media description record uses the same envelope:
-
-```json
-{
-  "category": "observations",
-  "title": "Image description",
-  "fields": {
-    "content_description": "Several people are seated around a table."
-  },
-  "source": {
-    "kind": "image",
-    "file_id": "file_...",
-    "label": "Photo 1"
-  }
-}
-```
-
-This is synthetic format data, not an actual analysis. C may place explicitly evidenced structured facts in other agreed categories, but visible activity alone is not impact evidence.
-
-## 7 Upload and review behavior
-
-Current upload flow:
+Record `review_status`:
 
 ```text
-Save original → choose adapter by extension → call adapter
-  → validate every returned record → insert pending-review records
-  → update file status → return the complete activity
+manual / imported          → pending_review
+confirm                    → confirmed   (impact requires evidence, see below)
+edit / batch edit          → pending_review, duplicate decision cleared
+change evidence links      → pending_review
+return to review           → pending_review
+exclude                    → excluded    (kept, omitted from summaries, hints and reports)
+delete                     → removed; original file and history event kept
 ```
 
-Files are nonempty and at most 12 × 1024 × 1024 bytes. The HTTP JSON request body limit is 18 MiB. Uploads use base64 JSON, not multipart.
+Restoring an excluded record means returning it to review. An `impact` record can be confirmed only if it has at least one evidence link or a non-empty `evidence_reference`.
 
-Accepted extensions: `.xlsx, .xls, .png, .jpg, .jpeg, .webp, .mp3, .wav, .m4a, .mp4, .mov`. Acceptance is not a guarantee that an adapter supports that format.
+Every action writes a `review_events` row: `created`, `imported`, `edited`, `confirmed`, `confirm`, `returned_to_review`, `reopen`, `exclude`, `batch-edit`, `delete-records`, `deleted`, `evidence_updated`, `kept_separate`. History identifies the local workspace, not a person.
 
-| File status | Current meaning |
+File `status`:
+
+| Status | Meaning |
 |---|---|
-| `processing` | Internal state during synchronous processing; no progress polling |
-| `needs_review` | Adapter returned nonempty valid records |
-| `awaiting_adapter` | Adapter returned no records, even if a real adapter ran |
-| `error` | Adapter call or import failed; original retained |
+| `processing` | Internal state during synchronous processing |
+| `needs_review` | Adapter returned records, or rows were mapped manually |
+| `no_records` | Excel processed, no records extracted (also `.xls`) |
+| `saved` | Document saved as evidence; no extraction attempted |
+| `awaiting_adapter` | Media saved; C's extractor returned no records |
+| `error` | Adapter or import failed; original kept, no partial records |
 
-If validation or insertion of a batch fails, its partial record inserts are rolled back. Existing records are preserved. Errors are reduced to a generic file warning. An upload can return HTTP 200 while its file status is `error`; inspect the status, not just the HTTP response.
+## 6 Review hints and summaries (`workspace.py`)
 
-Record lifecycle:
+Hints are provisional presentation rules, not client requirements. They are computed for every non-excluded record:
+
+| Kind | Rule |
+|---|---|
+| `missing` | Suggested field empty. Suggested fields: stakeholders `participant_group, organization_name`; inputs `resource_item, resource_quantity, resource_unit` when `resource_item` is set, otherwise `personnel_type, personnel_count, working_hours`; outputs all four fields; impact `evaluation_method, quantitative_results`; observations `content_description` |
+| `duplicate` | Same category, identical fields, same source activity name and date. Never merged automatically. "Keep separate" dismisses it until the record is edited |
+| `evidence` | Impact record without evidence link or `evidence_reference` |
+| `ai` | Source kind is `image`, `audio` or `video` |
+| `conflict` | `total_person_hours` ≠ `personnel_count × working_hours` |
+
+`summary` contains counts (record, confirmed, pending, excluded, missing-field, attention), `field_coverage` (populated suggested fields / suggested fields, %), confirmed and all-active totals of attendances and person-hours, organization count, stakeholder-group count, and per-category totals. Confirmed totals use only confirmed records in the four report categories.
+
+## 7 Upload and extraction
 
 ```text
-New manual / extracted record → pending_review
-Human confirms               → confirmed
-Edit title or fields         → pending_review
-Delete record                → permanently removed; original upload retained
+Save original → choose handler by extension → call handler
+  → check result shape and file_id → insert records as pending_review (savepoint)
+  → set file status and warning → return the activity
 ```
 
-Record edits preserve original category and source. Updating `fields` replaces the entire object. File status is not recomputed when all its records become confirmed.
+- Body: `{"name": "...", "content": "<base64>"}`; JSON only, no multipart. File ≤ 12 MiB; request ≤ 18 MiB.
+- File names may not contain `/`, `\` or control characters.
+- Extensions: Excel `.xlsx .xls` → `parse_excel`; media `.png .jpg .jpeg .webp .mp3 .wav .m4a .mp4 .mov` → `extract_media`; document `.pdf .txt .docx .csv` → saved only.
+- If any returned record is invalid or references another file, the whole batch is rolled back, status becomes `error`, and the warning is generic. HTTP is still 200; check `files[].status`.
+- Repeated uploads are not deduplicated; the duplicate hint is the only safeguard.
 
-## 8 Report and export contract
+### Adapter contract
 
 ```python
-def render_report(activity, records):
-    ...  # returns one complete HTML document as str
+parse_excel(file_path, context)   -> {"records": [...], "warnings": [...]}
+extract_media(file_path, context) -> {"records": [...], "warnings": [...]}
+render_report(activity, records)  -> str  # complete HTML document
 ```
 
-A owns the renderer. B supplies the activity and its record list. Preserve:
+`file_path` is a `pathlib.Path` to the stored copy. `context` is `{"activity_id", "file_id", "file_name"}`; use `file_name` for the original name. Return a dict, not a JSON string.
 
-- Four sections in order: Stakeholders, Inputs, Outputs, Impact.
-- Only `review_status == "confirmed"` records from these categories.
-- No observations in the four report sections, even when confirmed.
-- Activity identification, readable field labels and source labels.
-- English interface and report labels; unchanged source-value language.
-- Explicit missing-evidence state for an empty Impact section.
-- Clear synthetic provenance on sample reports.
-- Escaping of all external text inserted into HTML.
-- Same renderer for preview and download.
+Record shape:
 
-No AI-generated impact narrative, automatic cross-record totals or SROI ratio belongs in this renderer.
+```json
+{
+  "category": "outputs",
+  "title": "Workshop - 活動產出 (2026-09-01)",
+  "fields": {"participant_group": "High school students", "participant_count": 20},
+  "source": {"kind": "excel", "file_id": "file_...", "label": "Outputs, row 2",
+             "sheet_name": "Outputs", "row_number": 2,
+             "activity_name": "Workshop", "activity_date": "2026-09-01",
+             "original_values": {"0": "Workshop", "1": 20}}
+}
+```
 
-Report download is HTML. Browser printing can produce a PDF; there is no server-side PDF or PPTX export. JSON export includes the full activity, pending records and observations as well as confirmed records. It is not a confirmed-only report.
+Values are illustrative. Adapter obligations:
+
+- Every record uses `context["file_id"]`. Do not return IDs, timestamps or review status.
+- Missing values are null or omitted; limitations go in `warnings`.
+- No synthetic fallback data. Expected no-result cases return `records: []` with a warning; failures raise.
+- Media records use `source.kind` `image`, `audio` or `video`, real `start_seconds`/`end_seconds` only when known. Descriptions go to `observations`; visible activity is not impact evidence. Human-written descriptions use `source.kind = "manual"`.
+
+### A: supported Excel layouts (current)
+
+`parse_excel` reads every worksheet of an `.xlsx` and looks for a header row within the first 10 rows. Exactly one layout must match:
+
+| Layout | Required headers | Produces |
+|---|---|---|
+| Personnel input | `人力類別`, `人員名稱`, `人數`, `工時` | `inputs`: `contribution_stage` (`投入區間`), `personnel_type`, `personnel_role`, `personnel_count`, `working_hours`, `total_person_hours`, `notes` (`備註`) |
+| Capital input | `數量` and a header starting with `製造資本` | `inputs`: `contribution_stage`, `resource_item`, `resource_quantity`, `notes` |
+| Activity output | `活動時數`, `參與人數`, `參與對象`, `所屬單位/學校` | `stakeholders` (group/organization), `outputs` (group, organization, count, duration), `impact` only when `量化評估結果` or `評估特殊事項` is present (method from `成效評估方式`) |
+
+Other behavior:
+
+- `活動名稱` is carried down from the previous row when blank; `活動日期` is converted from Excel serial dates.
+- Personnel total uses count × hours; if `小計` differs, a warning is added and the calculated value is kept.
+- `投入區間`, `人力類別` and `成效評估方式` values are mapped to `before/during/after`, `internal/external` and `questionnaire/interview/other` when they match exactly.
+- Sheets with no recognized header are listed in a warning, except sheets whose name contains `選項` or `list`.
+- Populated cells without a header produce a warning. Non-numeric, negative or non-integer counts become null with a warning.
+- `.xls` returns no records with a warning to resave as `.xlsx`.
+- `source.original_values` holds the raw row keyed by zero-based column index.
+
+### B: raw preview and manual mapping
+
+- `GET /api/files/{id}/preview` returns every sheet of an `.xlsx` with row numbers, raw values, display values (dates formatted) and whether each row is already referenced by a record from that file.
+- `POST /api/files/{id}/map` with `sheet_name`, `category`, `row_numbers` (1–500 distinct integers) and `mapping` (`field_key → column index`, ≤ 40). Blank cells become null; numeric fields must parse or the whole request fails. A row cannot be mapped twice into the same category while a record from it exists (including excluded). Records are created as `pending_review` with `source.mapping` and `source.original_values`; file status becomes `needs_review`.
+- Mapping does not infer merged cells, units or activity associations. Users must deselect header and total rows.
+
+## 8 Report and export
+
+`render_report` (A) receives the full activity and its records and returns one HTML document:
+
+- Header with activity name, project, date, organization and reporting period; synthetic samples are labelled.
+- Summary cards: participant attendances and personnel hours (confirmed only), confirmed record count, pending review count.
+- Two bar charts: attendances by organization (outputs), person-hours by personnel type (inputs).
+- Four columns in order: Stakeholders (利害關係人), Inputs (投入), Outputs (產出), Impact (衝擊). Only `confirmed` records; observations and excluded records never appear. Each entry shows labelled fields, source label, person-hour calculation and linked evidence file names.
+- Empty Impact column states that no evaluation evidence was provided.
+- Data limitations section and list of source and evidence files.
+- All external text is escaped. Preview and download use the same renderer. Print styles target A4 landscape.
+
+The report does not contain AI narratives, monetary valuation or SROI ratios. Download is HTML (`?download=1`); PDF is via browser print. JSON export (`/export`) contains the whole activity response, including pending, excluded and observation records.
 
 ## 9 HTTP API
 
-Owned by B. Successful mutations generally return the complete activity object. POST and PATCH require `Content-Type: application/json`. Errors use `{"error": "message"}` with an appropriate error status.
+All routes are under `/api`. POST/PATCH require `Content-Type: application/json` and a JSON object body. Mutations return the refreshed activity. Errors return `{"error": "..."}`. Requests are rejected unless `Host` is `127.0.0.1` or `localhost`; non-GET requests with a foreign `Origin` are rejected.
 
 | Method | Route | Behavior |
 |---|---|---|
-| GET | `/api/activities` | List activities with record and pending counts |
-| POST | `/api/activities` | Create from activity metadata |
-| GET | `/api/activities/{id}` | Fetch activity, records and file metadata |
-| PATCH | `/api/activities/{id}` | Send all metadata fields; omitted optional fields become empty |
-| POST | `/api/activities/{id}/files` | Body: `{"name": "source.xlsx", "content": "base64..."}` |
-| POST | `/api/activities/{id}/records` | Create a record |
-| PATCH | `/api/records/{id}` | Update title or fields, reset confirmation |
-| POST | `/api/records/{id}/confirm` | Confirm; use body `{}` |
-| DELETE | `/api/records/{id}` | Permanently delete one record; original upload remains |
-| GET | `/api/files/{id}` | Download original file bytes |
-| GET | `/api/activities/{id}/report` | HTML preview; `?download=1` enables attachment |
-| GET | `/api/activities/{id}/export` | Full activity JSON attachment |
-| POST | `/api/demo` | Create or retrieve synthetic sample; use body `{}` |
+| GET | `/activities` | List with `record_count`, `pending_count`, `confirmed_count`, `field_coverage`, `file_count`, `attention_count` |
+| POST | `/activities` | Create |
+| GET | `/activities/{id}` | Full activity |
+| PATCH | `/activities/{id}` | Update metadata; send all base fields (omitted optional ones become `""`) |
+| POST | `/activities/{id}/records` | Create one record |
+| POST | `/activities/{id}/files` | Upload and extract |
+| POST | `/activities/{id}/confirm` | Bulk confirm `{"record_ids": [...]}` (1–500, same workspace) |
+| POST | `/activities/{id}/reopen` | Bulk return to review |
+| POST | `/activities/{id}/exclude` | Bulk exclude |
+| POST | `/activities/{id}/delete-records` | Bulk permanent delete |
+| POST | `/activities/{id}/batch-edit` | `record_ids` + `fields` merged into each record; atomic validation; resets review |
+| GET | `/activities/{id}/report` | HTML report; `?download=1` for attachment |
+| GET | `/activities/{id}/export` | JSON attachment |
+| PATCH | `/records/{id}` | Update title and/or fields (fields replaced as a whole); category and source unchanged |
+| DELETE | `/records/{id}` | Permanent delete |
+| POST | `/records/{id}/confirm` | Confirm |
+| POST | `/records/{id}/reopen` | Return to review |
+| POST | `/records/{id}/evidence` | `{"file_ids": [...]}` (≤ 100, same workspace); replaces links |
+| POST | `/records/{id}/keep-separate` | Dismiss duplicate hint |
+| GET | `/files/{id}` | Download original |
+| GET | `/files/{id}/content` | Inline image/audio/video only |
+| GET | `/files/{id}/preview` | Raw `.xlsx` preview |
+| POST | `/files/{id}/map` | Manual mapping |
+| POST | `/demo` | Create or return the synthetic sample (`{}`) |
 
-There are no activity/file deletion, reprocessing or background-job endpoints.
+There are no routes for deleting workspaces or files, reprocessing a file, or background jobs.
 
-## 10 Acceptance criteria
+## 10 User interface
 
-Existing `tests/test_app.py` checks CRUD and deletion, review reset, persistence, invalid inputs, whole-workbook Excel mapping, option-list exclusion, import rollback, English UI, origin/host checks and HTML escaping. It does not establish universal Excel extraction accuracy.
+English UI, single page, hash navigation.
 
-Required for delivery of a changed adapter:
-
-| Case | Expected evidence |
+| Page | Behavior |
 |---|---|
-| One supported input | Expected fields, categories and values match an independently checked fixture |
-| Blank value and genuine zero | Null stays null; zero stays zero |
-| Source reference | Correct uploaded file ID and real source position |
-| Unsupported or malformed input | Clear limitation or failure; no fabricated records |
-| Bad record in returned batch | System test shows no partial imports |
-| Edit after confirmation | Record is pending again and excluded until reconfirmed |
-| Missing evaluation evidence | No invented improvement or impact |
-| Report safety | External markup is escaped; pending and observation records excluded |
-| C service failure | Mocked timeout, error and malformed response are handled without fake output |
-| Shared integration | Upload → review → confirm → report checked by A, B and C together |
+| Activities | Search, status filter, organization, period, file/record counts, update date |
+| Overview | All-active / confirmed-only switch, category counts, review progress, field coverage, attendance and person-hour summaries, two charts |
+| Data | Category tabs, editable cells, detail drawer, configurable columns, search/filter/sort, table or grouped view, 50 rows per page, select page, confirm / return / edit selected / exclude / delete |
+| Evidence | Uploads with status and warnings, media preview, linked records, human descriptions, raw Excel preview and manual mapping |
+| Review | Queues for pending, missing fields, duplicates, conflicts, media and missing evidence |
+| Report | Embedded report preview, HTML download, print |
 
-For A, declare the exact tested workbook layouts; do not claim universal Excel compatibility. For C, distinguish contract tests from human-reviewed extraction quality tests and authorized live API tests. No accuracy percentage or client acceptance threshold is currently agreed; do not invent one.
+Select page selects only the visible filtered page; changing search, filter or page clears selection. Grouped view closes a group once its last pending record is confirmed.
 
-## 11 Known gaps and decisions requiring coordination
+## 11 Tests
 
-These are not automatic implementation tasks:
+Run `python -m unittest discover -s tests -v` from the project root. Tests use a temporary data directory. `tests/test_app.py` (11 tests) covers CRUD and persistence, invalid input, record deletion, bulk-action ownership, media placeholder without fabricated data, whole-workbook Excel import with option-list skipping, renamed sheets and late headers, report columns and pending exclusion, atomic import failure, English UI text, and host/origin checks with HTML escaping.
 
-- The agreed rule is one workbook per analysis scope. All recognized rows are imported and preserve their source activity name/date; there is no per-activity selection flow.
-- Empty extraction currently looks like not-connected. B must agree on any new no-result status and UI wording.
-- Parsing runs synchronously in the request and database context. Slow media calls block the local service. Timeouts are needed for live calls; long jobs require an agreed background design.
-- No deduplication or retry/reprocessing workflow exists. Repeated uploads can create duplicate records.
-- Media upload notices still describe an unconnected adapter; Excel upload text describes whole-workbook extraction.
-- No production authentication, file malware scanning or shared-user isolation exists. Keep the server on loopback.
-- External SDKs, model selection, privacy approval and live-call budget remain integration decisions.
+Not yet covered by automated tests: manual mapping, preview, evidence links, batch edit, exclusion, keep-separate, review hints and summaries, and browser flows. These pass only by manual checking. Passing tests do not establish extraction accuracy on client workbooks.
 
-If the human requests a change that touches these gaps, identify the needed decision and propose a small contract change rather than silently inventing behavior.
+## 12 Open decisions
 
-## 12 Baseline references
+These need agreement before implementation:
 
-This specification was checked against `server.py`, `adapters/a_excel_report.py`, `adapters/c_media.py`, `static/app.js`, `README.md` and `tests/test_app.py` in the English starter. Recheck those files after pulling changes. If this document and code differ, report the mismatch before changing a shared contract.
+- Client confirmation of hierarchy, required fields, person/attendance definitions, aggregation periods, review responsibilities and the formal report format.
+- C's media extraction: service, SDK, model, privacy approval, cost, timeouts. Calls run synchronously in the upload request today; long media needs a background design.
+- Document extraction for PDF/DOCX/CSV.
+- Deduplication and file reprocessing; workspace and file deletion.
+- Authentication, per-reviewer history, hosting.
+- Whether Excel layouts beyond the three above must be supported automatically or through manual mapping.
+
+If code and this document differ, report the mismatch before changing a shared contract, then update this file in the same change.
