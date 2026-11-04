@@ -205,17 +205,39 @@ Values are illustrative. Adapter obligations:
 |---|---|---|
 | Personnel input | `人力類別`, `人員名稱`, `人數`, `工時` | `inputs`: `contribution_stage` (`投入區間`), `personnel_type`, `personnel_role`, `personnel_count`, `working_hours`, `total_person_hours`, `notes` (`備註`) |
 | Capital input | `數量` and a header starting with `製造資本` | `inputs`: `contribution_stage`, `resource_item`, `resource_quantity`, `notes` |
-| Activity output | `活動時數`, `參與人數`, `參與對象`, `所屬單位/學校` | `stakeholders` (group/organization), `outputs` (group, organization, count, duration), `impact` only when `量化評估結果` or `評估特殊事項` is present (method from `成效評估方式`) |
+| Activity output | `活動時數`, `參與人數`, `參與對象` (`所屬單位/學校` optional) | `stakeholders` (group/organization), `outputs` (group, organization, count, duration), `impact` only when `量化評估結果` or `評估特殊事項` is present (method from `成效評估方式`) |
 
 Other behavior:
 
-- `活動名稱` is carried down from the previous row when blank; `活動日期` is converted from Excel serial dates.
+- Header variants are accepted when the canonical header is absent: `人員類別` → `人力類別`, `人員類型` → `人員名稱`, `小記` → `小計`.
+- `活動名稱` is carried down from the previous row when blank; `活動日期` is converted from Excel serial dates and from `YYYY/M/D` (also `-` or `.`) text to `YYYY-MM-DD`.
+- Rows whose only populated cell is `小計` (a formula copied down) are not data and are skipped.
 - Personnel total uses count × hours; if `小計` differs, a warning is added and the calculated value is kept.
-- `投入區間`, `人力類別` and `成效評估方式` values are mapped to `before/during/after`, `internal/external` and `questionnaire/interview/other` when they match exactly.
-- Sheets with no recognized header are listed in a warning, except sheets whose name contains `選項` or `list`.
+- `投入區間`, `人力類別` and `成效評估方式` values are mapped to `before/during/after`, `internal/external` and `questionnaire/interview/other` when they match exactly (`活動前期`/`活動籌備期`, `活動期間`, `活動後期`; `內部人力`/`內部支援人力`, `外部人力`/`外部支援人力`).
+- `投入人員` (a list of people's names) is removed from `original_values` and never copied into fields. A plain list (separated by `、 , ， ; ； /`, no digits) is checked against `人數` (warning when they differ) and stored as `source.people_keys`: pseudonymous keys (SHA-256 of activity ID + name, 12 hex) used only to count distinct people. Text with digits (e.g. `4位攝影`) is a description and gets no keys.
+- Rows whose `人員名稱` contains `講師` also produce one `stakeholders` record per distinct listed lecturer (title `<activity> - 講師 - <name as written>`, `personnel_type`, `personnel_role`). Lecturer names are public in client reports; other personnel names are not stored.
+- When a workbook has both input and output rows, output activities whose series (activity name without a trailing `Day N`/`第N天`, separators unified) has no input row are listed in a warning so out-of-scope rows can be excluded.
+- Sheets with no recognized header are listed in a warning, except sheets whose name contains `選項`, `列表`, `清單` or `list`.
 - Populated cells without a header produce a warning. Non-numeric, negative or non-integer counts become null with a warning.
 - `.xls` returns no records with a warning to resave as `.xlsx`.
-- `source.original_values` holds the raw row keyed by zero-based column index.
+- `source.original_values` holds the raw row keyed by zero-based column index (without name-list columns).
+
+#### Feedback survey layout
+
+Checked only when a worksheet matches none of the three layouts above. A survey sheet has a `時間戳記` (or `Timestamp`) header within the first 10 rows and at least one rating column: ≥ 80 % of its answers belong to one scale (`非常有收穫 › 有收穫 › 普普通通 › 沒什麼收穫 › 完全沒收穫`, `非常滿意 … 非常不滿意` or `非常同意 … 非常不同意`). It produces **aggregated records** for the whole sheet, not one record per row:
+
+| Step | Rule |
+|---|---|
+| Identity columns | Headers containing `名字`, `姓名`, `帳號`, `email`, `電子郵件`, `電話`, `手機`. Used only to drop repeated responses (latest timestamp kept, warning); never copied into records |
+| Date and program | `activity_date` = most common timestamp date; `source.activity_name` = first `「…」` text in a header, else null (title prefix `問卷`) |
+| Sessions | Rating headers of the form `… [<session>─<speaker>]` |
+| `stakeholders` | One for respondents (`participant_group` 活動參加者（問卷填答者）); one per speaker with `personnel_role` 講師（session）. Speakers containing `團隊/協會/影展/基金會/學校/大學/公司/中心` are organizations (`organization_name`, trailing 團隊 removed) |
+| `inputs` | One per speaker: `contribution_stage` during, `personnel_count` 1 for a person and null for an organization, `personnel_type` and hours null, with a warning |
+| `outputs` | One per survey sheet (rated sessions are parts of one event; their names go in the title): `participant_group` 活動參加者; `participant_count` and `activity_duration_hours` null. Respondent count is not attendance (warning) |
+| `impact` | `evaluation_method` questionnaire, `evidence_reference` `<file name> › <sheet>` (so it can be confirmed). One per rating column (distribution and positive share of the top two levels); one for a header containing `接下來/想做什麼/打算` (option counts; notes say intention is not behavior); one for a header containing `好奇/沒注意到` (answers not starting with `沒有/無/否/no/none` ÷ answered) |
+| `observations` | Every other column: option counts for multi-select columns (`複選` in the header or ≥ 30 % of answers split by `, `), otherwise only the number of text answers |
+
+Percentages use the answered count of each question (`n`). Options chosen by only one respondent in a multi-select column are grouped as `其他`. Survey records have no `row_number` or `original_values`; `source.aggregation` holds `responses`, `duplicates_removed`, `column`, `header`, `answered` and `rule`. A worksheet whose header names are a subset of a survey sheet's headers (a form export copy without timestamp/account columns) is skipped with its own warning. Timestamps assume the 1900 date system.
 
 ### B: raw preview and manual mapping
 
@@ -231,6 +253,7 @@ Other behavior:
 - Summary cards: participant attendances and personnel hours (confirmed only), confirmed record count, pending review count.
 - Two bar charts: attendances by organization (outputs), person-hours by personnel type (inputs).
 - Four columns in order: Stakeholders (利害關係人), Inputs (投入), Outputs (產出), Impact (衝擊). Only `confirmed` records; observations and excluded records never appear. Each entry shows labelled fields, source label, person-hour calculation and linked evidence file names.
+- Each column starts with a summary in the shape of the client's SROI slide: Stakeholders — participant groups, personnel roles with counts, organizations; Inputs — groups Internal personnel, External lecturers (`personnel_role` contains `講師`), Other external personnel, Unclassified, and each resource item, with distinct-people count (only when every record in the group has `people_keys`), person-times (人次, sum of `personnel_count`), person-hours and roles; Outputs — per activity series: distinct dates (when more than one), attendances and hours.
 - Empty Impact column states that no evaluation evidence was provided.
 - Data limitations section and list of source and evidence files.
 - All external text is escaped. Preview and download use the same renderer. Print styles target A4 landscape.
@@ -287,7 +310,7 @@ Select page selects only the visible filtered page; changing search, filter or p
 
 ## 11 Tests
 
-Run `python -m unittest discover -s tests -v` from the project root. Tests use a temporary data directory. `tests/test_app.py` (11 tests) covers CRUD and persistence, invalid input, record deletion, bulk-action ownership, media placeholder without fabricated data, whole-workbook Excel import with option-list skipping, renamed sheets and late headers, report columns and pending exclusion, atomic import failure, English UI text, and host/origin checks with HTML escaping.
+Run `python -m unittest discover -s tests -v` from the project root. Tests use a temporary data directory. `tests/test_app.py` (13 tests) covers CRUD and persistence, invalid input, record deletion, bulk-action ownership, media placeholder without fabricated data, whole-workbook Excel import with option-list skipping, renamed sheets and late headers, header variants, formula-only rows, lecturer stakeholders, distinct-people keys and column summaries, survey aggregation without respondent names, report columns and pending exclusion, atomic import failure, English UI text, and host/origin checks with HTML escaping.
 
 Not yet covered by automated tests: manual mapping, preview, evidence links, batch edit, exclusion, keep-separate, review hints and summaries, and browser flows. These pass only by manual checking. Passing tests do not establish extraction accuracy on client workbooks.
 
@@ -300,6 +323,8 @@ These need agreement before implementation:
 - Document extraction for PDF/DOCX/CSV.
 - Deduplication and file reprocessing; workspace and file deletion.
 - Authentication, per-reviewer history, hosting.
-- Whether Excel layouts beyond the three above must be supported automatically or through manual mapping.
+- Whether Excel layouts beyond the three above and the feedback survey must be supported automatically or through manual mapping.
+- Outputs not in the Excel (e.g. number of works produced, 36件影像成果) need a new outputs field agreed with B; participant group and partner organization are entered manually today.
+- Survey column roles (intention, discovery) are keyword rules tuned on one form; confirm them with the client before relying on them for other forms.
 
 If code and this document differ, report the mismatch before changing a shared contract, then update this file in the same change.
