@@ -9,8 +9,9 @@ from pathlib import Path
 import re
 import sqlite3
 import uuid
+from socketserver import ThreadingMixIn
 from urllib.parse import urlparse
-from wsgiref.simple_server import make_server
+from wsgiref.simple_server import WSGIServer, make_server
 
 from adapters import a_excel_report, c_media
 from localization import field_label
@@ -505,6 +506,12 @@ def application(environ, start_response):
     return [content]
 
 
+# Browsers (and VS Code port forwarding) keep idle connections open; a single-threaded
+# server would wait on them and stop answering other requests.
+class ThreadingWSGIServer(ThreadingMixIn, WSGIServer):
+    daemon_threads = True
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8765)
@@ -512,5 +519,5 @@ if __name__ == "__main__":
     init_db()
     print(f"Fieldnote local demo: http://127.0.0.1:{args.port}", flush=True)
     print("Local-only demo. No authentication; do not expose this server to a network.", flush=True)
-    with make_server("127.0.0.1", args.port, application) as httpd:
+    with make_server("127.0.0.1", args.port, application, server_class=ThreadingWSGIServer) as httpd:
         httpd.serve_forever()
