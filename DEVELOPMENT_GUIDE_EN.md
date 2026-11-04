@@ -1,276 +1,185 @@
 # Activity Manager Development Guide
 
-Workspace v0.1 adds the five-section UI in `static/workspace.js` / `static/workspace.css` and summaries in `workspace.py`. Read [WORKSPACE_SPEC.md](WORKSPACE_SPEC.md) before the older starter details below. A/C entry points are unchanged. Restart Python to apply additive database updates. Media AI remains C's integration task.
+Based on the code on branch `main`, commit `bfd6dc7` (2026-10-16). The full specification is [PROJECT_SPEC.md](PROJECT_SPEC.md). If this guide and the code differ, the code is authoritative; report the mismatch and update the documents.
 
-This project uses one workspace per activity. Records are organized into Stakeholders, Inputs, Outputs and Impact, then reviewed before inclusion in a report. The interface, report labels and JSON keys are in English; source data retains its original language.
+The system organizes one analysis scope (one workspace) into Stakeholders, Inputs, Outputs and Impact, then produces a report after human review. UI, report labels and JSON keys are English; source data keeps its original language. This is the current implementation agreement, not finalized client requirements.
 
-A owns Excel conversion and reports, B owns the application, and C owns image and media extraction. **Start with one verifiable data path per person, then expand.** This is the current implementation framework, not a statement of finalized client requirements.
+## 1 Start
 
-## 1 Start the application
+Python 3.10+ only. No packages, npm or API key. From the project root (the folder with `server.py`):
 
-Use Python 3.10 or later. Open a terminal in the `activity-demo` folder and run:
-
-```powershell
+```sh
 python server.py
 ```
 
-Open http://127.0.0.1:8765 . If Windows cannot find `python`, try `py -3 server.py`. You can also run `.\start-demo.ps1` on this machine. If script execution is blocked, use the Python command instead of changing system policy.
+Open http://127.0.0.1:8765 . Use `python server.py --port 8766` if the port is busy. On Windows try `py -3 server.py` or `.\start-demo.ps1`.
 
-- The current app uses only the Python standard library. No npm installation or API key is required.
-- Refresh the browser after HTML, CSS or JavaScript changes. Restart the server after Python changes.
-- If the port is busy, run `python server.py --port 8766` and open the matching URL.
-- This server is for local development only. It has no login, access controls or production deployment setup. Do not expose it publicly.
+- Restart after Python changes; startup adds new tables and columns without deleting data.
+- Refresh the browser after HTML/CSS/JS changes.
+- Data lives in `data/activity.db` and `data/uploads/` (ignored by Git). `FIELDNOTE_DATA_DIR` selects another directory.
+- Loopback only, no login. Do not expose it to a network.
 
-## 2 Responsibilities and files
+## 2 What is implemented
 
-| Owner | Main files | Responsibilities and deliverables |
+| Area | Status |
+|---|---|
+| Workspace list, create, edit, search, status filter | Done |
+| Overview: all/confirmed switch, category counts, review progress, field coverage, attendances and person-hours, two charts | Done |
+| Data: category tabs, inline editing, detail drawer, configurable columns, search/filter/sort, grouped view, 50-row pages, bulk confirm/return/edit/exclude/delete | Done |
+| Evidence: downloads, media preview, record–file links, human descriptions, raw Excel preview and manual column mapping | Done |
+| Review: pending, missing fields, duplicates, person-hour conflicts, media, missing impact evidence | Done |
+| Report: summary cards, two charts, four columns, limitations, HTML download, print to PDF; JSON export | Done |
+| Automatic Excel parsing (three header layouts, see §5) | Done (A) |
+| Image/audio/video extraction | Not done; `extract_media` returns no records (C) |
+| PDF/DOCX/TXT/CSV | Saved as evidence only |
+
+## 3 Files and ownership
+
+| Owner | Files | Content |
 |---|---|---|
-| A | `adapters/a_excel_report.py` | Excel field mapping, `parse_excel`, `render_report`, conversion tests |
-| B | `server.py`, `static/` | Uploads, UI, persistence, validation and integration |
-| C | `adapters/c_media.py` | `extract_media`, AI response validation and extraction tests |
-| All three | `tests/` and the browser | End-to-end verification, error cases and release checks |
+| B | `server.py` | API, validation, database, upload dispatch, Excel preview and manual mapping |
+| B | `workspace.py` | Summaries and review hints |
+| B | `static/app.js`, `static/workspace.js`, CSS, `index.html` | UI; `app.js` base pages and labels, `workspace.js` the five workspace tabs |
+| B | `localization.py` | English labels for backend and report |
+| A | `adapters/a_excel_report.py` | `parse_excel`, `render_report`, and `_read_sheets` / `_number` used by B's preview and mapping |
+| C | `adapters/c_media.py` | `extract_media` |
+| All | `tests/test_app.py` | Automated tests |
 
-Other files:
+After the UI rewrite, review, evidence, manual mapping and summaries are B's scope. A must coordinate with B before changing `_read_sheets` or `_number`, because `server.py` calls them directly.
 
-- `static/app.js`: page interactions, field labels and form definitions.
-- `static/style.css`: layout and colors; primary `#0095b8`, secondary `#00a29d`.
-- `localization.py`: English field labels for reports and some backend messages.
-- `data/activity.db`: SQLite database; `data/uploads/`: original files. Do not commit these to Git.
-- `tests/test_app.py`: existing automated tests.
-
-Frontend and backend code live in separate files but are served by one Python process. The A and C integration points are Python functions, not two additional API servers. MCP is not used in this implementation.
-
-## 3 Data flow
+## 4 Data flow
 
 ```text
-Upload a file → B saves the original
-                    ├─ Excel → A.parse_excel
-                    └─ Image / media → C.extract_media
-                                  ↓
-                        records + warnings
-                                  ↓
-                    B validates and stores records
-                                  ↓
-                        Display pending review
-                                  ↓
-                         Human edit / confirm
-                                  ↓
-                  A.render_report → HTML preview / download
+Upload → save original
+   ├─ .xlsx / .xls              → A.parse_excel
+   ├─ image / audio / video     → C.extract_media (returns nothing yet)
+   └─ PDF / DOCX / TXT / CSV    → saved only
+              ↓
+   records + warnings → check shape and file_id → store as pending_review
+              ↓                       (one invalid record rejects the batch)
+   Evidence: map unrecognized Excel rows manually
+              ↓
+   Data / Review: edit, link evidence, confirm, exclude
+              ↓
+   A.render_report → confirmed four-category records only
 ```
 
-Implemented: activity management, file storage, manual records, confirmation, HTML reports and JSON export.
+Record states: `pending_review`, `confirmed`, `excluded`. Editing, batch editing and changing evidence links return a record to `pending_review`. Impact records need a linked file or `evidence_reference` before confirmation. Excluded records stay stored but are left out of summaries and reports.
 
-Implemented: local `.xlsx` parsing for the agreed personnel input, capital input and activity output header layouts. Not implemented: Gemini/media extraction. The sample activity is synthetic, not an analysis of uploaded files.
+File states: `needs_review`, `no_records` (Excel with nothing extracted), `saved` (documents), `awaiting_adapter` (media), `error`.
 
-## 4 Activities and records
+## 5 Supported Excel layouts
 
-An activity can contain multiple files and multiple records. Each record belongs to one category. The four categories do not require A or C to create four separate database tables.
+`parse_excel` scans the first 10 rows of each worksheet for a header and imports it only if exactly one layout matches:
 
-Three tables already exist:
+| Layout | Required headers | Produces |
+|---|---|---|
+| Personnel input | 人力類別, 人員名稱, 人數, 工時 | `inputs` (person-hours = count × hours) |
+| Capital input | 數量 and a header starting with 製造資本 | `inputs` (resource and quantity) |
+| Activity output | 活動時數, 參與人數, 參與對象, 所屬單位/學校 | `stakeholders`, `outputs`; `impact` when 量化評估結果 or 評估特殊事項 is present |
 
-| Table | Contents |
-|---|---|
-| `activities` | Activity name, project, date, notes and system identifiers |
-| `records` | Parent activity, category, title, fields JSON, source JSON and review status |
-| `files` | Parent activity, file name, storage location, size and processing status |
+- The whole workbook is one analysis scope. Every recognized row is imported with its activity name, date, worksheet, row number and original cell values. A blank activity name inherits the row above.
+- Sheets named with 選項 or `list` are skipped silently; other unrecognized sheets are listed in a warning.
+- An evaluation method without results does not create an Impact record.
+- `.xls` is not supported; resave as `.xlsx`.
+- Other table layouts can be imported through manual mapping on the Evidence page.
 
-A and C do not write to the database or generate activity or record IDs. B's backend handles these. The current field definitions are a working agreement and still need to be checked against actual Excel layouts and client requirements.
+## 6 Field conventions
 
-## 5 Shared fields
-
-Keep activity identification on the activity itself rather than copying it into every record:
-
-| Field | Format |
-|---|---|
-| `activity_name` | Required text |
-| `project_name` | Text; empty string when not supplied |
-| `activity_date` | YYYY-MM-DD; empty string when not supplied |
-| `notes` | Text; empty string when not supplied |
-| `id` | Generated by the backend, not A or C |
-
-Use these names within each record's `fields`. A record does not need every field.
-
-| Category | Default fields |
+| Category | Fields |
 |---|---|
 | `stakeholders` | `personnel_type`, `personnel_role`, `participant_group`, `organization_name` |
-| `inputs` | `contribution_stage`, `personnel_type`, `personnel_role`, `personnel_count`, `working_hours`, `total_person_hours`, `resource_item`, `resource_quantity`, `resource_unit` |
+| `inputs` | `contribution_stage`, `personnel_type`, `personnel_role`, `personnel_count`, `working_hours`, `total_person_hours`, `resource_item`, `resource_quantity`, `resource_unit`, `notes` |
 | `outputs` | `participant_group`, `organization_name`, `participant_count`, `activity_duration_hours` |
 | `impact` | `evaluation_method`, `quantitative_results`, `evaluation_notes`, `evidence_reference` |
-| `observations` | `content_description` for descriptions or transcripts; not a fifth report category |
+| `observations` | `content_description`; workspace only, never in the report |
 
-Formatting rules:
+- Keys are lowercase snake_case; values may be Chinese. 1–40 fields per record; text, numbers, booleans or `null` only.
+- `personnel_count` and `participant_count` are non-negative integers; hours, person-hours, quantity and duration are non-negative numbers.
+- Unknown is `null`, not 0. Attendances are not unique people; record count is not session count.
+- Quantities with different units are not summed. Attendance counts only in Outputs; person-hours only in Inputs.
+- New fields need B: form labels, `localization.py` and hint rules in `workspace.py`.
 
-- Use English lowercase snake_case keys. Values may remain in Chinese.
-- `personnel_count` and `participant_count` must be non-negative integers. Hours, duration, person-hours and resource quantities must be non-negative numbers.
-- Other default fields are primarily text. `quantitative_results` currently holds a text summary, not a nested statistical object.
-- Use `null` for unknown record values, not `0`. Missing activity metadata uses empty strings instead.
-- Each `fields` object must contain 1–40 keys. Values may be strings, finite numbers, booleans or `null`, not arrays or nested objects.
-- Suggested values: `internal/external` for `personnel_type`; `before/during/after` for `contribution_stage`; `questionnaire/interview/other` for `evaluation_method`. The backend does not currently enforce these enumerations.
-- Agree on the name, type and category with B before adding a field. B updates forms, labels and validation together.
-- Do not duplicate the same count across categories and then add both copies. An evaluation method is not an evaluation result.
+## 7 Next work
 
-## 6 A and C integration contracts
+### C: media extraction (largest gap)
 
-Keep these function signatures:
+1. Start with a single image. Keep the signature and return shape; descriptions go to `observations` with `source.kind = "image"`.
+2. Build a human-checked baseline from synthetic or authorized material.
+3. Keep the service client separate so tests use fake responses. Cover timeouts, service errors and malformed JSON. Never produce fake data on failure.
+4. Keep the API key in a server environment variable. The app does not load `.env`; implement that with B if needed.
+5. Agree on the service, SDK, model, budget and privacy approval first. Uploads are processed synchronously; long video needs a background design.
 
-```python
-# A: adapters/a_excel_report.py
-def parse_excel(file_path, context):
-    ...
+### A: Excel and report
 
-def render_report(activity, records):
-    ...  # return an HTML string
+1. When real client workbooks are available, check whether the three layouts are enough. Document `sheet / source column → category → key → type` before adding a layout.
+2. Provide a fixture and expected output for each supported layout.
+3. Adjust the report after the client confirms the format.
 
-# C: adapters/c_media.py
-def extract_media(file_path, context):
-    ...
+### B: application
+
+1. Add automated tests for manual mapping, preview, evidence links, batch edit, exclusion, keep-separate, and `workspace.py` hints and summaries (none exist yet).
+2. Update upload notices and file states when C's extractor is connected.
+3. Open: deduplication on re-upload, reprocessing files, deleting workspaces or files.
+
+### Everyone: client confirmation needed
+
+Hierarchy, required fields, person vs attendance definitions, aggregation periods, review responsibility and formal report format. Until confirmed, the hint rules in `workspace.py` are provisional.
+
+## 8 Collaboration
+
+### Folders on the shared server
+
+We share one login (genai08), so each person has their own folder and branch (git worktree) to avoid overwriting each other:
+
+| Folder | Branch | Run the server |
+|---|---|---|
+| `/workspace/users/genai08/Fubon-wijinzo` | `wijinzo` | `python server.py --port 8765` |
+| `/workspace/users/genai08/Fubon-sonia` | `sonia` | `python server.py --port 8766` |
+| `/workspace/users/genai08/Fubon-yeo` | `yeo` | `python server.py --port 8767` |
+| `/workspace/users/genai08/Fubon` | `main` | View only, do not edit |
+
+- In VS Code, use File → Open Folder on your own folder, not the whole `genai08` folder. Start Claude Code inside your own folder too.
+- Each folder has its own `data/`. Use different ports when running at the same time.
+- Do not check out someone else's branch in your folder.
+
+### Daily flow
+
+```sh
+# save and upload
+git add -A
+git commit --author="Your Name <your@email>" -m "what you did"
+git push
+
+# get the latest main
+git fetch
+git merge origin/main
 ```
 
-For both extraction functions, `file_path` is a `pathlib.Path` pointing to the saved file. The backend supplies `context` as a Python dict:
+- Always add `--author`. The login is shared and has no author configured, so commits fail without it.
+- The server reaches GitHub through a repo-only deploy key, not a personal account. Do not store personal tokens on this machine.
+- main changes only through Pull Requests on GitHub: push your branch, then open a PR.
 
-```json
-{
-  "activity_id": "act_...",
-  "file_id": "file_...",
-  "file_name": "source.xlsx"
-}
-```
+### Commit rules
 
-Both functions return a Python dict, not a string produced by `json.dumps(...)`. The following JSON illustrates the structure only; its values are synthetic:
+- Commit small, verifiable changes.
+- Each commit explains what changed, how it was tested, and any new packages, environment variables or known limits.
+- A and C mainly edit their adapters. B integrates `server.py`, `static/`, `workspace.py`, shared fields and states. Interface changes update `PROJECT_SPEC.md` and the tests together.
+- Never commit `data/`, personal data or API keys.
 
-```json
-{
-  "records": [
-    {
-      "category": "outputs",
-      "title": "Student participation",
-      "fields": {
-        "participant_group": "High school students",
-        "participant_count": 20,
-        "activity_duration_hours": null
-      },
-      "source": {
-        "kind": "excel",
-        "file_id": "file_...",
-        "label": "Attendance, row 2",
-        "sheet_name": "Attendance",
-        "row_number": 2
-      }
-    }
-  ],
-  "warnings": []
-}
-```
+## 9 Verification
 
-Use the current `context["file_id"]`; do not invent a file ID. If no records can be extracted, return `{"records": [], "warnings": ["Reason"]}`. Python uses `None`; JSON represents it as `null`.
-
-C uses the same record structure for descriptive content:
-
-```json
-{
-  "category": "observations",
-  "title": "Image description",
-  "fields": {
-    "content_description": "Several people are seated around a table."
-  },
-  "source": {
-    "kind": "image",
-    "file_id": "file_...",
-    "label": "Photo 1"
-  }
-}
-```
-
-This is also a format example. For audio or video, use `kind: audio/video`. Add `start_seconds` and `end_seconds` only when actual source positions are available. Do not guess school names, total attendance, impact or source locations.
-
-B stores all extracted records as `pending_review`. If any record in a batch is invalid, none of that batch's extracted records are imported; the original file remains saved. A and C must not set records to `confirmed`.
-
-## 7 First deliverables
-
-### A
-
-1. Select one authorized workbook and one clearly identified activity. Create a mapping from sheet and original column to category, JSON key and type.
-2. Implement that layout. Handle blanks, merged cells and numeric/text differences, and preserve sheet and row references.
-3. Treat one uploaded workbook as one analysis scope. Import every recognized row and preserve its source activity name, date, worksheet and row. Do not use the file name or workspace title as a row filter.
-4. Deliver the test file, expected output, test results and supported scope before expanding to other layouts.
-5. Extend the existing report template. Include only confirmed records in the four report categories and HTML-escape all external text.
-
-### C
-
-1. Start with a single image, then add short audio or video.
-2. Use synthetic, public or authorized material to create a manually checked reference set.
-3. After calling the service, validate parsing, field types and source support before returning the shared structure.
-4. Test unreadable media, timeouts, service errors and invalid JSON. Failures must not produce fabricated records.
-5. Keep API keys in server-side environment variables, never in frontend code or Git. The current app does not automatically load `.env`; that would require an explicit implementation.
-
-Choose the Gemini SDK, model and usage limits against its official documentation when integrating. No external service is currently called. Coordinate dependency versions and installation steps with B when adding packages.
-
-### B
-
-First use a test adapter that returns fixed, clearly labeled test records to verify upload → display → edit → confirm → report. Then replace it with A's and C's implementations independently; integration does not need to wait for both.
-
-When another extraction path is connected, update only that path's dialog, statuses and warnings. Excel is connected; media extraction still reports that it is not connected.
-
-## 8 Collaboration and integration
-
-Use one shared Git repository and separate branches, such as `feature/excel`, `feature/ui` and `feature/media`. This is a suggested workflow; the current project folder has not been initialized as a Git repository.
-
-Submit small, testable changes with:
-
-- What changed and how to run and test it.
-- Legally shareable test inputs and expected outputs.
-- Added packages, environment variables and known limitations.
-
-A and C mainly edit their own adapters. B integrates changes to `server.py`, shared fields and statuses. Agree on contract and test updates before renaming anything. All three people perform system verification; B's integration responsibility does not make testing B's job alone.
-
-Do not share the entire `data/` folder, personal data, API keys or machine-specific configuration. The existing `.gitignore` excludes `data/`, `.env`, `.venv/` and Python caches.
-
-## 9 Verification checklist
-
-Run from the project folder:
-
-```powershell
+```sh
 python -m unittest discover -s tests -v
 ```
 
-Existing tests use temporary databases, not your activity data. They check application and integration behavior; **they do not establish Excel or AI extraction accuracy**.
+Tests use a temporary directory and do not touch `data/`. There are 11 tests. Passing them verifies system behavior, not Excel or AI accuracy.
 
-Verify together:
+Manual acceptance checklist:
 
-- Extracted values, categories and sources match the original material.
-- Unknown values stay empty; numeric zero is preserved.
-- New records require review; edits reset confirmation.
-- Reports include only confirmed records from the four categories. Observations do not automatically become impact.
-- Parsing failures show an error, preserve downloadable originals and produce no partial or fabricated imports.
-- Data survives a server restart. JSON export retains original fields and sources.
-- C separately compares results with the manual reference set and records error types, processing time and cost. A separately checks field and value accuracy.
-
-## 10 Current integration limits
-
-- One file per upload, up to 12 MB. Accepted Excel, image, audio and video extensions do not imply that the adapters already support every format.
-- Parsing and AI calls currently run synchronously inside the upload request. Slow calls block the local server. Start with small files and service-call timeouts; long media needs a separate background-job design.
-- There is no automatic deduplication. Repeated uploads can create duplicate records.
-- Empty `records` currently always produce `awaiting_adapter`. When real parsers are connected, B should distinguish not-connected from completed-with-no-usable-records.
-- Editing an existing record updates its title and fields, not its category or source.
-- SROI valuation, financial proxies, causal assessment and RAG are not implemented. Complete the upload-to-report workflow first.
-
-## 11 HTTP API owned by B
-
-A and C normally do not call these routes; B's frontend does. POST and PATCH requests use `application/json`.
-
-| Method and route | Purpose |
-|---|---|
-| `GET /api/activities` | List activities |
-| `POST /api/activities` | Create an activity |
-| `GET /api/activities/{id}` | Fetch the activity, records and files |
-| `PATCH /api/activities/{id}` | Save activity metadata; send all basic fields because omitted fields become empty |
-| `POST /api/activities/{id}/files` | Upload `{"name": "...", "content": "base64..."}`, not multipart |
-| `POST /api/activities/{id}/records` | Add a record |
-| `PATCH /api/records/{id}` | Update title or fields; the fields object is replaced as a whole |
-| `POST /api/records/{id}/confirm` | Confirm a record with `{}` |
-| `GET /api/files/{id}` | Download an original file |
-| `GET /api/activities/{id}/report` | Preview HTML; add `?download=1` to download |
-| `GET /api/activities/{id}/export` | Export JSON |
-| `POST /api/demo` | Create or retrieve the synthetic sample with `{}` |
-
-Successful activity and record mutations generally return the complete activity object. API errors return `{"error": "..."}`. Also inspect `files[].status` after uploading: the file upload can succeed even when the adapter fails.
+- Imported values, categories and sources trace back to the original file.
+- Blanks stay blank; 0 is not treated as unknown.
+- New records are pending; edits require reconfirmation.
+- Reports contain only confirmed four-category records; observations and excluded records never appear.
+- Failed parsing shows an error, the original remains downloadable, and nothing is partially imported.
+- Data survives a restart; JSON export includes all records and sources.
