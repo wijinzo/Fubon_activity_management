@@ -1,4 +1,14 @@
 /* Dense desktop workspaces with the established blue/teal palette. */
+.data-table tr.last-viewed>td{background:var(--accent-light)}
+.data-table tr.last-viewed>td:first-child{box-shadow:inset 3px 0 var(--blue)}
+.source-value{border:0;background:transparent;color:var(--accent);font:inherit;padding:0;min-height:28px;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.source-value:hover{color:var(--ink)}
+.raw-scroll .raw-target-row>td{background:#e8f5f8;border-top:2px solid var(--blue);border-bottom:2px solid var(--blue)}
+.raw-scroll .raw-target-row>.raw-target-cell{background:#fff0bd;outline:3px solid #926800;outline-offset:-3px;font-weight:600}
+.source-target{padding:10px 12px;background:var(--accent-light);color:var(--ink);border-left:3px solid var(--blue);font-size:12px;overflow-wrap:anywhere}
+.drawer-section .info-grid .btn{margin-top:8px;font-size:11px;min-height:30px}
+.data-table tr[data-detail-record]{cursor:pointer}
+.data-table tr[data-detail-record]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .raw-dialog .modal-head{position:sticky;top:0;z-index:10;background:var(--surface);padding:12px 0;margin-bottom:12px;border-bottom:1px solid var(--line)}
 .raw-dialog .modal-head h2{min-width:0;overflow-wrap:anywhere}
 .raw-dialog .modal-head .close-btn{flex:0 0 44px;position:relative;z-index:1}

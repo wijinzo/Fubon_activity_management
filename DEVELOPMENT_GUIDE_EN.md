@@ -1,5 +1,23 @@
 # Activity Manager Development Guide
 
+## Merge update — 2026-11-06
+
+Sonia's questionnaire setup and workbook review are integrated with Projects, shared
+custom fields and the Impact writing desk. Excel import offers a questionnaire type;
+confirm column types and resolve required worksheet review items before import.
+Row exclusions do not recompute existing imported statistics; reimport requires deleting
+the old survey records. AI/RAG remains disconnected. See PROJECT_SPEC.md and
+IMPACT_WORKFLOW_SPEC.md for the combined contracts.
+
+## Evidence / Impact update — 2026-11-05
+
+The A/B/C split in the historical sections below is obsolete. Follow feature scope instead.
+Evidence preparation and the Data → Impact writing desk are implemented with persistence,
+source snapshots and revision checks. AI extraction, embeddings, RAG and generation are
+reserved interfaces, not working integrations. See [IMPACT_WORKFLOW_SPEC.md](IMPACT_WORKFLOW_SPEC.md)
+for payloads, endpoints, limits and tests. No new packages or keys are needed. Restart
+the backend, then refresh the browser. Existing data is preserved by additive tables.
+
 Based on the code on branch `main`, commit `bfd6dc7` (2026-10-16). The full specification is [PROJECT_SPEC.md](PROJECT_SPEC.md). If this guide and the code differ, the code is authoritative; report the mismatch and update the documents.
 
 The system organizes one analysis scope (one workspace) into Stakeholders, Inputs, Outputs and Impact, then produces a report after human review. UI, report labels and JSON keys are English; source data keeps its original language. This is the current implementation agreement, not finalized client requirements.
@@ -24,6 +42,7 @@ Open http://127.0.0.1:8765 . Use `python server.py --port 8766` if the port is b
 | Area | Status |
 |---|---|
 | Workspace list, create, edit, search, status filter | Done |
+| Projects: many activities per project, project-level shared custom fields (text/number), simple summary, project JSON export | Done |
 | Overview: all/confirmed switch, category counts, review progress, field coverage, attendances and person-hours, two charts | Done |
 | Data: category tabs, inline editing, detail drawer, configurable columns, search/filter/sort, grouped view, 50-row pages, bulk confirm/return/edit/exclude/delete | Done |
 | Evidence: downloads, media preview, record–file links, human descriptions, workbook view (every row/column with cell colours, per-row exclude/restore with reason, 匿名化 per column, 待處理 checklist that blocks questionnaire import until duplicates and name-like columns are resolved; no automatic deduplication) and manual column mapping | Done |
@@ -116,6 +135,7 @@ File states: `needs_review`, `no_records` (Excel with nothing extracted), `saved
 1. When real client workbooks are available, check whether the three layouts are enough. Document `sheet / source column → category → key → type` before adding a layout.
 2. Provide a fixture and expected output for each supported layout.
 3. Adjust the report after the client confirms the format.
+4. Implemented: automatic import matches project custom-field labels, preserves typed values and source labels; reports display configured labels. Missing template columns and unmatched extra columns open an upload review dialog. Values remain user-entered, not restricted to example choices. See PROJECT_SPEC.md for exact matching and validation rules.
 
 ### B: application
 
@@ -174,7 +194,7 @@ git merge origin/main
 python -m unittest discover -s tests -v
 ```
 
-Tests use a temporary directory and do not touch `data/`. There are 30 tests (`test_app.py` 13, `test_survey.py` 13, `test_ai_impact.py` 4). Passing them verifies system behavior, not Excel or AI accuracy.
+Tests use temporary data and do not touch `data/`. Run the complete suite, including questionnaire/workbook review, Projects, custom Excel fields and Impact workflow tests. Passing tests verify behavior, not Excel or AI accuracy.
 
 Manual acceptance checklist:
 

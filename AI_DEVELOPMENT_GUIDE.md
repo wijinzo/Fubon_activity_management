@@ -1,5 +1,10 @@
 # AI Development Instructions
 
+> Current human decision (2026-11-05): the A/B/C split below is obsolete. Do not ask
+> for a role or enforce its ownership/coordination boundaries. Scope work by the human's
+> requested feature. Existing privacy, validation, preservation and test rules still apply.
+> See IMPACT_WORKFLOW_SPEC.md for current Evidence/Impact contracts and AI placeholders.
+
 Read this file before planning or editing this project. It is an operating guide for an AI coding assistant, not a request to implement every feature.
 
 ## Task authority

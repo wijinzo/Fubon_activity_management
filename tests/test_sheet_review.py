@@ -3,6 +3,7 @@
 All data is synthetic (no real names). No network or paid service is used.
 """
 import base64
+from contextlib import closing
 import io
 import json
 from pathlib import Path
@@ -128,7 +129,7 @@ class ReviewFlowTests(unittest.TestCase):
         return {"sheet_name": sheet["name"], "columns": columns}
 
     def db_dump(self):
-        with sqlite3.connect(server.DATA / "activity.db") as db:
+        with closing(sqlite3.connect(server.DATA / "activity.db")) as db, db:
             return json.dumps([list(r) for t in ("records", "sheet_row_decisions", "sheet_column_settings", "sheet_resolutions", "files")
                                for r in db.execute(f"SELECT * FROM {t}")], ensure_ascii=False)
 
@@ -208,12 +209,12 @@ class MigrationTests(unittest.TestCase):
             previous = server.DATA
             server.DATA = Path(tmp)
             try:
-                with sqlite3.connect(Path(tmp) / "activity.db") as db:
+                with closing(sqlite3.connect(Path(tmp) / "activity.db")) as db, db:
                     db.execute("CREATE TABLE activities (id TEXT PRIMARY KEY, activity_name TEXT NOT NULL, project_name TEXT NOT NULL, activity_date TEXT NOT NULL, notes TEXT NOT NULL, is_demo INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
                     db.execute("INSERT INTO activities VALUES ('act_1','Old','','','',0,'t','t')")
                 server.init_db()
                 server.init_db()  # idempotent
-                with sqlite3.connect(Path(tmp) / "activity.db") as db:
+                with closing(sqlite3.connect(Path(tmp) / "activity.db")) as db, db:
                     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                     self.assertTrue({"sheet_row_decisions", "sheet_column_settings", "sheet_resolutions"} <= tables)
                     self.assertEqual(db.execute("SELECT activity_name FROM activities").fetchall(), [("Old",)])

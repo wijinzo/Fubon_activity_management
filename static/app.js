@@ -3,7 +3,7 @@ const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const LABELS = {"stakeholders":"Stakeholders","inputs":"Inputs","outputs":"Outputs","impact":"Impact","observations":"Observations","personnel_type":"Personnel type","personnel_role":"Role","participant_group":"Participant group","organization_name":"Organization / school","contribution_stage":"Contribution stage","personnel_count":"Personnel count","working_hours":"Working hours","total_person_hours":"Total person-hours","resource_item":"Resource item","resource_quantity":"Resource quantity","resource_unit":"Unit","participant_count":"Participant attendances","activity_duration_hours":"Activity duration (hours)","evaluation_method":"Evaluation method","quantitative_results":"Quantitative results","evaluation_notes":"Evaluation notes","evidence_reference":"Evidence reference","content_description":"Description / transcript","activity_name":"Activity name","project_name":"Project name","activity_date":"Activity date","notes":"Notes","title":"Record title"};
 const VALUE_LABELS = {"internal":"Internal","external":"External","before":"Before","during":"During","after":"After","questionnaire":"Questionnaire","interview":"Interview","other":"Other"};
-const label = s => LABELS[s] || s.replaceAll('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
+const label = s => LABELS[s] || activity?.field_labels?.[s] || s.replaceAll('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
 const sampleText = value => value;
 const displayValue = (key, value, demo=false) => ['personnel_type','contribution_stage','evaluation_method'].includes(key) ? (VALUE_LABELS[value] || value) : sampleText(value,demo);
 const sourceText = value => ({"Excel 已存於本機。A 的轉換功能尚未串接，尚未擷取資料。":"Excel saved locally. The parser is not connected; no data was extracted.","素材已存於本機。C 的辨識功能尚未串接，未呼叫 AI 服務。":"Media saved locally. The extractor is not connected; no AI service was called.","接口處理失敗。原始檔已保留，未匯入不完整的紀錄。":"Processing failed. The original file is saved; no partial records were imported.","模擬示範資料":"Synthetic sample data","手動輸入":"Manual entry","Synthetic demo fixture":"Synthetic sample data"}[value] || value);
@@ -43,6 +43,9 @@ const definitions = {
   impact:{fields:{evaluation_method:'text', quantitative_results:'long', evaluation_notes:'long', evidence_reference:'text'}},
   observations:{fields:{content_description:'long'}}
 };
+
+// Built-in fields plus the current activity's project-level shared fields.
+const categoryFields = category => ({...definitions[category].fields, ...Object.fromEntries((activity?.custom_fields||[]).filter(f=>f.category===category).map(f=>[f.key,f.field_type]))});
 
 async function api(path, method='GET', body) {
   let response;
@@ -198,7 +201,7 @@ function renderWorkspace() {
 
 function recordForm(record=null,category=currentCategory) {
   category=record?.category||category;
-  const types={...definitions[category].fields};
+  const types={...categoryFields(category)};
   if(record)for(const [k,v] of Object.entries(record.fields))if(!types[k])types[k]=typeof v==='number'?'number':'text';
   const keys=record?Object.keys(record.fields):Object.keys(types);
   openModal(record?'Edit record':`Add ${label(category).toLowerCase()} record`,`<p class="helper">Changes require another review.</p><form id="record-form">${field('title',sampleText(record?.title,activity.is_demo),'text',true)}<div class="form-grid">${keys.map(k=>field(k,displayValue(k,record?.fields[k],activity.is_demo),types[k])).join('')}</div>${actionsFooter('Save record')}</form>`);
@@ -231,9 +234,13 @@ function renderReport() {
 async function route() {
   const generation=++routeGeneration;
   const [view,id]=location.hash.replace('#','').split('/');
+  const section=['projects','project'].includes(view)?'#projects':'#activities';
+  document.querySelectorAll('.nav-link').forEach(link=>link.classList.toggle('active',link.getAttribute('href')===section));
   main.innerHTML='<div class="loading-state">Loading…</div>';
   try {
-    if(['activity','report'].includes(view)&&id){const data=await api(`/activities/${encodeURIComponent(id)}`);if(generation!==routeGeneration)return;activity=data;view==='report'?renderReport():renderWorkspace();}
+    if(view==='projects'){const data=await api('/projects');if(generation!==routeGeneration)return;activity=null;renderProjects(data);}
+    else if(view==='project'&&id){const data=await api(`/projects/${encodeURIComponent(id)}`);if(generation!==routeGeneration)return;activity=null;renderProject(data);}
+    else if(['activity','report'].includes(view)&&id){const data=await api(`/activities/${encodeURIComponent(id)}`);if(generation!==routeGeneration)return;activity=data;view==='report'?renderReport():renderWorkspace();}
     else {const data=await api('/activities');if(generation!==routeGeneration)return;activities=data;activity=null;renderList();}
   }catch(e){main.innerHTML=`<div class="empty-state"><h1>Could not open this page.</h1><p>${esc(e.message)}</p><a class="btn" href="#activities">Back to activities</a></div>`;}
 }
@@ -241,12 +248,14 @@ async function route() {
 document.addEventListener('click',async e=>{
   const activityRow=e.target.closest('[data-activity-id]');
   if(activityRow){location.hash=`activity/${activityRow.dataset.activityId}`;return;}
+  const projectRow=e.target.closest('[data-project-id]');
+  if(projectRow){location.hash=`project/${projectRow.dataset.projectId}`;return;}
   const button=e.target.closest('[data-action]');if(!button)return;
   const action=button.dataset.action;
   try {
     if(action==='close-modal')modal.close();
-    if(action==='new')activityForm();
-    if(action==='edit-activity')activityForm(true);
+    if(action==='new')await activityForm();
+    if(action==='edit-activity')await activityForm(true);
     if(action==='demo'){setButtonBusy(button,true);const result=await api('/demo','POST',{});location.hash=`activity/${result.id}`;}
     if(action==='tab'){selectedRecordIds.clear();currentCategory=button.dataset.category;renderWorkspace();$('#tab-'+currentCategory).focus();}
     if(action==='add-record')recordForm();
@@ -266,6 +275,8 @@ document.addEventListener('click',async e=>{
 document.addEventListener('keydown',e=>{
   const activityRow=e.target.closest('[data-activity-id]');
   if(activityRow&&['Enter',' '].includes(e.key)){e.preventDefault();location.hash=`activity/${activityRow.dataset.activityId}`;}
+  const projectRow=e.target.closest('[data-project-id]');
+  if(projectRow&&['Enter',' '].includes(e.key)){e.preventDefault();location.hash=`project/${projectRow.dataset.projectId}`;}
 });
 document.addEventListener('change',e=>{
   if(e.target.matches('[data-select-record]')){e.target.checked?selectedRecordIds.add(e.target.dataset.id):selectedRecordIds.delete(e.target.dataset.id);syncSelectionControls();}
