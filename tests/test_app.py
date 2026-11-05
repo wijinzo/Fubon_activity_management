@@ -175,6 +175,70 @@ class AppTests(unittest.TestCase):
         self.assertEqual(record["fields"]["working_hours"], 2)
         self.assertEqual(record["fields"]["total_person_hours"], 2)
 
+    def test_excel_adapter_accepts_header_variants_and_skips_formula_rows(self):
+        workbook_data = {
+            "活動投入": [
+                (1, {0: "活動日期", 1: "活動名稱", 2: "投入區間", 3: "人員類別", 4: "人員類型", 5: "人數", 6: "工時", 7: "小記", 8: "投入人員"}),
+                (2, {0: 46156, 1: "Camp planning", 2: "活動籌備期", 3: "內部支援人力", 4: "正職", 5: 2, 6: 5, 7: 10, 8: "Staff A、Staff B、Staff C"}),
+                (3, {0: 46240, 1: "Camp", 2: "活動期間", 3: "外部支援人力", 4: "外部工作人員", 5: 4, 6: 8, 7: 32, 8: "4 photographers"}),
+                (4, {0: 46240, 1: "Camp", 2: "活動期間", 3: "外部支援人力", 4: "講師", 5: 1, 6: 2, 7: 2, 8: "Lecturer X"}),
+                (5, {0: 46241, 1: "Camp", 2: "活動期間", 3: "外部支援人力", 4: "講師", 5: 1, 6: 3, 7: 3, 8: "Lecturer X"}),
+                (6, {7: 0}),
+                (7, {7: 0}),
+            ],
+            "活動產出": [
+                (1, {0: "活動日期", 1: "活動名稱", 2: "專案別", 3: "活動時數", 4: "參與人數", 5: "參與對象"}),
+                (2, {0: "2026/3/22", 1: "Camp Day1", 2: "Project", 3: 8, 4: 24}),
+                (3, {0: "2026/3/23", 1: "Camp_Day2", 2: "Project", 3: 6, 4: 24}),
+                (4, {0: 46300, 1: "Other workshop", 2: "Project", 3: 2, 4: 10}),
+                (5, {}),
+            ],
+            "支援人員列表": [(1, {0: "內部主責", 1: "外部講師"})],
+        }
+        with patch.object(server.a_excel_report, "_read_sheets", return_value=workbook_data):
+            result = server.a_excel_report.parse_excel("fixture.xlsx", {"activity_id": "act_test", "file_id": "file_test", "file_name": "fixture.xlsx"})
+        inputs = [r for r in result["records"] if r["category"] == "inputs"]
+        outputs = [r for r in result["records"] if r["category"] == "outputs"]
+        stakeholders = [r for r in result["records"] if r["category"] == "stakeholders"]
+        self.assertEqual(len(inputs), 4)
+        self.assertEqual(inputs[0]["fields"]["contribution_stage"], "before")
+        self.assertEqual([r["fields"]["personnel_type"] for r in inputs], ["internal", "external", "external", "external"])
+        self.assertEqual(inputs[0]["fields"]["personnel_role"], "正職")
+        self.assertEqual(inputs[1]["fields"]["total_person_hours"], 32)
+        self.assertNotIn("Staff A", json.dumps(result, ensure_ascii=False))
+        self.assertEqual(len(inputs[0]["source"]["people_keys"]), 3)
+        self.assertNotIn("people_keys", inputs[1]["source"])
+        self.assertEqual(inputs[2]["source"]["people_keys"], inputs[3]["source"]["people_keys"])
+        self.assertEqual([r["title"] for r in stakeholders], ["Camp - 講師 - Lecturer X"])
+        self.assertIn("title", stakeholders[0]["source"]["inferred"])
+        self.assertEqual(len(outputs), 3)
+        self.assertEqual(outputs[0]["source"]["activity_date"], "2026-03-22")
+        self.assertEqual(outputs[0]["fields"]["participant_count"], 24)
+        self.assertEqual(result["warnings"], [
+            "1 output activities have no input rows in this workbook (e.g. Other workshop). Exclude them if they are outside this report's scope.",
+            "At row 2, 人數 is 2 but 投入人員 lists 3 names.",
+        ])
+        confirmed = [{**r, "review_status": "confirmed"} for r in result["records"] if r["source"]["activity_name"] != "Other workshop"]
+        report = server.a_excel_report.render_report({"activity_name": "Camp", "is_demo": 0}, confirmed)
+        self.assertIn("Internal personnel (內部人力): 3 people (inferred: distinct names in 投入人員) · 2 person-times (人次) · 10 person-hours", report)
+        self.assertIn("Other external personnel (外部工作人員、志工等): 4 person-times (人次) · 32 person-hours", report)
+        self.assertIn("External lecturers (外部講師): 1 people (inferred: distinct names in 投入人員) · 2 person-times (人次) · 5 person-hours", report)
+        self.assertIn("Camp (inferred grouping of 2 activity names): 2 dates · 48 attendances · 14 hours", report)
+        self.assertIn("Personnel: 講師 × 1", report)
+
+    def test_excel_adapter_leaves_survey_sheets_for_questionnaire_setup(self):
+        header = {0: "時間戳記", 1: "報名表填寫的名字", 2: "這次的課程我覺得.. [Film Talk─Speaker One]", 3: "想和我們說的話"}
+        workbook_data = {
+            "工作表1": [(1, header), (2, {0: 46319.6, 1: "Respondent A", 2: "非常有收穫", 3: "Thanks"})],
+            "表單回覆 1": [(1, {0: header[1], 1: header[2], 2: header[3]}), (2, {0: "Respondent A"})],
+        }
+        with patch.object(server.a_excel_report, "_read_sheets", return_value=workbook_data):
+            result = server.a_excel_report.parse_excel("Response.xlsx", {"activity_id": "act_test", "file_id": "file_test", "file_name": "Response.xlsx"})
+        self.assertEqual(result["records"], [])
+        self.assertEqual(result["survey_sheets"], ["工作表1"])
+        self.assertTrue(any("Questionnaire setup" in w for w in result["warnings"]))
+        self.assertTrue(any("表單回覆 1" in w for w in result["warnings"]))
+
     def test_report_has_four_columns_and_excludes_pending_records(self):
         report = server.a_excel_report.render_report(
             {"activity_name": "Test", "project_name": "", "activity_date": "", "is_demo": 0},

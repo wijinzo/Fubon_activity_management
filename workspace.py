@@ -45,6 +45,14 @@ def enrich_activity(activity):
             issues.append({"kind": "evidence", "message": "No supporting evidence linked."})
         if record["source"].get("kind") in ("image", "video", "audio"):
             issues.append({"kind": "ai", "message": "Extracted media content requires human review."})
+        # Importer inferences and keyword suggestions stay visible apart from the facts they accompany.
+        inferred = record["source"].get("inferred")
+        if isinstance(inferred, dict) and inferred:
+            issues.append({"kind": "inferred", "message": "Inferred by the importer, check: "
+                           + " ".join(f"{key}: {note}" for key, note in inferred.items())})
+        suggestion = record["source"].get("suggestion")
+        if isinstance(suggestion, dict):
+            issues.append({"kind": "suggestion", "message": "Suggestion only, not a result: " + str(suggestion.get("note", ""))})
         factors = [fields.get(key) for key in ("personnel_count", "working_hours", "total_person_hours")]
         if all(type(value) in (int, float) for value in factors) and not math.isclose(factors[0] * factors[1], factors[2]):
             issues.append({"kind": "conflict", "message": "Recorded person-hours differ from people × hours. Review the source."})

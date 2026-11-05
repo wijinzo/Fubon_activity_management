@@ -9,12 +9,14 @@ from pathlib import Path
 import re
 import sqlite3
 import uuid
+from socketserver import ThreadingMixIn
 from urllib.parse import urlparse
-from wsgiref.simple_server import make_server
+from wsgiref.simple_server import WSGIServer, make_server
 
-from adapters import a_excel_report, c_media
+from adapters import a_excel_report, c_media, survey
 from localization import field_label
 from workspace import enrich_activity
+import sheet_review
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("FIELDNOTE_DATA_DIR", ROOT / "data"))
@@ -69,6 +71,18 @@ def init_db():
           action TEXT NOT NULL, created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS review_decisions (
           record_id TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(record_id, kind));
+        CREATE TABLE IF NOT EXISTS sheet_row_decisions (
+          file_id TEXT NOT NULL, sheet_name TEXT NOT NULL, row_number INTEGER NOT NULL,
+          decision TEXT NOT NULL, reason TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL,
+          PRIMARY KEY(file_id, sheet_name, row_number));
+        CREATE TABLE IF NOT EXISTS sheet_column_settings (
+          file_id TEXT NOT NULL, sheet_name TEXT NOT NULL, column_index INTEGER NOT NULL,
+          setting TEXT NOT NULL, updated_at TEXT NOT NULL,
+          PRIMARY KEY(file_id, sheet_name, column_index, setting));
+        CREATE TABLE IF NOT EXISTS sheet_resolutions (
+          file_id TEXT NOT NULL, sheet_name TEXT NOT NULL, item_key TEXT NOT NULL,
+          resolution TEXT NOT NULL, updated_at TEXT NOT NULL,
+          PRIMARY KEY(file_id, sheet_name, item_key));
         ''')
         columns = {row[1] for row in db.execute("PRAGMA table_info(activities)")}
         for column in ("organization_name", "reporting_period"):
@@ -211,6 +225,70 @@ def validate_record_selection(db, activity_id, body):
     return record_ids, placeholders
 
 
+def review_state(db, file_id):
+    """Stored workbook-review decisions for one file (no cell values are ever stored)."""
+    state = sheet_review.empty_state()
+    for row in db.execute("SELECT * FROM sheet_row_decisions WHERE file_id=?", (file_id,)):
+        state["decisions"].setdefault(row["sheet_name"], {})[row["row_number"]] = {
+            "decision": row["decision"], "reason": row["reason"], "note": row["note"], "updated_at": row["updated_at"]}
+    for row in db.execute("SELECT * FROM sheet_column_settings WHERE file_id=?", (file_id,)):
+        state["columns"].setdefault(row["sheet_name"], {}).setdefault(row["column_index"], set()).add(row["setting"])
+    for row in db.execute("SELECT * FROM sheet_resolutions WHERE file_id=?", (file_id,)):
+        state["resolutions"].setdefault(row["sheet_name"], {})[row["item_key"]] = row["resolution"]
+    return state
+
+
+def xlsx_file(db, file_id, label="This view"):
+    file = db.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
+    if not file:
+        raise RequestError("File not found.", 404)
+    if not file["stored_name"].endswith(".xlsx"):
+        raise RequestError(f"{label} is available for .xlsx files.")
+    return file
+
+
+def workbook_review(db, file):
+    """Sheets read live from the original, review analysis and stored decisions."""
+    path = DATA / "uploads" / file["stored_name"]
+    try:
+        sheets = a_excel_report._read_sheets(path)
+        fills = sheet_review.read_fills(path)
+    except Exception:
+        raise RequestError("Cannot read this workbook. The original remains available.")
+    state = review_state(db, file["id"])
+    return sheets, fills, state, sheet_review.analyze(sheets, fills, state)
+
+
+def masked_sheet(sheets, analysis, name):
+    info = analysis["sheets"][name]
+    return sheet_review.mask_rows(sheets[name], info["header_row"], set(info["anonymized"]))
+
+
+def preview_payload(db, file):
+    sheets, fills, state, analysis = workbook_review(db, file)
+    try:
+        display_sheets = a_excel_report._read_sheets(DATA / "uploads" / file["stored_name"], display_dates=True)
+    except Exception:
+        raise RequestError("Cannot read this workbook. The original remains available.")
+    references = {(r["source"].get("sheet_name"), r["source"].get("row_number")) for r in get_activity(db, file["activity_id"])["records"] if r["source"].get("file_id") == file["id"]}
+    result = []
+    for name, rows in sheets.items():
+        info = analysis["sheets"][name]
+        masked = dict(masked_sheet(sheets, analysis, name))
+        display = dict(sheet_review.mask_rows(display_sheets.get(name, []), info["header_row"], set(info["anonymized"])))
+        max_column = max((c for _, values in rows for c in values), default=-1)
+        max_column = max([max_column] + [c for cells in fills.get(name, {}).values() for c in cells])
+        result.append({
+            "name": name, "max_row": max([n for n, _ in rows] + list(fills.get(name, {})) + [0]), "max_column": max_column,
+            "fills": {number: cells for number, cells in fills.get(name, {}).items()},
+            "decisions": state["decisions"].get(name, {}), **info,
+            "rows": [{"row_number": number, "values": masked[number], "display_values": display.get(number, masked[number]),
+                      "mapped": (name, number) in references} for number, _ in rows],
+        })
+    return {"file_id": file["id"], "file_name": file["name"], "sheets": result, "checklist": analysis["checklist"],
+            "reasons": list(sheet_review.EXCLUDE_REASONS)}
+
+
 def demo_activity(db):
     existing = db.execute("SELECT id FROM activities WHERE is_demo=1 LIMIT 1").fetchone()
     if existing:
@@ -305,11 +383,20 @@ def dispatch(method, path, body):
                     raise RequestError("Invalid file encoding. Upload the file again.")
                 if not content or len(content) > MAX_FILE:
                     raise RequestError("File must not be empty and must not exceed 12 MB.")
+                file_type = body.get("file_type", "auto")
+                if file_type not in ("auto", "questionnaire"):
+                    raise RequestError("Unknown file type.")
+                if file_type == "questionnaire" and ext != ".xlsx":
+                    raise RequestError("Questionnaire responses must be an .xlsx workbook.")
                 fid = "file_" + uuid.uuid4().hex
                 stored = fid + ext
                 target = DATA / "uploads" / stored
                 target.write_bytes(content)
                 db.execute("INSERT INTO files VALUES (?,?,?,?,?,?,?,?,?)", (fid, aid, name, ALLOWED[ext], len(content), stored, "processing", "", now()))
+                if file_type == "questionnaire":
+                    # Nothing is imported until a person confirms the question types.
+                    db.execute("UPDATE files SET status='needs_setup',warning=? WHERE id=?", ("Questionnaire responses saved. Open Questionnaire setup to confirm the question types; no records were created yet.", fid))
+                    return get_activity(db, aid)
                 try:
                     handler = a_excel_report.parse_excel if ALLOWED[ext] == "excel" else c_media.extract_media
                     if ALLOWED[ext] == "document":
@@ -329,7 +416,7 @@ def dispatch(method, path, body):
                         add_record(db, aid, r)
                     db.execute("RELEASE imported_records")
                     warning = " ".join(str(w) for w in result["warnings"])
-                    status = "needs_review" if result["records"] else ("saved" if ALLOWED[ext] == "document" else "no_records" if ALLOWED[ext] == "excel" else "awaiting_adapter")
+                    status = "needs_review" if result["records"] else ("saved" if ALLOWED[ext] == "document" else "needs_setup" if result.get("survey_sheets") else "no_records" if ALLOWED[ext] == "excel" else "awaiting_adapter")
                 except Exception:
                     if db.in_transaction:
                         try:
@@ -391,6 +478,93 @@ def dispatch(method, path, body):
                 db.execute("DELETE FROM review_decisions WHERE record_id=?", (rid,))
                 record_event(db, row["activity_id"], rid, "edited")
                 return get_activity(db, row["activity_id"])
+        match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)/(rows|columns|resolutions)", path)
+        if match and method == "POST":
+            file = xlsx_file(db, match[1], "Workbook review")
+            sheets, _, _, analysis = workbook_review(db, file)
+            sheet_name = body.get("sheet_name")
+            if not isinstance(sheet_name, str) or (sheet_name not in sheets and not (match[2] == "resolutions" and sheet_name == "")):
+                raise RequestError("Choose an existing worksheet.")
+            if match[2] == "rows":
+                numbers, action = body.get("row_numbers"), body.get("action")
+                existing = {n for n, _ in sheets[sheet_name]}
+                if not isinstance(numbers, list) or not 1 <= len(numbers) <= 5000 or any(type(n) is not int or n not in existing for n in numbers):
+                    raise RequestError("Choose existing worksheet rows.")
+                if action == "restore":
+                    db.executemany("DELETE FROM sheet_row_decisions WHERE file_id=? AND sheet_name=? AND row_number=?", [(file["id"], sheet_name, n) for n in numbers])
+                elif action == "exclude":
+                    reason = body.get("reason")
+                    if reason not in sheet_review.EXCLUDE_REASONS:
+                        raise RequestError("Choose a reason for excluding the rows.")
+                    note = clean_text(body.get("note", ""), "Note", 500)
+                    db.executemany("INSERT OR REPLACE INTO sheet_row_decisions VALUES (?,?,?,?,?,?,?)", [(file["id"], sheet_name, n, "excluded", reason, note, now()) for n in numbers])
+                else:
+                    raise RequestError("Unknown row action.")
+            elif match[2] == "columns":
+                column, setting, value = body.get("column"), body.get("setting"), body.get("value")
+                if type(column) is not int or column < 0 or column > 16383 or setting not in sheet_review.COLUMN_SETTINGS or type(value) is not bool:
+                    raise RequestError("Invalid column setting.")
+                if value:
+                    db.execute("INSERT OR REPLACE INTO sheet_column_settings VALUES (?,?,?,?,?)", (file["id"], sheet_name, column, setting, now()))
+                else:
+                    db.execute("DELETE FROM sheet_column_settings WHERE file_id=? AND sheet_name=? AND column_index=? AND setting=?", (file["id"], sheet_name, column, setting))
+            else:
+                key, value = body.get("key"), body.get("value")
+                item = next((i for i in analysis["checklist"] if i["key"] == key and (i["sheet"] == sheet_name or (sheet_name == "" and i["kind"] == "identical_sheets"))), None)
+                if not item or item["kind"] == "name_column" or type(value) is not bool:
+                    raise RequestError("Unknown checklist item.")
+                kind = "not_same_person" if item["kind"] == "duplicate" else "acknowledged"
+                if value:
+                    db.execute("INSERT OR REPLACE INTO sheet_resolutions VALUES (?,?,?,?,?)", (file["id"], sheet_name, key, kind, now()))
+                else:
+                    db.execute("DELETE FROM sheet_resolutions WHERE file_id=? AND sheet_name=? AND item_key=?", (file["id"], sheet_name, key))
+            return preview_payload(db, file)
+        match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)/survey", path)
+        if match and method in ("GET", "POST"):
+            file = xlsx_file(db, match[1], "Questionnaire setup")
+            raw_sheets, _, state, analysis = workbook_review(db, file)
+            sheets = {name: masked_sheet(raw_sheets, analysis, name) for name in raw_sheets}
+            imported = {r["source"].get("sheet_name") for r in get_activity(db, file["activity_id"])["records"] if r["source"].get("file_id") == file["id"] and "survey" in r["source"]}
+
+            def checklist(name):
+                return [i for i in analysis["checklist"] if i["sheet"] == name or i.get("other_sheet") == name]
+
+            def proposal_for(name):
+                return survey.propose_sheet(sheets[name], set(analysis["sheets"][name]["identity_columns"]))
+            if method == "GET":
+                proposals = [{"name": name, "imported": name in imported, "checklist": checklist(name),
+                              "blocking": analysis["sheets"][name]["blocking"],
+                              "excluded_rows": len(state["decisions"].get(name, {})), **proposal}
+                             for name in sheets if (proposal := proposal_for(name))]
+                return {"file_id": file["id"], "file_name": file["name"], "sheets": proposals}
+            sheet_name = body.get("sheet_name")
+            if not isinstance(sheet_name, str) or sheet_name not in sheets:
+                raise RequestError("Choose an existing worksheet.")
+            if sheet_name in imported:
+                raise RequestError("Records from this worksheet already exist. Delete them before importing it again.")
+            if analysis["sheets"][sheet_name]["blocking"]:
+                raise RequestError(f"Resolve the {analysis['sheets'][sheet_name]['blocking']} open items in the workbook review (suspected duplicates or name-like columns) before importing this worksheet.")
+            proposal = proposal_for(sheet_name)
+            if not proposal:
+                raise RequestError("No header row was found in this worksheet.")
+            warnings = []
+            try:
+                config = survey.validate_config(proposal, body)
+                records = survey.build_records(sheet_name, sheets[sheet_name], config, file["id"], file["name"], warnings,
+                                               excluded_rows=state["decisions"].get(sheet_name, {}))
+            except survey.SurveyConfigError as error:
+                raise RequestError(str(error))
+            db.execute("SAVEPOINT survey_records")
+            try:
+                for record in records:
+                    add_record(db, file["activity_id"], record)
+            except Exception:
+                db.execute("ROLLBACK TO survey_records")
+                db.execute("RELEASE survey_records")
+                raise
+            db.execute("RELEASE survey_records")
+            db.execute("UPDATE files SET status='needs_review',warning=? WHERE id=?", (" ".join(dict.fromkeys(warnings)), file["id"]))
+            return get_activity(db, file["activity_id"])
         match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)/(preview|map)", path)
         if match and method == "POST" and match[2] == "map":
             file = db.execute("SELECT * FROM files WHERE id=?", (match[1],)).fetchone()
@@ -405,11 +579,11 @@ def dispatch(method, path, body):
                 raise RequestError("Choose 1 to 500 distinct source rows.")
             if any(not isinstance(key, str) or type(column) is not int or column < 0 for key, column in mapping.items()):
                 raise RequestError("Invalid column mapping.")
-            sheets = a_excel_report._read_sheets(DATA / "uploads" / file["stored_name"])
+            raw_sheets, _, _, analysis = workbook_review(db, file)
             sheet_name = body.get("sheet_name")
-            if not isinstance(sheet_name, str) or sheet_name not in sheets:
+            if not isinstance(sheet_name, str) or sheet_name not in raw_sheets:
                 raise RequestError("Choose an existing worksheet.")
-            rows = dict(sheets[sheet_name])
+            rows = dict(masked_sheet(raw_sheets, analysis, sheet_name))  # anonymized columns are stored as row{N}
             existing = {(r["category"], r["source"].get("sheet_name"), r["source"].get("row_number")) for r in get_activity(db, file["activity_id"])["records"] if r["source"].get("file_id") == file["id"]}
             for number in numbers:
                 if number not in rows or (category, sheet_name, number) in existing:
@@ -427,19 +601,7 @@ def dispatch(method, path, body):
             db.execute("UPDATE files SET status='needs_review' WHERE id=?", (file["id"],))
             return get_activity(db, file["activity_id"])
         if match and method == "GET" and match[2] == "preview":
-            row = db.execute("SELECT * FROM files WHERE id=?", (match[1],)).fetchone()
-            if not row:
-                raise RequestError("File not found.", 404)
-            if not row["stored_name"].endswith(".xlsx"):
-                raise RequestError("Raw table preview is available for .xlsx files.")
-            try:
-                sheets = a_excel_report._read_sheets(DATA / "uploads" / row["stored_name"])
-                display_sheets = a_excel_report._read_sheets(DATA / "uploads" / row["stored_name"], display_dates=True)
-            except Exception:
-                raise RequestError("Cannot read this workbook. The original remains available.")
-            references = {(r["source"].get("sheet_name"), r["source"].get("row_number")) for r in get_activity(db, row["activity_id"])["records"] if r["source"].get("file_id") == row["id"]}
-            display_rows = {name: dict(rows) for name, rows in display_sheets.items()}
-            return {"file_id": row["id"], "sheets": [{"name": name, "rows": [{"row_number": number, "values": values, "display_values": display_rows.get(name, {}).get(number, values), "mapped": (name, number) in references} for number, values in rows]} for name, rows in sheets.items()]}
+            return preview_payload(db, xlsx_file(db, match[1], "Raw table preview"))
         match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)(/content)?", path)
         if match and method == "GET":
             row = db.execute("SELECT * FROM files WHERE id=?", (match[1],)).fetchone()
@@ -505,6 +667,12 @@ def application(environ, start_response):
     return [content]
 
 
+# Browsers (and VS Code port forwarding) keep idle connections open; a single-threaded
+# server would wait on them and stop answering other requests.
+class ThreadingWSGIServer(ThreadingMixIn, WSGIServer):
+    daemon_threads = True
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8765)
@@ -512,5 +680,5 @@ if __name__ == "__main__":
     init_db()
     print(f"Fieldnote local demo: http://127.0.0.1:{args.port}", flush=True)
     print("Local-only demo. No authentication; do not expose this server to a network.", flush=True)
-    with make_server("127.0.0.1", args.port, application) as httpd:
+    with make_server("127.0.0.1", args.port, application, server_class=ThreadingWSGIServer) as httpd:
         httpd.serve_forever()
