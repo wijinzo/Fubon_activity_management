@@ -10,7 +10,7 @@ def field_label(key):
 
 def display_text(value, is_demo=False, field=None):
     if value is None or value == "":
-        return "Not provided"
+        return "null"
     if field in ("personnel_type", "contribution_stage", "evaluation_method"):
         return VALUE_LABELS.get(value, str(value))
     return str(value)

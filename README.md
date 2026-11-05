@@ -14,6 +14,13 @@ This is a **loopback-only demo server**: no accounts, malware scanning, backgrou
 
 ## What it does
 
+- **Evidence preparation**: choose a file purpose, review the original, manually prepare text,
+  questionnaire answers or attendance rows, and save/confirm. Automated extraction is not
+  connected; manual attendance counts are calculated by the application.
+- **Data → Impact**: create/edit drafts, select activity evidence, inspect source quotations,
+  save citations, confirm or return to review. Changed sources require rechecking. AI/RAG
+  controls are explicitly unavailable until integrated. See [IMPACT_WORKFLOW_SPEC.md](IMPACT_WORKFLOW_SPEC.md).
+
 - **Activities**: create, edit, search and filter workspaces. One workspace is one analysis scope.
 - **Upload**: one file at a time, up to 12 MB. `.xlsx` is parsed automatically for three header layouts; other worksheets can be mapped manually. Images, audio and video are saved and previewable, but media extraction is not connected yet. PDF/DOCX/TXT/CSV are saved as evidence only. `.xls` is not parsed.
 - **Overview / Data / Evidence / Review / Report** tabs: summaries and charts, an editable data table with bulk actions, evidence links, review queues for missing fields, duplicates, conflicts and missing impact evidence, and the report.
@@ -31,9 +38,14 @@ The system does not compute monetary valuation, causal impact or SROI ratios. At
 | [DEVELOPMENT_GUIDE_ZH.md](DEVELOPMENT_GUIDE_ZH.md) / [DEVELOPMENT_GUIDE_EN.md](DEVELOPMENT_GUIDE_EN.md) | Status, ownership, next work per role, collaboration |
 | [AI_DEVELOPMENT_GUIDE.md](AI_DEVELOPMENT_GUIDE.md) | Rules for AI coding assistants working on this repo |
 
-If you use an AI coding assistant, ask it to read `AI_DEVELOPMENT_GUIDE.md` and `PROJECT_SPEC.md` first, and tell it your role (A, B or C) and the task.
+If you use an AI coding assistant, ask it to read `AI_DEVELOPMENT_GUIDE.md`,
+`PROJECT_SPEC.md` and `IMPACT_WORKFLOW_SPEC.md` first, and specify the requested feature.
+The old A/B/C responsibility split is no longer used.
 
-## Team boundaries
+## Historical file ownership
+
+The former A/B/C split is no longer a development constraint. Work by feature and follow
+the current task; the table below is retained only as a historical file map.
 
 | Owner | Files | Responsibility |
 |---|---|---|

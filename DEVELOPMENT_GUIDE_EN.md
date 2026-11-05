@@ -1,5 +1,14 @@
 # Activity Manager Development Guide
 
+## Evidence / Impact update — 2026-11-05
+
+The A/B/C split in the historical sections below is obsolete. Follow feature scope instead.
+Evidence preparation and the Data → Impact writing desk are implemented with persistence,
+source snapshots and revision checks. AI extraction, embeddings, RAG and generation are
+reserved interfaces, not working integrations. See [IMPACT_WORKFLOW_SPEC.md](IMPACT_WORKFLOW_SPEC.md)
+for payloads, endpoints, limits and tests. No new packages or keys are needed. Restart
+the backend, then refresh the browser. Existing data is preserved by additive tables.
+
 Based on the code on branch `main`, commit `bfd6dc7` (2026-10-16). The full specification is [PROJECT_SPEC.md](PROJECT_SPEC.md). If this guide and the code differ, the code is authoritative; report the mismatch and update the documents.
 
 The system organizes one analysis scope (one workspace) into Stakeholders, Inputs, Outputs and Impact, then produces a report after human review. UI, report labels and JSON keys are English; source data keeps its original language. This is the current implementation agreement, not finalized client requirements.
@@ -24,6 +33,7 @@ Open http://127.0.0.1:8765 . Use `python server.py --port 8766` if the port is b
 | Area | Status |
 |---|---|
 | Workspace list, create, edit, search, status filter | Done |
+| Projects: many activities per project, project-level shared custom fields (text/number), simple summary, project JSON export | Done |
 | Overview: all/confirmed switch, category counts, review progress, field coverage, attendances and person-hours, two charts | Done |
 | Data: category tabs, inline editing, detail drawer, configurable columns, search/filter/sort, grouped view, 50-row pages, bulk confirm/return/edit/exclude/delete | Done |
 | Evidence: downloads, media preview, record–file links, human descriptions, raw Excel preview and manual column mapping | Done |
@@ -115,6 +125,7 @@ File states: `needs_review`, `no_records` (Excel with nothing extracted), `saved
 1. When real client workbooks are available, check whether the three layouts are enough. Document `sheet / source column → category → key → type` before adding a layout.
 2. Provide a fixture and expected output for each supported layout.
 3. Adjust the report after the client confirms the format.
+4. Implemented: automatic import matches project custom-field labels, preserves typed values and source labels; reports display configured labels. Missing template columns and unmatched extra columns open an upload review dialog. Values remain user-entered, not restricted to example choices. See PROJECT_SPEC.md for exact matching and validation rules.
 
 ### B: application
 
@@ -139,7 +150,7 @@ Hierarchy, required fields, person vs attendance definitions, aggregation period
 python -m unittest discover -s tests -v
 ```
 
-Tests use a temporary directory and do not touch `data/`. There are 11 tests. Passing them verifies system behavior, not Excel or AI accuracy.
+Tests use a temporary directory and do not touch `data/`. There are 14 tests. Passing them verifies system behavior, not Excel or AI accuracy.
 
 Manual acceptance checklist:
 

@@ -198,7 +198,8 @@ class AppTests(unittest.TestCase):
         aid = self.new_activity()
         payload = {"name": "sample.png", "content": base64.b64encode(b"test").decode()}
         def adapter(path, context):
-            self.assertEqual(set(context), {"activity_id", "file_id", "file_name"})
+            self.assertEqual(set(context), {"activity_id", "file_id", "file_name", "custom_fields"})
+            self.assertEqual(context["custom_fields"], [])
             return {"records": [self.record(source={"file_id":context["file_id"],"label":"Image text"})], "warnings":[]}
         with patch.object(server.c_media, "extract_media", adapter):
             result = self.call(f"/api/activities/{aid}/files", "POST", payload)["json"]
@@ -250,6 +251,93 @@ class AppTests(unittest.TestCase):
         for p in ("/", "/app.js", "/style.css", "/zh.css"):
             self.assertEqual(self.call(p)["status"], "200 OK")
         self.assertTrue(self.call("/../server.py")["status"].startswith("404"))
+
+    def new_project(self, **body):
+        r = self.call("/api/projects", "POST", {"name": "Youth Program", **body})
+        self.assertEqual(r["status"], "200 OK", r.get("json"))
+        return r["json"]
+
+    def test_project_crud_and_activity_link(self):
+        project = self.new_project(description="Shared settings")
+        legacy = self.call("/api/activities", "POST", {"activity_name": "Old", "project_name": "Free text"})["json"]
+        self.assertIsNone(legacy["project"])
+        linked = self.call("/api/activities", "POST", {"activity_name": "New", "project_name": "ignored", "project_id": project["id"]})["json"]
+        self.assertEqual(linked["project"], {"id": project["id"], "name": "Youth Program"})
+        self.assertEqual(linked["project_name"], "Youth Program")
+        self.call(f"/api/projects/{project['id']}", "PATCH", {"name": "Renamed"})
+        self.assertEqual(self.call(f"/api/activities/{linked['id']}")["json"]["project_name"], "Renamed")
+        self.assertEqual(self.call(f"/api/activities/{legacy['id']}")["json"]["project_name"], "Free text")
+        edited = self.call(f"/api/activities/{linked['id']}", "PATCH", {"activity_name": "New", "project_name": "typed"})["json"]
+        self.assertEqual(edited["project_name"], "Renamed")
+        self.assertEqual([a["id"] for a in self.call(f"/api/activities?project_id={project['id']}")["json"]], [linked["id"]])
+        self.assertEqual([a["id"] for a in self.call("/api/activities?project_id=")["json"]], [legacy["id"]])
+        listed = self.call("/api/projects")["json"]
+        self.assertEqual((listed[0]["name"], listed[0]["activity_count"]), ("Renamed", 1))
+        self.assertTrue(self.call("/api/activities", "POST", {"activity_name": "X", "project_id": "prj_0"})["status"].startswith("400"))
+        self.assertTrue(self.call("/api/projects", "POST", {"name": " "})["status"].startswith("400"))
+        self.assertTrue(self.call(f"/api/projects/{project['id']}/delete", "POST")["status"].startswith("400"))
+        self.call(f"/api/activities/{linked['id']}", "PATCH", {"activity_name": "New", "project_id": ""})
+        self.assertEqual(self.call(f"/api/projects/{project['id']}/delete", "POST")["status"], "200 OK")
+        self.assertTrue(self.call(f"/api/projects/{project['id']}")["status"].startswith("404"))
+
+    def test_project_shared_fields_and_validation(self):
+        project = self.new_project(fields=[{"label": "滿意度", "category": "impact", "field_type": "number"},
+                                           {"label": "場地", "category": "outputs", "field_type": "text"}])
+        score, venue = (f["key"] for f in project["fields"])
+        self.assertRegex(score, r"^custom_[a-f0-9]{8}$")
+        aid = self.call("/api/activities", "POST", {"activity_name": "A", "project_id": project["id"]})["json"]["id"]
+        activity = self.call(f"/api/activities/{aid}")["json"]
+        self.assertEqual(activity["field_labels"], {score: "滿意度", venue: "場地"})
+        for value in ("high", -1):
+            self.assertTrue(self.call(f"/api/activities/{aid}/records", "POST", self.record(category="impact", fields={score: value}))["status"].startswith("400"), value)
+        record = self.call(f"/api/activities/{aid}/records", "POST", self.record(category="impact", fields={score: 4.5}))["json"]["records"][0]
+        self.assertTrue(self.call(f"/api/records/{record['id']}", "PATCH", {"fields": {score: "x"}})["status"].startswith("400"))
+        self.assertTrue(self.call(f"/api/activities/{aid}/batch-edit", "POST", {"record_ids": [record["id"]], "fields": {score: "x"}})["status"].startswith("400"))
+        # A different project's activity does not inherit the type rule.
+        other = self.call("/api/activities", "POST", {"activity_name": "B"})["json"]["id"]
+        self.assertEqual(self.call(f"/api/activities/{other}/records", "POST", self.record(fields={score: "free"}))["status"], "200 OK")
+        # Rename keeps key and type; category and type of existing keys cannot change; removal keeps stored values.
+        updated = self.call(f"/api/projects/{project['id']}", "PATCH", {"name": "Youth Program", "fields": [
+            {"key": score, "label": "Satisfaction", "category": "outputs", "field_type": "text"}]})["json"]
+        self.assertEqual(updated["fields"], [{"category": "impact", "key": score, "label": "Satisfaction", "field_type": "number", "position": 0}])
+        activity = self.call(f"/api/activities/{aid}")["json"]
+        self.assertEqual(activity["records"][0]["fields"][score], 4.5)
+        self.assertNotIn(venue, activity["field_labels"])
+        for fields in ([{"key": "custom_ffffffff", "label": "X"}], [{"label": "A", "category": "impact", "field_type": "date"}],
+                       [{"label": "Dup", "category": "impact", "field_type": "text"}, {"label": "dup", "category": "impact", "field_type": "text"}],
+                       [{"label": f"F{i}", "category": "impact", "field_type": "text"} for i in range(41)]):
+            self.assertTrue(self.call(f"/api/projects/{project['id']}", "PATCH", {"name": "Youth Program", "fields": fields})["status"].startswith("400"))
+
+    def test_project_summary_export_and_mapping(self):
+        project = self.new_project(fields=[{"label": "場次", "category": "outputs", "field_type": "number"}])
+        sessions = project["fields"][0]["key"]
+        first, second = (self.call("/api/activities", "POST", {"activity_name": n, "project_id": project["id"]})["json"]["id"] for n in ("A", "B"))
+        outside = self.new_activity()
+        for aid, count in ((first, 10), (second, 5), (outside, 99)):
+            rec = self.call(f"/api/activities/{aid}/records", "POST", self.record(fields={"participant_count": count, "organization_name": f"Org {aid[-2:]}"}))["json"]["records"][0]
+            self.call(f"/api/records/{rec['id']}/confirm", "POST")
+        summary = self.call(f"/api/projects/{project['id']}")["json"]["summary"]
+        self.assertEqual((summary["activity_count"], summary["record_count"], summary["participant_attendances"], summary["organization_count"]), (2, 2, 15, 2))
+        export = self.call(f"/api/projects/{project['id']}/export")
+        self.assertIn("attachment", export["headers"]["Content-Disposition"])
+        self.assertEqual({a["id"] for a in export["json"]["activities"]}, {first, second})
+        self.assertIn("records", export["json"]["activities"][0])
+        # Excel adapter receives the project fields; manual mapping parses custom numbers.
+        seen = {}
+        def adapter(path, context):
+            seen.update(context)
+            return {"records": [], "warnings": []}
+        payload = {"name": "book.xlsx", "content": base64.b64encode(b"fixture").decode()}
+        with patch.object(server.a_excel_report, "parse_excel", adapter):
+            file_id = self.call(f"/api/activities/{first}/files", "POST", payload)["json"]["files"][0]["id"]
+        self.assertEqual([f["key"] for f in seen["custom_fields"]], [sessions])
+        sheets = {"Sheet1": [(2, {0: "Group", 1: "3"}), (3, {0: "Group", 1: "many"})]}
+        with patch.object(server.a_excel_report, "_read_sheets", lambda *a, **k: sheets):
+            mapped = self.call(f"/api/files/{file_id}/map", "POST", {"sheet_name": "Sheet1", "category": "outputs", "mapping": {"participant_group": 0, sessions: 1}, "row_numbers": [2]})["json"]
+            self.assertEqual(mapped["records"][-1]["fields"][sessions], 3)
+            bad = self.call(f"/api/files/{file_id}/map", "POST", {"sheet_name": "Sheet1", "category": "outputs", "mapping": {sessions: 1}, "row_numbers": [3]})
+            self.assertTrue(bad["status"].startswith("400"))
+            self.assertIn("場次", bad["json"]["error"])
 
 
 if __name__ == "__main__":

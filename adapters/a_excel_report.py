@@ -21,6 +21,11 @@ _REQUIRED_HEADERS = {
     "personnel": {"人力類別", "人員名稱", "人數", "工時"},
     "outputs": {"活動時數", "參與人數", "參與對象", "所屬單位/學校"},
 }
+_TEMPLATE_HEADERS = {
+    "personnel": {"活動名稱", "活動日期", "投入區間", "人力類別", "人員名稱", "人數", "工時", "小計", "備註"},
+    "resources": {"活動名稱", "活動日期", "投入區間", "數量", "備註"},
+    "outputs": {"活動名稱", "活動日期", "活動時數", "參與人數", "參與對象", "所屬單位/學校", "成效評估方式", "量化評估結果", "評估特殊事項"},
+}
 
 
 def _text(value):
@@ -274,6 +279,81 @@ def _mapped_sheet_rows(sheet_rows, headers, header_index):
     return rows, has_unheaded_values
 
 
+def _custom_header_matches(headers, custom_fields):
+    """Match explicit labels, never internal keys or approximate meanings."""
+    matches = []
+    destinations = set()
+    for field in custom_fields:
+        name = _normalized_header(field["label"]).casefold()
+        columns = [column for column, header in headers.items() if header.casefold() == name]
+        if not columns:
+            continue
+        destination = (field["category"], name)
+        if len(columns) != 1 or destination in destinations:
+            raise ValueError(f"Ambiguous custom column: {field['label']}")
+        destinations.add(destination)
+        matches.append((field, headers[columns[0]]))
+    return matches
+
+
+def _detect_custom_header(sheet_rows, custom_fields):
+    for index, (number, cells) in enumerate(sheet_rows[:_HEADER_SCAN_ROWS]):
+        headers = {column: _normalized_header(_text(value)) for column, value in cells.items() if _text(value)}
+        if _custom_header_matches(headers, custom_fields):
+            return (index, number), headers, "custom"
+    return None, {}, None
+
+
+def _missing_template_warnings(sheet_name, sheet_rows):
+    """Describe recognizable incomplete templates without guessing an import mapping."""
+    warnings = []
+    for _, cells in sheet_rows[:_HEADER_SCAN_ROWS]:
+        names = {_normalized_header(_text(value)) for value in cells.values() if _text(value)}
+        candidates = []
+        if names & {"人力類別", "人員名稱", "工時"}:
+            candidates.append(("personnel input", _REQUIRED_HEADERS["personnel"]))
+        if names & _REQUIRED_HEADERS["outputs"]:
+            candidates.append(("activity output", _REQUIRED_HEADERS["outputs"]))
+        if any(name.startswith("製造資本") for name in names) and "數量" not in names:
+            candidates.append(("capital input", {"數量"}))
+        for template, required in candidates:
+            missing = sorted(required - names)
+            if missing:
+                warnings.append(f"Worksheet {sheet_name}: missing template columns for {template}: {', '.join(missing)}. Check the original data and column mapping before confirming records.")
+    return list(dict.fromkeys(warnings))
+
+
+def _add_custom_fields(records, rows, sheet_matches, file_id):
+    owners = {(r["source"]["sheet_name"], r["source"]["row_number"], r["category"]): r for r in records}
+    for sheet_name, _, row_number, row in rows:
+        categories = {}
+        for field, header in sheet_matches.get(sheet_name, []):
+            raw = row.get(header)
+            value = _text(raw)
+            if field["field_type"] == "number" and value is not None:
+                problems = []
+                value = _number(raw, problems, field["label"])
+                if isinstance(raw, bool) or value is None or problems:
+                    raise ValueError(f"Invalid number for {field['label']} in {sheet_name}, row {row_number}.")
+            categories.setdefault(field["category"], []).append((field, value))
+        for category, values in categories.items():
+            owner = owners.get((sheet_name, row_number, category))
+            if owner is None:
+                if not any(value is not None for _, value in values):
+                    continue
+                name = _text(row.get("活動名稱")) or "Unlabeled activity"
+                activity_date = _excel_date(row.get("活動日期"))
+                owner = _record(category, f"{name} - {field_label(category)}" + (f" ({activity_date})" if activity_date else ""),
+                                {}, file_id, sheet_name, row_number, name, activity_date)
+                records.append(owner)
+                owners[(sheet_name, row_number, category)] = owner
+            for field, value in values:
+                owner["fields"][field["key"]] = value
+                owner["source"].setdefault("custom_field_labels", {})[field["key"]] = field["label"]
+            if len(owner["fields"]) > 40:
+                raise ValueError(f"More than 40 fields in {sheet_name}, row {row_number}.")
+
+
 def parse_excel(file_path, context):
     """Extract rows from worksheets recognized by their headers."""
     file_path = Path(file_path)
@@ -288,18 +368,36 @@ def parse_excel(file_path, context):
         raise ValueError("The upload context must include file_id.")
 
     workbook_sheets = _read_sheets(file_path)
+    custom_fields = context.get("custom_fields") or []
+    sheet_matches = {}
     records = []
     warnings = []
     all_rows = []
     has_unheaded_values = False
     skipped_sheets = []
     for sheet_name, sheet_rows in workbook_sheets.items():
+        if _normalized_header(sheet_name).casefold() in {"選項清單", "選項", "下拉選單", "選項列表", "options", "optionlist", "dropdownoptions"}:
+            continue
         header_info, headers, kind = _detect_sheet_header(sheet_rows)
+        if header_info is None and custom_fields:
+            header_info, headers, kind = _detect_custom_header(sheet_rows, custom_fields)
+        if (header_info is None or kind == "custom") and "選項" not in sheet_name and "list" not in sheet_name.lower():
+            warnings.extend(_missing_template_warnings(sheet_name, sheet_rows))
         if header_info is None:
             if "選項" not in sheet_name and "list" not in sheet_name.lower():
                 skipped_sheets.append(sheet_name)
             continue
         header_index, _ = header_info
+        sheet_matches[sheet_name] = _custom_header_matches(headers, custom_fields)
+        known = (set().union(*_TEMPLATE_HEADERS.values()) if kind == "custom" else _TEMPLATE_HEADERS[kind]) | {"專案別"}
+        matched = {header for _, header in sheet_matches[sheet_name]}
+        original_headers = dict(sheet_rows[header_index][1])
+        extra = sorted({_text(original_headers[column]) for column, header in headers.items() if header not in known and header not in matched
+                        and not (kind == "resources" and header.startswith("製造資本"))})
+        if extra:
+            warnings.append(f"Worksheet {sheet_name}: additional unmapped columns: {', '.join(extra)}. Original values are retained. Configure custom fields or use manual mapping, then review the import.")
+        if kind == "custom":
+            warnings.append(f"Worksheet {sheet_name}: default template not recognized; only matching project custom fields were imported. Check the original data and column mapping.")
         rows, has_unheaded = _mapped_sheet_rows(sheet_rows, headers, header_index)
         has_unheaded_values = has_unheaded_values or has_unheaded
         all_rows.extend(
@@ -320,6 +418,8 @@ def parse_excel(file_path, context):
 
     methods_without_results = False
     for sheet_name, kind, row_number, row in selected_rows:
+        if kind == "custom":
+            continue
         row_activity_name = (
             _text(row.get("活動名稱"))
             or "Unlabeled activity"
@@ -435,6 +535,7 @@ def parse_excel(file_path, context):
             elif method:
                 methods_without_results = True
 
+    _add_custom_fields(records, selected_rows, sheet_matches, file_id)
     if not selected_rows:
         warnings.append("No supported worksheet headers and data rows were found.")
     if methods_without_results:
@@ -469,8 +570,9 @@ def render_report(activity, records):
         items = []
         for record in entries:
             fields = record.get("fields") or {}
+            labels = {**record.get("source", {}).get("custom_field_labels", {}), **(activity.get("field_labels") or {})}
             field_items = "".join(
-                f"<li><span>{escape(field_label(str(key)))}</span>: "
+                f"<li><span>{escape(str(labels.get(key) or ('Unconfigured custom field' if str(key).startswith('custom_') else field_label(str(key)))))}</span>: "
                 f"{escape(display_text(value, activity.get('is_demo', False), key))}</li>"
                 for key, value in fields.items()
             )
@@ -483,7 +585,7 @@ def render_report(activity, records):
             calculation = ""
             if category == "inputs" and all(type(fields.get(key)) in (int, float) for key in ("personnel_count", "working_hours")):
                 people, hours = fields["personnel_count"], fields["working_hours"]
-                calculation = f'<p class="source">Calculation: {people:g} people × {hours:g} hours = {people * hours:g} person-hours. Recorded total: {escape(str(fields.get("total_person_hours", "Not provided")))}.</p>'
+                calculation = f'<p class="source">Calculation: {people:g} people × {hours:g} hours = {people * hours:g} person-hours. Recorded total: {escape(display_text(fields.get("total_person_hours")))}.</p>'
             items.append(
                 f'<li class="record"><h3>{escape(display_text(record.get("title"), activity.get("is_demo", False)))}</h3>'
                 f'<ul class="fields">{field_items}</ul>'
@@ -513,7 +615,7 @@ def render_report(activity, records):
     def sum_measure(category, key):
         values = [r.get("fields", {}).get(key) for r in confirmed if r["category"] == category]
         values = [v for v in values if type(v) in (int, float)]
-        return f"{sum(values):g}" if values else "Not provided"
+        return f"{sum(values):g}" if values else "null"
     summary_html = (
         f'<div class="summary"><div><span>Participant attendances</span><strong>{sum_measure("outputs", "participant_count")}</strong></div>'
         f'<div><span>Personnel hours</span><strong>{sum_measure("inputs", "total_person_hours")}</strong></div>'
@@ -562,7 +664,7 @@ h1{{margin:8px 0 14px;font-size:26px;line-height:1.25;overflow-wrap:anywhere}}
 @media(max-width:700px){{main{{margin:0;padding:18px}}}}
 @media print{{body{{background:#fff}}main{{max-width:none;margin:0;padding:0}}.grid-scroll{{overflow:visible}}.grid{{min-width:0;grid-template-columns:repeat(4,minmax(0,1fr))}}.column h2{{print-color-adjust:exact;-webkit-print-color-adjust:exact}}.record{{break-inside:avoid}}@page{{size:A4 landscape;margin:10mm}}}}
 </style></head><body><main><div class="eyebrow">Activity report</div><h1>{activity_name}</h1>{demo}
-<div class="meta"><span>Project: {project_name}</span><span>Date: {activity_date}</span><span>Organization: {escape(activity.get("organization_name") or "Not provided")}</span><span>Reporting period: {escape(activity.get("reporting_period") or "Not provided")}</span></div>
+<div class="meta"><span>Project: {project_name}</span><span>Date: {activity_date}</span><span>Organization: {escape(activity.get("organization_name") or "null")}</span><span>Reporting period: {escape(activity.get("reporting_period") or "null")}</span></div>
 {summary_html}
 {charts_html}
 <div class="grid-scroll"><div class="grid">{''.join(sections)}</div></div>
