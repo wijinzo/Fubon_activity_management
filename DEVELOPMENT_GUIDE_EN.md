@@ -26,7 +26,7 @@ Open http://127.0.0.1:8765 . Use `python server.py --port 8766` if the port is b
 | Workspace list, create, edit, search, status filter | Done |
 | Overview: all/confirmed switch, category counts, review progress, field coverage, attendances and person-hours, two charts | Done |
 | Data: category tabs, inline editing, detail drawer, configurable columns, search/filter/sort, grouped view, 50-row pages, bulk confirm/return/edit/exclude/delete | Done |
-| Evidence: downloads, media preview, record–file links, human descriptions, raw Excel preview and manual column mapping | Done |
+| Evidence: downloads, media preview, record–file links, human descriptions, workbook view (every row/column with cell colours, per-row exclude/restore with reason, 匿名化 per column, 待處理 checklist that blocks questionnaire import until duplicates and name-like columns are resolved; no automatic deduplication) and manual column mapping | Done |
 | Review: pending, missing fields, duplicates, person-hour conflicts, media, missing impact evidence | Done |
 | Report: summary cards, two charts, four columns, limitations, HTML download, print to PDF; JSON export | Done |
 | Automatic Excel parsing (three header layouts, see §5) | Done (A) |
@@ -77,7 +77,7 @@ File states: `needs_review`, `no_records` (Excel with nothing extracted), `saved
 | Personnel input | 人力類別, 人員名稱, 人數, 工時 | `inputs` (person-hours = count × hours) |
 | Capital input | 數量 and a header starting with 製造資本 | `inputs` (resource and quantity) |
 | Activity output | 活動時數, 參與人數, 參與對象 (所屬單位/學校 optional) | `stakeholders`, `outputs`; `impact` when 量化評估結果 or 評估特殊事項 is present |
-| Questionnaire responses | Uploaded as "Questionnaire responses", or auto-detected (時間戳記 and a rating column) | Nothing until a person confirms question types in Questionnaire setup; then aggregated records, open answers with provenance, inferences and suggestions labelled (see PROJECT_SPEC §7) |
+| Questionnaire responses | Uploaded as "Questionnaire responses", or auto-detected (時間戳記 and a rating column) | Nothing until a person confirms question types in Questionnaire setup; then aggregated records, open answers with provenance, inferences and suggestions labelled. Repeated responses are only flagged; a person excludes rows in the workbook view (see PROJECT_SPEC §7) |
 
 - The whole workbook is one analysis scope. Every recognized row is imported with its activity name, date, worksheet, row number and original cell values. A blank activity name inherits the row above.
 - Sheets named with 選項 or `list` are skipped silently; other unrecognized sheets are listed in a warning.

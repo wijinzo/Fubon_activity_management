@@ -112,7 +112,7 @@ def _propose_type(header, answers):
     if is_timestamp(header):
         return "metadata", [], [], "Submission timestamp"
     if is_identity(header):
-        return "metadata", [], [], "Respondent identity; used only to drop repeated responses"
+        return "metadata", [], [], "Respondent identity; used only for duplicate hints, never stored"
     if not answers:
         return "excluded", [], [], "No answers"
     scale = _known_scale(compact)
@@ -142,8 +142,10 @@ def detect(sheet_rows):
     return None
 
 
-def propose_sheet(sheet_rows):
-    """Suggested configuration for one sheet, or None when no header row is found."""
+def propose_sheet(sheet_rows, identity_columns=()):
+    """Suggested configuration for one sheet, or None when no header row is found.
+
+    identity_columns: extra columns treated as identity (e.g. anonymized in the workbook review)."""
     found = _header_row(sheet_rows)
     if not found:
         return None
@@ -153,10 +155,14 @@ def propose_sheet(sheet_rows):
     for column in sorted(headers):
         header = headers[column]
         answers = [a for a in (_text(row.get(column)) for _, row in data) if a]
-        kind, scale, positive, reason = _propose_type(header, answers)
+        identity = is_identity(header) or column in identity_columns
+        if column in identity_columns and not is_identity(header):
+            kind, scale, positive, reason = "metadata", [], [], "Anonymized column; identifies respondents"
+        else:
+            kind, scale, positive, reason = _propose_type(header, answers)
         multiple = kind == "multiple"
         counts = Counter(option for answer in answers for option in split_options(answer, multiple))
-        if is_identity(header):
+        if identity:
             options = []  # never echo names back to the screen
         elif kind == "text":
             options = [{"value": value[:120], "count": count} for value, count in counts.most_common(3)]
@@ -165,7 +171,7 @@ def propose_sheet(sheet_rows):
         columns.append({
             "column": column, "letter": column_letter(column), "header": header, "type": kind,
             "answered": len(answers), "distinct": len(counts), "options": options,
-            "scale": scale, "positive": positive, "reason": reason, "identity": is_identity(header),
+            "scale": scale, "positive": positive, "reason": reason, "identity": identity,
         })
     return {"header_row": row_number, "responses": len(data), "columns": columns}
 
@@ -185,7 +191,7 @@ def validate_config(proposal, config):
         kind = item.get("type")
         if kind not in TYPES:
             raise SurveyConfigError(f"Choose a question type for “{header}”.")
-        if is_identity(header) and kind not in ("metadata", "excluded"):
+        if headers[item["column"]].get("identity") and kind not in ("metadata", "excluded"):
             raise SurveyConfigError(f"“{header}” identifies respondents; set it to Metadata or Excluded.")
         entry = {"type": kind, "scale": [], "positive": []}
         if kind == "rating":
@@ -252,32 +258,33 @@ def _counts_text(counts, answered, multiple):
     return parts + f"（n={answered}）"
 
 
-def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings):
-    """Aggregate one confirmed sheet into records; config comes from validate_config()."""
+def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings, excluded_rows=None):
+    """Aggregate one confirmed sheet into records; config comes from validate_config().
+
+    excluded_rows: {row_number: {"reason", "note"}} decided by a person; those rows are left out and listed in
+    source.survey.excluded_rows. Repeated submissions are never removed automatically."""
     found = _header_row(sheet_rows)
     if not found:
         raise SurveyConfigError("No header row was found in this worksheet.")
     index, _, headers = found
     data = _data_rows(sheet_rows, index, headers)
     timestamp_column = next((column for column, name in headers.items() if is_timestamp(name)), None)
-    identity_columns = [column for column, name in headers.items() if is_identity(name)]
 
-    # Keep the latest response per respondent; identity values are used only for this step.
-    latest = {}
-    for order, (row_number, row) in enumerate(data):
-        identity = tuple(_compact_text(row.get(column)) for column in identity_columns)
-        key = identity if any(identity) else ("row", order)
-        stamp = submission_time(row.get(timestamp_column)) if timestamp_column is not None else None
-        rank = (stamp or datetime.min, order)
-        if key not in latest or rank >= latest[key][0]:
-            latest[key] = (rank, row_number, row)
-    kept = sorted(((row_number, row) for _, row_number, row in latest.values()), key=lambda item: item[0])
+    # Nothing is dropped automatically: only rows a person excluded in the workbook review are left out.
+    excluded_rows = excluded_rows or {}
+    excluded = [
+        {"row_number": row_number, "reason": excluded_rows[row_number].get("reason"), "note": excluded_rows[row_number].get("note") or ""}
+        for row_number, _ in data if row_number in excluded_rows
+    ]
+    kept = [(row_number, row) for row_number, row in data if row_number not in excluded_rows]
     respondents = [(f"R{number:03d}", row_number, row) for number, (row_number, row) in enumerate(kept, 1)]
     total = len(respondents)
-    removed = len(data) - total
+    removed = len(excluded)
     if removed:
+        reasons = Counter(item["reason"] for item in excluded)
         warnings.append(
-            f"{sheet_name}: {removed} repeated survey responses from the same respondent were removed; the latest one was kept."
+            f"{sheet_name}: {removed} rows excluded by the reviewer were not imported ("
+            + "、".join(f"{reason} {count}" for reason, count in reasons.items()) + ")."
         )
 
     inferred = {}
@@ -300,7 +307,7 @@ def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings):
             "kind": "excel", "file_id": file_id, "file_name": file_name, "sheet_name": sheet_name,
             "label": f"{sheet_name}, {total} survey responses",
             "activity_name": program, "activity_date": activity_date,
-            "survey": {"responses": total, "duplicates_removed": removed},
+            "survey": {"responses": total, "excluded": removed, "excluded_rows": excluded},
         }
         if inferred:
             source["inferred"] = dict(inferred)

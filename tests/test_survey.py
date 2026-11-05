@@ -49,6 +49,9 @@ ROWS = [
 ]
 
 
+REVIEWER_EXCLUDED = {2: {"reason": "重複作答", "note": ""}}
+
+
 def confirmed_config(proposal, **overrides):
     columns = []
     for column in proposal["columns"]:
@@ -69,7 +72,9 @@ class SurveyUnitTests(unittest.TestCase):
         proposal = survey.propose_sheet(rows)
         config = survey.validate_config(proposal, confirmed_config(proposal, **(overrides or {})))
         warnings = []
-        records = survey.build_records("工作表1", rows, config, "file_test", "synthetic.xlsx", warnings)
+        # Row 2 is an earlier submission of Person A; a reviewer excluded it (nothing is dropped automatically).
+        records = survey.build_records("工作表1", rows, config, "file_test", "synthetic.xlsx", warnings,
+                                       excluded_rows=REVIEWER_EXCLUDED)
         return proposal, records, warnings
 
     def test_proposal_types_and_commas_do_not_make_multiple_choice(self):
@@ -115,7 +120,8 @@ class SurveyUnitTests(unittest.TestCase):
         for c in config["columns"]:
             if c["type"] == "rating":
                 c["positive"] = ["非常有收穫"]
-        records = survey.build_records("S", rows, survey.validate_config(proposal, config), "file_test", "x.xlsx", [])
+        records = survey.build_records("S", rows, survey.validate_config(proposal, config), "file_test", "x.xlsx", [],
+                                     excluded_rows=REVIEWER_EXCLUDED)
         rating = next(r for r in records if r["category"] == "impact")
         self.assertIn("正向（非常有收穫）33.3%（n=3）", rating["fields"]["quantitative_results"])
 
@@ -142,7 +148,8 @@ class SurveyUnitTests(unittest.TestCase):
         self.assertIn("R003（G5）：Thanks again", comments["fields"]["content_description"])
         dump = json.dumps(records, ensure_ascii=False)
         self.assertNotIn("Person A", dump)
-        self.assertTrue(any("1 repeated survey responses" in w for w in warnings))  # dedup unchanged
+        self.assertTrue(any("1 rows excluded by the reviewer" in w for w in warnings))
+        self.assertEqual(comments["source"]["survey"]["excluded_rows"], [{"row_number": 2, "reason": "重複作答", "note": ""}])
 
     def test_keyword_interpretations_are_suggestions_not_impact(self):
         _, records, _ = self.build()
