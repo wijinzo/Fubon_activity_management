@@ -32,26 +32,7 @@ _LECTURER_ROLE = "講師"
 _SERIES_SUFFIX = re.compile(r"[\s_＿-]*(?:day\s*\d+|第\s*\d+\s*[天日場])$", re.IGNORECASE)
 _DERIVED_HEADERS = {"小計"}
 _OPTION_SHEET_KEYWORDS = ("選項", "列表", "清單", "list")
-
-# Feedback survey layout (e.g. a Google Forms response sheet).
-_SURVEY_TIMESTAMP_HEADERS = {"時間戳記", "timestamp"}
-_SURVEY_IDENTITY_KEYWORDS = ("名字", "姓名", "帳號", "email", "電子郵件", "電話", "手機")
-_SURVEY_SCALES = (
-    ("非常有收穫", "有收穫", "普普通通", "沒什麼收穫", "完全沒收穫"),
-    ("非常滿意", "滿意", "普通", "不滿意", "非常不滿意"),
-    ("非常同意", "同意", "普通", "不同意", "非常不同意"),
-)
-_SURVEY_SCALE_SHARE = 0.8
-_SURVEY_INTENTION_KEYWORDS = ("接下來", "想做什麼", "打算")
-_SURVEY_DISCOVERY_KEYWORDS = ("好奇", "沒注意到")
-_SURVEY_NONE_ANSWER = re.compile(r"^(沒有|没有|無|否|no\b|none\b)", re.IGNORECASE)
-_SURVEY_SESSION = re.compile(r"\[\s*(.+?)\s*(?:[─—–]|\s-\s)\s*(.+?)\s*\]")
-_SURVEY_ORGANIZATION_KEYWORDS = ("團隊", "協會", "影展", "基金會", "學校", "大學", "公司", "中心")
-_SURVEY_PROGRAM = re.compile(r"「(.+?)」")
-_SURVEY_OPTION_SPLIT = re.compile(r",\s*(?![^()（）]*[)）])")
-_SURVEY_TIME = re.compile(
-    r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:\s*(上午|下午)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?)?"
-)
+_CARRIED_NAME = "__activity_name_carried_down__"
 
 
 def _text(value):
@@ -326,36 +307,10 @@ def _mapped_sheet_rows(sheet_rows, headers, header_index):
             current_activity_name = row_activity_name
         elif current_activity_name:
             values["活動名稱"] = current_activity_name
+            values[_CARRIED_NAME] = True
         if has_data:
             rows.append((row_number, values))
     return rows, has_unheaded_values
-
-
-def _survey_scale(values):
-    answers = [answer for answer in map(_compact_text, values) if answer]
-    for scale in _SURVEY_SCALES:
-        if answers and sum(answer in scale for answer in answers) / len(answers) >= _SURVEY_SCALE_SHARE:
-            return scale
-    return None
-
-
-def _detect_survey(sheet_rows):
-    """Return (headers, data rows, Likert scales by column) for a survey response sheet."""
-    for header_index, (_, cells) in enumerate(sheet_rows[:_HEADER_SCAN_ROWS]):
-        headers = {column: _text(value) for column, value in cells.items() if _text(value)}
-        if not any(_normalized_header(name).lower() in _SURVEY_TIMESTAMP_HEADERS for name in headers.values()):
-            continue
-        data = [
-            (row_number, row) for row_number, row in sheet_rows[header_index + 1:]
-            if any(_text(row.get(column)) for column in headers)
-        ]
-        scales = {}
-        for column in headers:
-            scale = _survey_scale([row.get(column) for _, row in data])
-            if scale:
-                scales[column] = scale
-        return (headers, data, scales) if scales else None
-    return None
 
 
 def _first_header_names(sheet_rows):
@@ -366,209 +321,10 @@ def _first_header_names(sheet_rows):
     return set()
 
 
-def _survey_time(value):
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
-        try:
-            return datetime(1899, 12, 30) + timedelta(days=value)
-        except OverflowError:
-            return None
-    match = _SURVEY_TIME.search(_text(value) or "")
-    if not match:
-        return None
-    year, month, day, half, hour, minute, second = match.groups()
-    hour = int(hour or 0)
-    if half == "下午" and hour < 12:
-        hour += 12
-    elif half == "上午" and hour == 12:
-        hour = 0
-    try:
-        return datetime(int(year), int(month), int(day), hour, int(minute or 0), int(second or 0))
-    except ValueError:
-        return None
-
-
-def _survey_options(answer, multiple):
-    if not multiple:
-        return [answer]
-    return [option.strip() for option in _SURVEY_OPTION_SPLIT.split(answer) if option.strip()]
-
-
-def _survey_is_multiple(header, answers):
-    if "複選" in header:
-        return True
-    split = sum(len(_survey_options(answer, True)) > 1 for answer in answers)
-    return bool(answers) and split / len(answers) >= 0.3
-
-
-def _percent(count, total):
-    return f"{count / total * 100:.1f}%"
-
-
-def _survey_option_counts(answers, multiple):
-    """Count options; options chosen by only one respondent are grouped as 其他 (often free text)."""
-    counts = Counter(option for answer in answers for option in _survey_options(answer, multiple))
-    if multiple and len(answers) > 1:
-        other = sum(count for count in counts.values() if count == 1)
-        counts = Counter({option: count for option, count in counts.items() if count > 1})
-        if other:
-            counts["其他"] += other
-    return counts
-
-
-def _survey_records(sheet_name, headers, data, scales, file_id, file_name, warnings):
-    """Aggregate one survey sheet into stakeholder, input, output, impact and observation records."""
-    timestamp_column = next(
-        column for column, name in headers.items()
-        if _normalized_header(name).lower() in _SURVEY_TIMESTAMP_HEADERS
-    )
-    identity_columns = [
-        column for column, name in headers.items()
-        if any(keyword in name.lower() for keyword in _SURVEY_IDENTITY_KEYWORDS)
-    ]
-
-    # Keep the latest response per respondent; names are used only for this step.
-    latest = {}
-    for order, (row_number, row) in enumerate(data):
-        identity = tuple(_compact_text(row.get(column)) for column in identity_columns)
-        key = identity if any(identity) else ("row", order)
-        rank = (_survey_time(row.get(timestamp_column)) or datetime.min, order)
-        if key not in latest or rank >= latest[key][0]:
-            latest[key] = (rank, row)
-    responses = [row for _, row in latest.values()]
-    total = len(responses)
-    removed = len(data) - total
-    if removed:
-        warnings.append(
-            f"{sheet_name}: {removed} repeated survey responses from the same respondent were removed; the latest one was kept."
-        )
-
-    dates = Counter(
-        moment.date().isoformat() for moment in
-        (_survey_time(row.get(timestamp_column)) for row in responses) if moment
-    )
-    activity_date = dates.most_common(1)[0][0] if dates else None
-    program = next(
-        (match.group(1) for name in headers.values() for match in [_SURVEY_PROGRAM.search(name)] if match),
-        None,
-    )
-    activity_name = program or "問卷"
-    suffix = f" ({activity_date})" if activity_date else ""
-    evidence = f"{file_name} › {sheet_name}"
-
-    def record(category, title, fields, column=None, rule=None, count=total):
-        source = {
-            "kind": "excel",
-            "file_id": file_id,
-            "label": f"{sheet_name}, {total} survey responses",
-            "sheet_name": sheet_name,
-            "activity_name": program,
-            "activity_date": activity_date,
-            "aggregation": {"responses": total, "duplicates_removed": removed},
-        }
-        if column is not None:
-            source["aggregation"].update(column=column, header=headers[column], answered=count, rule=rule)
-        return {"category": category, "title": f"{activity_name} - {title}{suffix}"[:180], "fields": fields, "source": source}
-
-    records = [record("stakeholders", "利害關係人 - 問卷填答者", {
-        "participant_group": "活動參加者（問卷填答者）",
-        "organization_name": None,
-    })]
-
-    sessions = []
-    for column in sorted(scales):
-        match = _SURVEY_SESSION.search(headers[column])
-        if match and match.groups() not in sessions:
-            sessions.append(match.groups())
-    for session, speaker in sessions:
-        organization = any(keyword in speaker for keyword in _SURVEY_ORGANIZATION_KEYWORDS)
-        records.append(record("stakeholders", f"利害關係人 - 講師 - {speaker}", {
-            "personnel_type": None,
-            "personnel_role": f"講師（{session}）",
-            "organization_name": re.sub(r"團隊$", "", speaker) if organization else None,
-        }))
-        records.append(record("inputs", f"人力投入 - {speaker}", {
-            "contribution_stage": "during",
-            "personnel_type": None,
-            "personnel_role": f"講師（{session}）" if not organization else f"講師團隊（{session}）",
-            "personnel_count": None if organization else 1,
-            "working_hours": None,
-            "total_person_hours": None,
-            "notes": "由問卷題目推得；請補上人力類別、人數與授課時數。",
-        }))
-    # Rated sessions are parts of one event; one output avoids counting the same attendance twice.
-    title = "活動產出" + (f" - {'、'.join(session for session, _ in sessions)}" if sessions else "")
-    records.append(record("outputs", title, {
-        "participant_group": "活動參加者",
-        "organization_name": None,
-        "participant_count": None,
-        "activity_duration_hours": None,
-    }))
-    warnings.append(
-        f"{sheet_name}: {total} survey respondents is not an attendance count; enter participant counts and session hours from the attendance list."
-    )
-    if sessions:
-        warnings.append(f"{sheet_name}: speaker inputs were inferred from question headers; add personnel type and working hours.")
-
-    for column in sorted(headers):
-        if column == timestamp_column or column in identity_columns:
-            continue
-        header = headers[column]
-        answers = [answer for answer in (_text(row.get(column)) for row in responses) if answer]
-        if not answers:
-            continue
-        answered = len(answers)
-        if column in scales:
-            scale = scales[column]
-            counts = Counter(_compact_text(answer) for answer in answers)
-            invalid = sum(count for level, count in counts.items() if level not in scale)
-            parts = [f"{level} {counts[level]}（{_percent(counts[level], answered)}）" for level in scale if counts[level]]
-            if invalid:
-                parts.append(f"無效 {invalid}")
-                warnings.append(f"{sheet_name}: {invalid} answers in “{header}” are outside the rating scale.")
-            positive = counts[scale[0]] + counts[scale[1]]
-            match = _SURVEY_SESSION.search(header)
-            records.append(record("impact", f"課程收穫 - {match.group(1) if match else header}", {
-                "evaluation_method": "questionnaire",
-                "quantitative_results": "；".join(parts)
-                + f"。正向（{scale[0]}＋{scale[1]}）{_percent(positive, answered)}（n={answered}）",
-                "evaluation_notes": "活動結束時的自評感受（短期成果），不代表行為改變。",
-                "evidence_reference": evidence,
-            }, column, "rating_distribution", answered))
-        elif any(keyword in header for keyword in _SURVEY_INTENTION_KEYWORDS):
-            multiple = _survey_is_multiple(header, answers)
-            counts = _survey_option_counts(answers, multiple)
-            records.append(record("impact", "活動後行動意向", {
-                "evaluation_method": "questionnaire",
-                "quantitative_results": "；".join(
-                    f"{option} {count}（{_percent(count, answered)}）" for option, count in counts.most_common()
-                ) + f"（n={answered}" + ("，可複選" if multiple else "") + "）",
-                "evaluation_notes": "填答者自述的意向，尚非實際行為；需追蹤調查確認。",
-                "evidence_reference": evidence,
-            }, column, "option_counts", answered))
-        elif any(keyword in header for keyword in _SURVEY_DISCOVERY_KEYWORDS):
-            discovered = sum(not _SURVEY_NONE_ANSWER.match(answer) for answer in answers)
-            records.append(record("impact", "新增關注", {
-                "evaluation_method": "questionnaire",
-                "quantitative_results": f"{discovered}/{answered}（{_percent(discovered, answered)}）位填答者提出原本未注意、聽完後開始好奇的對象",
-                "evaluation_notes": "開放題以關鍵字規則判定（以「沒有／無」開頭視為否），建議人工抽查。",
-                "evidence_reference": evidence,
-            }, column, "open_text_keyword", answered))
-        elif _survey_is_multiple(header, answers):
-            counts = _survey_option_counts(answers, True)
-            records.append(record("observations", f"問卷 - {header[:60]}", {
-                "content_description": f"{header}：" + "；".join(
-                    f"{option} {count}（{_percent(count, answered)}）" for option, count in counts.most_common()
-                ) + f"（n={answered}，可複選）",
-            }, column, "option_counts", answered))
-        else:
-            records.append(record("observations", f"問卷 - {header[:60]}", {
-                "content_description": f"{header}：{answered} 則文字回覆（內容未匯入，請見原始檔）。",
-            }, column, "open_text_count", answered))
-    return records
-
-
 def parse_excel(file_path, context):
     """Extract rows from worksheets recognized by their headers."""
+    from adapters import survey  # survey imports helpers from this module
+
     file_path = Path(file_path)
     file_name = context.get("file_name") or file_path.name
     if Path(str(file_name)).suffix.lower() == ".xls":
@@ -591,9 +347,9 @@ def parse_excel(file_path, context):
     for sheet_name, sheet_rows in workbook_sheets.items():
         header_info, headers, kind = _detect_sheet_header(sheet_rows)
         if header_info is None:
-            survey = _detect_survey(sheet_rows)
-            if survey:
-                surveys.append((sheet_name, *survey))
+            survey_headers = survey.detect(sheet_rows)
+            if survey_headers:
+                surveys.append((sheet_name, survey_headers))
             elif not any(keyword in sheet_name.lower() for keyword in _OPTION_SHEET_KEYWORDS):
                 skipped_sheets.append(sheet_name)
             continue
@@ -608,7 +364,7 @@ def parse_excel(file_path, context):
 
     selected_rows = all_rows
     # A form export often repeats the response sheet without the timestamp/account columns.
-    survey_headers = [{_normalized_header(name) for name in headers.values()} for _, headers, _, _ in surveys]
+    survey_headers = [{_normalized_header(name) for name in headers.values()} for _, headers in surveys]
     survey_copies = [
         name for name in skipped_sheets
         if (names := _first_header_names(workbook_sheets[name])) and any(names <= headers for headers in survey_headers)
@@ -619,10 +375,13 @@ def parse_excel(file_path, context):
             "These worksheets repeat columns of a survey response sheet and were not imported again: "
             + ", ".join(survey_copies) + "."
         )
-    for sheet_name, headers, data, scales in surveys:
-        records.extend(_survey_records(
-            sheet_name, headers, data, scales, file_id, file_name, warnings,
-        ))
+    if surveys:
+        # Question types and rating scales must be confirmed by a person (Questionnaire setup).
+        warnings.append(
+            "These worksheets look like questionnaire responses and were not imported: "
+            + ", ".join(name for name, _ in surveys)
+            + ". Open Questionnaire setup to confirm the question types."
+        )
     if skipped_sheets:
         warnings.append(
             "These worksheets were not imported because no supported data-table header was found: "
@@ -716,6 +475,9 @@ def parse_excel(file_path, context):
                             "personnel_role": role,
                         }, file_id, sheet_name, row_number, row_activity_name, activity_date,
                     ))
+                    records[-1]["source"]["inferred"] = {
+                        "title": "Lecturer name taken from the 投入人員 list of a 講師 row; check the full name.",
+                    }
         elif kind == "resources":
             resource = next(
                 (_text(value) for key, value in row.items()
@@ -795,18 +557,52 @@ def parse_excel(file_path, context):
         )
     warnings = list(dict.fromkeys(warnings))
     raw_rows = {name: dict(rows) for name, rows in workbook_sheets.items()}
+    carried = {(sheet_name, row_number) for sheet_name, _, row_number, row in selected_rows if row.get(_CARRIED_NAME)}
     for record in records:
         source = record["source"]
-        if "row_number" in source:  # survey records aggregate many rows and keep no raw values
+        if (source.get("sheet_name"), source.get("row_number")) in carried:
+            source.setdefault("inferred", {})["activity_name"] = "Blank 活動名稱 filled from the row above."
+        if "row_number" in source:
             raw = raw_rows.get(source["sheet_name"], {}).get(source["row_number"], {})
             hidden = name_columns.get(source["sheet_name"], set())
             source["original_values"] = {column: value for column, value in raw.items() if column not in hidden}
-    return {"records": records, "warnings": warnings}
+    return {"records": records, "warnings": warnings, "survey_sheets": [name for name, _ in surveys]}
 
 
 def _sum_numbers(values):
     values = [value for value in values if type(value) in (int, float)]
     return sum(values) if values else None
+
+
+def _session_hours(group):
+    """Total hours without double counting one session shared by several participant groups.
+
+    Records are one session when activity name and date match and every duration is the same
+    (e.g. 2 h students + 2 h teachers = 2 h). When that cannot be decided (no date, or different
+    durations on the same activity and date) the hours are left out and flagged, not guessed.
+    """
+    sessions = {}
+    for record in group:
+        source = record.get("source", {})
+        key = (source.get("activity_name") or record.get("title", ""), source.get("activity_date"))
+        sessions.setdefault(key, []).append(record["fields"].get("activity_duration_hours"))
+    total, counted, shared, uncertain = 0, False, 0, []
+    for (name, day), durations in sessions.items():
+        numbers = [d for d in durations if type(d) in (int, float)]
+        if not numbers:
+            continue
+        if len(durations) == 1:
+            total, counted = total + numbers[0], True
+        elif day and len(numbers) == len(durations) and len(set(numbers)) == 1:
+            total, counted, shared = total + numbers[0], True, shared + 1
+        else:
+            uncertain.append(f"{name}{f' {day}' if day else ''}")
+    notes = []
+    if shared:
+        notes.append(f"{shared} session(s) shared by several groups counted once")
+    if uncertain:
+        notes.append(f"⚠ hours not totaled for {len(uncertain)} possible shared session(s): {'、'.join(uncertain[:3])} — check whether they are one session")
+    return (total if counted else None), notes
 
 
 def _column_summary(category, entries):
@@ -845,7 +641,8 @@ def _column_summary(category, entries):
                 continue
             parts = []
             if all(r.get("source", {}).get("people_keys") for r in group):
-                parts.append(f"{len({k for r in group for k in r['source']['people_keys']})} people")
+                count = len({k for r in group for k in r["source"]["people_keys"]})
+                parts.append(f"{count} people (inferred: distinct names in 投入人員)")
             person_times = _sum_numbers(r["fields"].get("personnel_count") for r in group)
             if person_times is not None:
                 parts.append(f"{person_times:g} person-times (人次)")
@@ -865,12 +662,14 @@ def _column_summary(category, entries):
             dates = {r.get("source", {}).get("activity_date") for r in group} - {None}
             parts = [f"{len(dates)} dates"] if len(dates) > 1 else []
             attendances = _sum_numbers(r["fields"].get("participant_count") for r in group)
-            hours = _sum_numbers(r["fields"].get("activity_duration_hours") for r in group)
+            hours, notes = _session_hours(group)
             if attendances is not None:
                 parts.append(f"{attendances:g} attendances")
             if hours is not None:
                 parts.append(f"{hours:g} hours")
-            lines.append(f"{name}: " + " · ".join(parts or ["no numeric data"]))
+            names = {r.get("source", {}).get("activity_name") or r.get("title", "") for r in group}
+            label = f"{name} (inferred grouping of {len(names)} activity names)" if len(names) > 1 else name
+            lines.append(f"{label}: " + " · ".join(parts + notes or ["no numeric data"]))
     return lines
 
 

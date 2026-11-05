@@ -77,7 +77,7 @@ File states: `needs_review`, `no_records` (Excel with nothing extracted), `saved
 | Personnel input | 人力類別, 人員名稱, 人數, 工時 | `inputs` (person-hours = count × hours) |
 | Capital input | 數量 and a header starting with 製造資本 | `inputs` (resource and quantity) |
 | Activity output | 活動時數, 參與人數, 參與對象 (所屬單位/學校 optional) | `stakeholders`, `outputs`; `impact` when 量化評估結果 or 評估特殊事項 is present |
-| Feedback survey | 時間戳記 and a rating column (e.g. 非常有收穫…) | Aggregated `stakeholders`, `inputs`, `outputs`, `impact`, `observations`; respondent names are not stored (see PROJECT_SPEC §7) |
+| Questionnaire responses | Uploaded as "Questionnaire responses", or auto-detected (時間戳記 and a rating column) | Nothing until a person confirms question types in Questionnaire setup; then aggregated records, open answers with provenance, inferences and suggestions labelled (see PROJECT_SPEC §7) |
 
 - The whole workbook is one analysis scope. Every recognized row is imported with its activity name, date, worksheet, row number and original cell values. A blank activity name inherits the row above.
 - Sheets named with 選項 or `list` are skipped silently; other unrecognized sheets are listed in a warning.
@@ -174,7 +174,7 @@ git merge origin/main
 python -m unittest discover -s tests -v
 ```
 
-Tests use a temporary directory and do not touch `data/`. There are 13 tests. Passing them verifies system behavior, not Excel or AI accuracy.
+Tests use a temporary directory and do not touch `data/`. There are 30 tests (`test_app.py` 13, `test_survey.py` 13, `test_ai_impact.py` 4). Passing them verifies system behavior, not Excel or AI accuracy.
 
 Manual acceptance checklist:
 

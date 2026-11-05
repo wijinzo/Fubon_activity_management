@@ -77,7 +77,7 @@ UI 改版後，審核、佐證、手動對應、摘要都屬於 B 的範圍。A 
 | 人力投入 | 人力類別、人員名稱、人數、工時 | `inputs`（人時 = 人數 × 工時） |
 | 資本投入 | 數量，以及以「製造資本」開頭的欄位 | `inputs`（物資與數量） |
 | 活動產出 | 活動時數、參與人數、參與對象（所屬單位/學校 可省略） | `stakeholders`、`outputs`；有「量化評估結果」或「評估特殊事項」時另產生 `impact` |
-| 回饋問卷 | 時間戳記，加上一個評分欄（如 非常有收穫…） | 彙總產生 `stakeholders`、`inputs`、`outputs`、`impact`、`observations`；不保存填答者姓名（見 PROJECT_SPEC §7） |
+| 問卷回覆 | 上傳時選「Questionnaire responses」，或自動偵測（時間戳記＋評分欄） | 需先在 Questionnaire setup 由人確認題型才匯入；彙總紀錄、開放題保留來源、推估值與建議另行標示（見 PROJECT_SPEC §7） |
 
 - 整份活頁簿就是一個分析範圍，所有可辨識的列都會匯入，並保留每列的活動名稱、日期、工作表、列號與原始儲存格值。活動名稱空白時沿用上一列。
 - 名稱含「選項」或「list」的工作表會略過；其他無法辨識的工作表會列在警告裡。
@@ -174,7 +174,7 @@ git merge origin/main
 python -m unittest discover -s tests -v
 ```
 
-測試使用暫存資料夾，不會動到 `data/`。目前有 13 個測試，通過只代表系統行為正確，不代表 Excel 或 AI 的辨識準確率。
+測試使用暫存資料夾，不會動到 `data/`。目前有 30 個測試（`test_app.py` 13、`test_survey.py` 13、`test_ai_impact.py` 4），通過只代表系統行為正確，不代表 Excel 或 AI 的辨識準確率。
 
 人工驗收清單：
 

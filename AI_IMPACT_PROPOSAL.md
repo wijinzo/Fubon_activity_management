@@ -9,7 +9,7 @@ The client's SROI slides end with 1–3 impact statements (a heading and a short
 ## Decisions needed from the team
 
 1. **Allow an external AI call.** README and PROJECT_SPEC currently say the demo needs no API key and no internet, and §12 lists AI as an open decision. With this proposal, AI is **optional**: without `OPENAI_API_KEY` nothing is sent and the app works offline as before.
-2. **Data that may leave the machine.** The draft sends confirmed record titles, fields and column summaries only, for example "96.7% positive (n=92)" or "531 person-hours". It never sends raw Excel rows, file contents, observations or survey comments. Lecturer names can appear in stakeholder titles. We need the client (富邦) to agree before we use real data.
+2. **Data that may leave the machine.** The draft sends confirmed record fields and column summaries only, for example "96.7% positive (n=92)" or "531 person-hours". Each record is marked `basis: fact` or `basis: inferred`. It never sends AI-generated records, raw Excel rows, file contents, observations (open answers, comments), stakeholder or input titles (they can contain names) or person keys, and it masks e-mail addresses and phone numbers. We need the client (富邦) to agree before we use real data.
 3. **Owner.** The new file is an adapter (`adapters/ai_impact.py`). Wiring it in needs B (route and UI). Decide who owns the adapter.
 4. **API key handling.** We all share the Linux user `genai08`, so anyone can read a key placed in a shared shell profile. Export it per session, or use a project key with a spending limit. Never commit a key or paste it into an AI chat.
 
@@ -17,7 +17,7 @@ The client's SROI slides end with 1–3 impact statements (a heading and a short
 
 ```text
 confirmed records of one activity
-  → build_evidence(): titles, fields, column summaries (no raw rows, no observations)
+  → build_evidence(): original evidence only — fields, basis (fact/inferred), column summaries; no AI records, observations, names
   → OpenAI Chat Completions, model gpt-4o-mini, JSON schema output (strict)
   → checks: cited record IDs must exist; numbers not found in the evidence are flagged
   → impact records, review_status pending_review, source.kind "ai", evidence_reference = cited record IDs

@@ -132,7 +132,8 @@ File `status`:
 | Status | Meaning |
 |---|---|
 | `processing` | Internal state during synchronous processing |
-| `needs_review` | Adapter returned records, or rows were mapped manually |
+| `needs_review` | Adapter returned records, rows were mapped manually, or a questionnaire was imported |
+| `needs_setup` | Questionnaire responses waiting for Questionnaire setup; no records yet |
 | `no_records` | Excel processed, no records extracted (also `.xls`) |
 | `saved` | Document saved as evidence; no extraction attempted |
 | `awaiting_adapter` | Media saved; C's extractor returned no records |
@@ -149,6 +150,8 @@ Hints are provisional presentation rules, not client requirements. They are comp
 | `evidence` | Impact record without evidence link or `evidence_reference` |
 | `ai` | Source kind is `image`, `audio` or `video` |
 | `conflict` | `total_person_hours` ≠ `personnel_count × working_hours` |
+| `inferred` | `source.inferred` lists values the importer derived (e.g. date from submission timestamps, activity name carried down, lecturer name from a list) |
+| `suggestion` | `source.suggestion` holds a keyword-based interpretation; it is not a result |
 
 `summary` contains counts (record, confirmed, pending, excluded, missing-field, attention), `field_coverage` (populated suggested fields / suggested fields, %), confirmed and all-active totals of attendances and person-hours, organization count, stakeholder-group count, and per-category totals. Confirmed totals use only confirmed records in the four report categories.
 
@@ -212,6 +215,7 @@ Other behavior:
 - Header variants are accepted when the canonical header is absent: `人員類別` → `人力類別`, `人員類型` → `人員名稱`, `小記` → `小計`.
 - `活動名稱` is carried down from the previous row when blank; `活動日期` is converted from Excel serial dates and from `YYYY/M/D` (also `-` or `.`) text to `YYYY-MM-DD`.
 - Rows whose only populated cell is `小計` (a formula copied down) are not data and are skipped.
+- A blank `活動名稱` filled from the row above is recorded in `source.inferred.activity_name`; lecturer stakeholder records carry `source.inferred.title`.
 - Personnel total uses count × hours; if `小計` differs, a warning is added and the calculated value is kept.
 - `投入區間`, `人力類別` and `成效評估方式` values are mapped to `before/during/after`, `internal/external` and `questionnaire/interview/other` when they match exactly (`活動前期`/`活動籌備期`, `活動期間`, `活動後期`; `內部人力`/`內部支援人力`, `外部人力`/`外部支援人力`).
 - `投入人員` (a list of people's names) is removed from `original_values` and never copied into fields. A plain list (separated by `、 , ， ; ； /`, no digits) is checked against `人數` (warning when they differ) and stored as `source.people_keys`: pseudonymous keys (SHA-256 of activity ID + name, 12 hex) used only to count distinct people. Text with digits (e.g. `4位攝影`) is a description and gets no keys.
@@ -222,22 +226,33 @@ Other behavior:
 - `.xls` returns no records with a warning to resave as `.xlsx`.
 - `source.original_values` holds the raw row keyed by zero-based column index (without name-list columns).
 
-#### Feedback survey layout
+#### Questionnaire responses (`adapters/survey.py`)
 
-Checked only when a worksheet matches none of the three layouts above. A survey sheet has a `時間戳記` (or `Timestamp`) header within the first 10 rows and at least one rating column: ≥ 80 % of its answers belong to one scale (`非常有收穫 › 有收穫 › 普普通通 › 沒什麼收穫 › 完全沒收穫`, `非常滿意 … 非常不滿意` or `非常同意 … 非常不同意`). It produces **aggregated records** for the whole sheet, not one record per row:
+Questionnaire sheets are never imported without a person confirming the question types.
 
-| Step | Rule |
+- **Upload as questionnaire.** `POST /activities/{id}/files` with `"file_type": "questionnaire"` (`.xlsx` only) saves the file with status `needs_setup` and creates no records. No timestamp column or known scale is required.
+- **Auto-detected.** A normal Excel upload still runs `parse_excel`. A sheet that matches none of the three layouts but has a `時間戳記`/`Timestamp` header and a column of a known scale (`非常有收穫 … 完全沒收穫`, `非常滿意 … 非常不滿意`, `非常同意 … 非常不同意`, ≥ 80 % of answers) is not imported. It is listed in a warning and in `survey_sheets`. With no other records the file status becomes `needs_setup`. A sheet whose header names are a subset of a survey sheet's headers (a form export copy) is skipped with its own warning.
+- **Proposal.** `GET /files/{id}/survey` returns for every sheet with a header row (first row with ≥ 2 text cells in the first 10 rows, preferring one with a timestamp header): `header_row`, `responses` and per column `column`, `letter`, `header`, suggested `type`, `reason`, `answered`, `distinct`, top `options` (none for identity columns, 3 samples for text), and for rating `scale` (best first) and `positive`.
+- **Suggested types** (`rating`, `single`, `multiple`, `text`, `metadata`, `excluded`):
+  - timestamp or identity header → `metadata`;
+  - known scale, or only small whole numbers 0–10 → `rating` (top two options suggested as positive);
+  - `複選`/`multiple` in the header → `multiple`. Commas in answers never make a question multiple choice;
+  - ≤ 12 distinct answers and ≤ half of answers → `single`;
+  - otherwise `text`;
+  - no answers → `excluded`.
+- **Confirmation.** `POST /files/{id}/survey` with `sheet_name` and `columns: [{column, type, scale?, positive?, confirmed?}]`. Rating needs 2–20 distinct options best first, a non-empty `positive` subset and `confirmed: true`. Identity columns (`名字 姓名 帳號 email 電子郵件 電話 手機`) may only be `metadata` or `excluded`. Unlisted columns are `excluded`. A sheet with existing survey records from the same file is rejected. Records are inserted atomically as `pending_review`; the file becomes `needs_review`.
+
+Aggregation (unchanged deduplication: the latest response per identity is kept, by timestamp then row order; identity values are never stored). Respondents are numbered `R001…` in sheet order.
+
+| Content | Records |
 |---|---|
-| Identity columns | Headers containing `名字`, `姓名`, `帳號`, `email`, `電子郵件`, `電話`, `手機`. Used only to drop repeated responses (latest timestamp kept, warning); never copied into records |
-| Date and program | `activity_date` = most common timestamp date; `source.activity_name` = first `「…」` text in a header, else null (title prefix `問卷`) |
-| Sessions | Rating headers of the form `… [<session>─<speaker>]` |
-| `stakeholders` | One for respondents (`participant_group` 活動參加者（問卷填答者）); one per speaker with `personnel_role` 講師（session）. Speakers containing `團隊/協會/影展/基金會/學校/大學/公司/中心` are organizations (`organization_name`, trailing 團隊 removed) |
-| `inputs` | One per speaker: `contribution_stage` during, `personnel_count` 1 for a person and null for an organization, `personnel_type` and hours null, with a warning |
-| `outputs` | One per survey sheet (rated sessions are parts of one event; their names go in the title): `participant_group` 活動參加者; `participant_count` and `activity_duration_hours` null. Respondent count is not attendance (warning) |
-| `impact` | `evaluation_method` questionnaire, `evidence_reference` `<file name> › <sheet>` (so it can be confirmed). One per rating column (distribution and positive share of the top two levels); one for a header containing `接下來/想做什麼/打算` (option counts; notes say intention is not behavior); one for a header containing `好奇/沒注意到` (answers not starting with `沒有/無/否/no/none` ÷ answered) |
-| `observations` | Every other column: option counts for multi-select columns (`複選` in the header or ≥ 30 % of answers split by `, `), otherwise only the number of text answers |
+| Facts | `impact` per rating column: distribution in the confirmed order, positive share of the confirmed positive options, `evaluation_method` questionnaire, `evidence_reference` `<file> › <sheet>`. `observations` per single/multiple-choice column with counts. `observations` per text column with every answer in `source.responses` (`respondent_id`, `row_number`, `column`, `cell`, `text`) and readable lines in `content_description` (cut at 10,000 characters; the full list stays in the source, split into parts above 90,000 characters) |
+| Multiple choice | Each percentage = respondents choosing the option ÷ respondents who answered (`n`); totals can exceed 100 % and the text says so. Options chosen by only one respondent are grouped as `其他`, counted as distinct respondents |
+| Respondents and speakers | `stakeholders` for respondents; for rating headers `… [<session>─<speaker>]`, a speaker `stakeholders` and `inputs` record (`contribution_stage` during, `personnel_count` 1 for a person); one `outputs` record per sheet with null counts (respondents are not attendance; warning) |
+| Inferences | `source.inferred` (`{name: explanation}`): `activity_date` from the most common submission date, `activity_name` from 「…」 in a header, speaker, personnel count and contribution stage of speaker records |
+| Suggestions | `source.suggestion` (`{proposed_category, rule, note}`) on the observation of a question matching `接下來/想做什麼/打算` (stated intention) or `好奇/沒注意到` (keyword count of answers not starting with `沒有/無/否/no/none`). No impact record is created from them |
 
-Percentages use the answered count of each question (`n`). Options chosen by only one respondent in a multi-select column are grouped as `其他`. Survey records have no `row_number` or `original_values`; `source.aggregation` holds `responses`, `duplicates_removed`, `column`, `header`, `answered` and `rule`. A worksheet whose header names are a subset of a survey sheet's headers (a form export copy without timestamp/account columns) is skipped with its own warning. Timestamps assume the 1900 date system.
+Survey records carry `source.survey` (`responses`, `duplicates_removed`, `column`, `column_letter`, `question`, `answered`, `rule`) and `source.file_name`, and no `row_number`/`original_values`. The workbook is only read. Timestamps assume the 1900 date system.
 
 ### B: raw preview and manual mapping
 
@@ -253,7 +268,7 @@ Percentages use the answered count of each question (`n`). Options chosen by onl
 - Summary cards: participant attendances and personnel hours (confirmed only), confirmed record count, pending review count.
 - Two bar charts: attendances by organization (outputs), person-hours by personnel type (inputs).
 - Four columns in order: Stakeholders (利害關係人), Inputs (投入), Outputs (產出), Impact (衝擊). Only `confirmed` records; observations and excluded records never appear. Each entry shows labelled fields, source label, person-hour calculation and linked evidence file names.
-- Each column starts with a summary in the shape of the client's SROI slide: Stakeholders — participant groups, personnel roles with counts, organizations; Inputs — groups Internal personnel, External lecturers (`personnel_role` contains `講師`), Other external personnel, Unclassified, and each resource item, with distinct-people count (only when every record in the group has `people_keys`), person-times (人次, sum of `personnel_count`), person-hours and roles; Outputs — per activity series: distinct dates (when more than one), attendances and hours.
+- Each column starts with a summary in the shape of the client's SROI slide: Stakeholders — participant groups, personnel roles with counts, organizations; Inputs — groups Internal personnel, External lecturers (`personnel_role` contains `講師`), Other external personnel, Unclassified, and each resource item, with distinct-people count (only when every record in the group has `people_keys`), person-times (人次, sum of `personnel_count`), person-hours and roles; Outputs — per activity series: distinct dates (when more than one), attendances and hours. Hours count a session once: records with the same activity name and date and the same duration (several participant groups) count once and say so; when the same activity and date have different durations, or the date is missing, those hours are left out and flagged (⚠) instead of guessed. Inferred values are labelled: distinct people (from 投入人員 names) and series grouping of several activity names.
 - Empty Impact column states that no evaluation evidence was provided.
 - Data limitations section and list of source and evidence files.
 - All external text is escaped. Preview and download use the same renderer. Print styles target A4 landscape.
@@ -271,7 +286,7 @@ All routes are under `/api`. POST/PATCH require `Content-Type: application/json`
 | GET | `/activities/{id}` | Full activity |
 | PATCH | `/activities/{id}` | Update metadata; send all base fields (omitted optional ones become `""`) |
 | POST | `/activities/{id}/records` | Create one record |
-| POST | `/activities/{id}/files` | Upload and extract |
+| POST | `/activities/{id}/files` | Upload and extract; optional `file_type` `auto` (default) or `questionnaire` |
 | POST | `/activities/{id}/confirm` | Bulk confirm `{"record_ids": [...]}` (1–500, same workspace) |
 | POST | `/activities/{id}/reopen` | Bulk return to review |
 | POST | `/activities/{id}/exclude` | Bulk exclude |
@@ -289,6 +304,8 @@ All routes are under `/api`. POST/PATCH require `Content-Type: application/json`
 | GET | `/files/{id}/content` | Inline image/audio/video only |
 | GET | `/files/{id}/preview` | Raw `.xlsx` preview |
 | POST | `/files/{id}/map` | Manual mapping |
+| GET | `/files/{id}/survey` | Questionnaire setup proposal per sheet |
+| POST | `/files/{id}/survey` | Import one sheet with confirmed question types |
 | POST | `/demo` | Create or return the synthetic sample (`{}`) |
 
 There are no routes for deleting workspaces or files, reprocessing a file, or background jobs.
@@ -302,17 +319,19 @@ English UI, single page, hash navigation.
 | Activities | Search, status filter, organization, period, file/record counts, update date |
 | Overview | All-active / confirmed-only switch, category counts, review progress, field coverage, attendance and person-hour summaries, two charts |
 | Data | Category tabs, editable cells, detail drawer, configurable columns, search/filter/sort, table or grouped view, 50 rows per page, select page, confirm / return / edit selected / exclude / delete |
-| Evidence | Uploads with status and warnings, media preview, linked records, human descriptions, raw Excel preview and manual mapping |
-| Review | Queues for pending, missing fields, duplicates, conflicts, media and missing evidence |
+| Evidence | Uploads (Excel upload asks for the file type) with status and warnings, media preview, linked records, human descriptions, raw Excel preview and manual mapping, Questionnaire setup (worksheet, suggested type per column, rating order and positive options with a confirmation tick) |
+| Review | Queues for pending, missing fields, duplicates, conflicts, media, inferred values, suggestions and missing evidence |
 | Report | Embedded report preview, HTML download, print |
 
 Select page selects only the visible filtered page; changing search, filter or page clears selection. Grouped view closes a group once its last pending record is confirmed.
 
 ## 11 Tests
 
-Run `python -m unittest discover -s tests -v` from the project root. Tests use a temporary data directory. `tests/test_app.py` (13 tests) covers CRUD and persistence, invalid input, record deletion, bulk-action ownership, media placeholder without fabricated data, whole-workbook Excel import with option-list skipping, renamed sheets and late headers, header variants, formula-only rows, lecturer stakeholders, distinct-people keys and column summaries, survey aggregation without respondent names, report columns and pending exclusion, atomic import failure, English UI text, and host/origin checks with HTML escaping.
+Run `python -m unittest discover -s tests -v` from the project root. Tests use a temporary data directory. `tests/test_app.py` (13 tests) covers CRUD and persistence, invalid input, record deletion, bulk-action ownership, media placeholder without fabricated data, whole-workbook Excel import with option-list skipping, renamed sheets and late headers, header variants, formula-only rows, lecturer stakeholders, distinct-people keys and column summaries, survey sheets left for setup, report columns and pending exclusion, atomic import failure, English UI text, and host/origin checks with HTML escaping.
 
-Not yet covered by automated tests: manual mapping, preview, evidence links, batch edit, exclusion, keep-separate, review hints and summaries, and browser flows. These pass only by manual checking. Passing tests do not establish extraction accuracy on client workbooks.
+`tests/test_survey.py` (13 tests, synthetic data, generated `.xlsx`) covers type proposals without timestamp or known scale, commas not implying multiple choice, rating confirmation and identity-column rules, the user's positive options, multiple-choice `其他` and percentages, open-answer provenance without identity values, suggestions instead of impact, inference hints, session hours, questionnaire upload → setup → import (original file unchanged, double import rejected), auto-detected survey sheets and the AI payload (no AI records, observations, names, e-mails or phone numbers). `tests/test_ai_impact.py` (4 tests) mocks the API.
+
+Not yet covered by automated tests: the Questionnaire setup screen in a browser, manual mapping, preview, evidence links, batch edit, exclusion, keep-separate, review hints and summaries, and browser flows. These pass only by manual checking. Passing tests do not establish extraction accuracy on client workbooks.
 
 ## 12 Open decisions
 
@@ -325,6 +344,7 @@ These need agreement before implementation:
 - Authentication, per-reviewer history, hosting.
 - Whether Excel layouts beyond the three above and the feedback survey must be supported automatically or through manual mapping.
 - Outputs not in the Excel (e.g. number of works produced, 36件影像成果) need a new outputs field agreed with B; participant group and partner organization are entered manually today.
-- Survey column roles (intention, discovery) are keyword rules tuned on one form; confirm them with the client before relying on them for other forms.
+- Survey keyword suggestions (intention, discovery) are tuned on one form; they stay suggestions until the client agrees on impact indicators.
+- Questionnaire configurations are not saved for reuse; each import is configured again. CSV questionnaires are not parsed.
 
 If code and this document differ, report the mismatch before changing a shared contract, then update this file in the same change.

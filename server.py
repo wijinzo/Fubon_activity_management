@@ -13,7 +13,7 @@ from socketserver import ThreadingMixIn
 from urllib.parse import urlparse
 from wsgiref.simple_server import WSGIServer, make_server
 
-from adapters import a_excel_report, c_media
+from adapters import a_excel_report, c_media, survey
 from localization import field_label
 from workspace import enrich_activity
 
@@ -306,11 +306,20 @@ def dispatch(method, path, body):
                     raise RequestError("Invalid file encoding. Upload the file again.")
                 if not content or len(content) > MAX_FILE:
                     raise RequestError("File must not be empty and must not exceed 12 MB.")
+                file_type = body.get("file_type", "auto")
+                if file_type not in ("auto", "questionnaire"):
+                    raise RequestError("Unknown file type.")
+                if file_type == "questionnaire" and ext != ".xlsx":
+                    raise RequestError("Questionnaire responses must be an .xlsx workbook.")
                 fid = "file_" + uuid.uuid4().hex
                 stored = fid + ext
                 target = DATA / "uploads" / stored
                 target.write_bytes(content)
                 db.execute("INSERT INTO files VALUES (?,?,?,?,?,?,?,?,?)", (fid, aid, name, ALLOWED[ext], len(content), stored, "processing", "", now()))
+                if file_type == "questionnaire":
+                    # Nothing is imported until a person confirms the question types.
+                    db.execute("UPDATE files SET status='needs_setup',warning=? WHERE id=?", ("Questionnaire responses saved. Open Questionnaire setup to confirm the question types; no records were created yet.", fid))
+                    return get_activity(db, aid)
                 try:
                     handler = a_excel_report.parse_excel if ALLOWED[ext] == "excel" else c_media.extract_media
                     if ALLOWED[ext] == "document":
@@ -330,7 +339,7 @@ def dispatch(method, path, body):
                         add_record(db, aid, r)
                     db.execute("RELEASE imported_records")
                     warning = " ".join(str(w) for w in result["warnings"])
-                    status = "needs_review" if result["records"] else ("saved" if ALLOWED[ext] == "document" else "no_records" if ALLOWED[ext] == "excel" else "awaiting_adapter")
+                    status = "needs_review" if result["records"] else ("saved" if ALLOWED[ext] == "document" else "needs_setup" if result.get("survey_sheets") else "no_records" if ALLOWED[ext] == "excel" else "awaiting_adapter")
                 except Exception:
                     if db.in_transaction:
                         try:
@@ -392,6 +401,46 @@ def dispatch(method, path, body):
                 db.execute("DELETE FROM review_decisions WHERE record_id=?", (rid,))
                 record_event(db, row["activity_id"], rid, "edited")
                 return get_activity(db, row["activity_id"])
+        match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)/survey", path)
+        if match and method in ("GET", "POST"):
+            file = db.execute("SELECT * FROM files WHERE id=?", (match[1],)).fetchone()
+            if not file:
+                raise RequestError("File not found.", 404)
+            if not file["stored_name"].endswith(".xlsx"):
+                raise RequestError("Questionnaire setup is available for .xlsx files.")
+            try:
+                sheets = a_excel_report._read_sheets(DATA / "uploads" / file["stored_name"])
+            except Exception:
+                raise RequestError("Cannot read this workbook. The original remains available.")
+            imported = {r["source"].get("sheet_name") for r in get_activity(db, file["activity_id"])["records"] if r["source"].get("file_id") == file["id"] and "survey" in r["source"]}
+            if method == "GET":
+                proposals = [{"name": name, "imported": name in imported, **proposal} for name, rows in sheets.items() if (proposal := survey.propose_sheet(rows))]
+                return {"file_id": file["id"], "file_name": file["name"], "sheets": proposals}
+            sheet_name = body.get("sheet_name")
+            if not isinstance(sheet_name, str) or sheet_name not in sheets:
+                raise RequestError("Choose an existing worksheet.")
+            if sheet_name in imported:
+                raise RequestError("Records from this worksheet already exist. Delete them before importing it again.")
+            proposal = survey.propose_sheet(sheets[sheet_name])
+            if not proposal:
+                raise RequestError("No header row was found in this worksheet.")
+            warnings = []
+            try:
+                config = survey.validate_config(proposal, body)
+                records = survey.build_records(sheet_name, sheets[sheet_name], config, file["id"], file["name"], warnings)
+            except survey.SurveyConfigError as error:
+                raise RequestError(str(error))
+            db.execute("SAVEPOINT survey_records")
+            try:
+                for record in records:
+                    add_record(db, file["activity_id"], record)
+            except Exception:
+                db.execute("ROLLBACK TO survey_records")
+                db.execute("RELEASE survey_records")
+                raise
+            db.execute("RELEASE survey_records")
+            db.execute("UPDATE files SET status='needs_review',warning=? WHERE id=?", (" ".join(dict.fromkeys(warnings)), file["id"]))
+            return get_activity(db, file["activity_id"])
         match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)/(preview|map)", path)
         if match and method == "POST" and match[2] == "map":
             file = db.execute("SELECT * FROM files WHERE id=?", (match[1],)).fetchone()

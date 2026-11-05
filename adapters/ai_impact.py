@@ -1,4 +1,4 @@
-"""Draft impact statements from confirmed records with the OpenAI API (proposal, not wired into the server).
+"""Draft impact statements from confirmed records with the OpenAI API (standalone; not wired into the server or UI).
 
 Uses only the standard library, so the demo still needs no pip packages. The feature is optional:
 without OPENAI_API_KEY nothing is sent anywhere.
@@ -27,6 +27,7 @@ SYSTEM_PROMPT = """你是基金會專案的社會影響（SROI）報告撰寫助
 - 只能使用輸入中出現的事實與數字，不得推測或補充任何未提供的數字、人名、單位或成果。
 - 每項衝擊必須列出支持它的紀錄 ID（supporting_record_ids），只能使用輸入中的 ID。
 - 問卷「意向」只代表參與者自述的打算，不可寫成已發生的行為改變；在 limitations 中說明證據的限制。
+- basis 為 "inferred" 的紀錄含有系統推估的值（inferred_values），引用時須在 limitations 說明。
 - 若證據不足以支持任何衝擊，回傳空的 claims 陣列。
 - 使用繁體中文。heading 不超過 20 字，explanation 不超過 120 字，語氣與下列範例一致。
 
@@ -67,25 +68,54 @@ class AIDraftError(Exception):
     """The API call failed or returned something unusable; the message is safe to show."""
 
 
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_PHONE = re.compile(r"\+?\d[\d\s-]{7,}\d")
+# Titles of these categories can contain people's names (lecturers, staff); they are not sent.
+_TITLE_CATEGORIES = ("outputs", "impact")
+
+
+def _scrub(value):
+    if isinstance(value, str):
+        return _PHONE.sub("[phone removed]", _EMAIL.sub("[email removed]", value))
+    return value
+
+
 def build_evidence(activity, records):
-    """Confirmed report records only: titles, fields and column summaries. No raw rows or file contents."""
-    confirmed = [
+    """Payload of original evidence only.
+
+    Sent: confirmed report records written by people or importers (category, fields, basis), and the
+    column summaries. Not sent: AI-generated records, observations (open answers, comments), record
+    titles that may name people, raw rows, answer texts, pseudonymous person keys, file contents.
+    Each record says whether it is a plain "fact" or contains "inferred" values the reviewer accepted.
+    """
+    evidence_records = [
         record for record in records
         if record.get("review_status") == "confirmed" and record.get("category") in _REPORT_CATEGORIES
+        and (record.get("source") or {}).get("kind") != "ai"
     ]
+    items = []
+    for record in evidence_records:
+        inferred = (record.get("source") or {}).get("inferred") or {}
+        item = {
+            "id": record["id"],
+            "category": record["category"],
+            "basis": "inferred" if inferred else "fact",
+            "fields": {k: _scrub(v) for k, v in (record.get("fields") or {}).items() if v is not None},
+        }
+        if inferred:
+            item["inferred_values"] = sorted(inferred)
+        if record["category"] in _TITLE_CATEGORIES:
+            item["title"] = _scrub(record.get("title"))
+        items.append(item)
     return {
-        "activity": {key: activity.get(key) or None for key in (
+        "activity": {key: _scrub(activity.get(key)) or None for key in (
             "activity_name", "project_name", "activity_date", "organization_name", "reporting_period",
         )},
         "summaries": {
-            category: _column_summary(category, [r for r in confirmed if r["category"] == category])
+            category: [_scrub(line) for line in _column_summary(category, [r for r in evidence_records if r["category"] == category])]
             for category in _REPORT_CATEGORIES
         },
-        "records": [
-            {"id": r["id"], "category": r["category"], "title": r.get("title"),
-             "fields": {k: v for k, v in (r.get("fields") or {}).items() if v is not None}}
-            for r in confirmed
-        ],
+        "records": items,
     }
 
 
@@ -144,6 +174,7 @@ def draft_impact(activity, records, api_key=None, model=None, opener=urllib.requ
     claims = _parse_claims(payload)
 
     known_ids = {record["id"] for record in evidence["records"]}
+    basis = {record["id"]: record["basis"] for record in evidence["records"]}
     known_numbers = set(re.findall(r"\d+(?:\.\d+)?", evidence_text))
     drafts, warnings = [], []
     for claim in claims[:_MAX_CLAIMS]:
@@ -168,11 +199,14 @@ def draft_impact(activity, records, api_key=None, model=None, opener=urllib.requ
                 "evaluation_notes": f"{heading}\n{explanation}" + (f"\n（證據限制：{limitations}）" if limitations else ""),
                 "evidence_reference": "AI draft based on records: " + ", ".join(support),
             },
+            # The conclusion is AI-generated; the evidence stays in the cited records.
             "source": {
                 "kind": "ai",
                 "label": f"AI draft ({model})",
                 "model": payload.get("model") or model,
+                "generated": "ai_conclusion",
                 "supporting_record_ids": support,
+                "supporting_basis": {rid: basis[rid] for rid in support},
             },
         })
     if len(claims) > _MAX_CLAIMS:
