@@ -2,7 +2,7 @@
 // Workspace presentation layer. Existing extraction and record APIs remain usable.
 Object.assign(LABELS, {organization_name:'Organization / school', reporting_period:'Reporting period',
   content_description:'Description / transcript', excluded:'Excluded', no_records:'No records extracted', saved:'Saved',
-  name:'Project name', description:'Description'});
+  needs_setup:'Questionnaire setup needed', name:'Project name', description:'Description'});
 const workspaceTabs = ['overview','data','evidence','review','report'];
 let workspacePage = 'overview', workspaceActivityId = null;
 let dataQuery = '', dataStatus = 'active', dataSort = 'source', dataView = 'table', dataGroup = 'default', dataPage = 0;
@@ -24,7 +24,7 @@ openModal = (title,content) => {
   modal.scrollTop=0;
 };
 const nativeBadge = badge;
-badge = status => ({excluded:'<span class="badge outline">Excluded</span>',saved:'<span class="badge green">Saved</span>',no_records:'<span class="badge amber">No records extracted</span>'}[status] || nativeBadge(status));
+badge = status => ({excluded:'<span class="badge outline">Excluded</span>',saved:'<span class="badge green">Saved</span>',no_records:'<span class="badge amber">No records extracted</span>',needs_setup:'<span class="badge amber">Questionnaire setup needed</span>'}[status] || nativeBadge(status));
 
 activityForm = async function(edit=false,projectId='') {
   const a=edit?activity:{project_id:projectId}, projectList=await api('/projects');
@@ -147,12 +147,12 @@ function barChart(records,groupKey,valueKey) {
   return sorted.length?`<div class="bar-chart">${sorted.map(([key,value])=>`<div class="bar-row"><span>${esc(key)}</span><div class="bar-track"><div style="width:${100*value/max}%"></div></div><strong>${fmt(value)}</strong></div>`).join('')}</div><p class="section-note">${overviewScope==='all'?'All active records':'Confirmed records only'} · ${label(valueKey)}${groups.size>8?' · Top 8 groups':''}</p>`:'<p class="chart-empty">No numeric data in the selected scope.</p>';
 }
 function reviewPanel() {
-  const queues=[['pending','Pending review'],['missing','Missing fields'],['duplicate','Possible duplicates'],['conflict','Conflicting values'],['ai','Media extractions'],['evidence','Missing evidence']];
-  return `<div class="review-layout"><aside class="panel queue-list"><h2>Review queues</h2>${queues.map(([key,title])=>{const count=scopeRecords().filter(r=>key==='pending'?r.review_status==='pending_review':r.issues?.some(i=>i.kind===key)).length;return `<button class="queue ${reviewQueue===key?'active':''}" data-work="queue" data-value="${key}" aria-pressed="${reviewQueue===key}"><span>${title}</span><span>${count}</span></button>`;}).join('')}<div class="queue-divider"></div><a class="queue" href="#activity/${activity.id}/evidence"><span>Import / processing issues</span><span>${activity.files.filter(f=>['error','no_records','awaiting_adapter'].includes(f.status)||f.warning).length}</span></a></aside><section class="panel"><div class="section-head review-title"><h2>${queues.find(([key])=>key===reviewQueue)?.[1]||'Review'}</h2><span class="muted">Hints require human judgment</span></div>${dataBody()}</section></div>`;
+  const queues=[['pending','Pending review'],['missing','Missing fields'],['duplicate','Possible duplicates'],['conflict','Conflicting values'],['ai','Media extractions'],['inferred','Inferred values'],['suggestion','Suggestions'],['evidence','Missing evidence']];
+  return `<div class="review-layout"><aside class="panel queue-list"><h2>Review queues</h2>${queues.map(([key,title])=>{const count=scopeRecords().filter(r=>key==='pending'?r.review_status==='pending_review':r.issues?.some(i=>i.kind===key)).length;return `<button class="queue ${reviewQueue===key?'active':''}" data-work="queue" data-value="${key}" aria-pressed="${reviewQueue===key}"><span>${title}</span><span>${count}</span></button>`;}).join('')}<div class="queue-divider"></div><a class="queue" href="#activity/${activity.id}/evidence"><span>Import / processing issues</span><span>${activity.files.filter(f=>['error','no_records','awaiting_adapter','needs_setup'].includes(f.status)||f.warning).length}</span></a></aside><section class="panel"><div class="section-head review-title"><h2>${queues.find(([key])=>key===reviewQueue)?.[1]||'Review'}</h2><span class="muted">Hints require human judgment</span></div>${dataBody()}</section></div>`;
 }
 function evidencePanel() {
   const files=activity.files.filter(f=>f.name.toLowerCase().includes(evidenceQuery.toLowerCase()));
-  return `<section class="panel"><div class="data-toolbar"><div class="search">${icon('search')}<input id="evidence-query" type="search" placeholder="Search files" aria-label="Search evidence files" value="${esc(evidenceQuery)}"></div><button class="btn" data-action="upload-excel">${icon('file')} Upload Excel</button><button class="btn primary" data-action="upload-media">${icon('upload')} Upload evidence</button></div><div class="table-scroll"><table class="dense-table"><thead><tr><th>File</th><th>Status</th><th>Records</th><th>Uploaded</th><th>Actions</th></tr></thead><tbody>${files.map(f=>{const rows=activity.records.filter(r=>r.source.file_id===f.id||r.evidence_ids.includes(f.id));return `<tr><td><div class="file-title">${icon(f.kind==='excel'?'file':f.kind==='media'?'image':'folder')}<div><strong>${esc(f.name)}</strong><span class="subtext">${esc(f.kind)} · ${(f.size/1024).toFixed(1)} KB</span></div></div>${f.warning?`<details class="file-details"><summary>Processing details</summary><p>${esc(f.warning)}</p></details>`:''}</td><td>${badge(f.status)}</td><td>${rows.length}</td><td>${esc(new Date(f.created_at).toLocaleDateString('en-GB'))}</td><td><div class="actions">${f.name.toLowerCase().endsWith('.xlsx')?`<button class="btn small" data-work="raw" data-id="${f.id}">Raw data / mapping</button>`:''}<button class="btn small" data-work="evidence-detail" data-id="${f.id}">Open</button><a class="btn small" href="/api/files/${f.id}" aria-label="Download ${esc(f.name)}">${icon('download')}</a></div></td></tr>`;}).join('')}</tbody></table></div>${files.length?'':empty('No source files','Upload an Excel workbook or supporting evidence.')}</section>`;
+  return `<section class="panel"><div class="data-toolbar"><div class="search">${icon('search')}<input id="evidence-query" type="search" placeholder="Search files" aria-label="Search evidence files" value="${esc(evidenceQuery)}"></div><button class="btn" data-action="upload-excel">${icon('file')} Upload Excel</button><button class="btn primary" data-action="upload-media">${icon('upload')} Upload evidence</button></div><div class="table-scroll"><table class="dense-table"><thead><tr><th>File</th><th>Status</th><th>Records</th><th>Uploaded</th><th>Actions</th></tr></thead><tbody>${files.map(f=>{const rows=activity.records.filter(r=>r.source.file_id===f.id||r.evidence_ids.includes(f.id));return `<tr><td><div class="file-title">${icon(f.kind==='excel'?'file':f.kind==='media'?'image':'folder')}<div><strong>${esc(f.name)}</strong><span class="subtext">${esc(f.kind)} · ${(f.size/1024).toFixed(1)} KB</span></div></div>${f.warning?`<details class="file-details"><summary>Processing details</summary><p>${esc(f.warning)}</p></details>`:''}</td><td>${badge(f.status)}</td><td>${rows.length}</td><td>${esc(new Date(f.created_at).toLocaleDateString('en-GB'))}</td><td><div class="actions">${f.name.toLowerCase().endsWith('.xlsx')?`<button class="btn small ${f.status==='needs_setup'?'primary':''}" data-work="survey" data-id="${f.id}">Questionnaire setup</button><button class="btn small" data-work="raw" data-id="${f.id}">Raw data / mapping</button>`:''}<button class="btn small" data-work="evidence-detail" data-id="${f.id}">Open</button><a class="btn small" href="/api/files/${f.id}" aria-label="Download ${esc(f.name)}">${icon('download')}</a></div></td></tr>`;}).join('')}</tbody></table></div>${files.length?'':empty('No source files','Upload an Excel workbook or supporting evidence.')}</section>`;
 }
 function reportPanel() {
   return `<div class="report-tools"><span class="muted">${activity.summary.confirmed_count} confirmed report records · ${activity.summary.pending_count} pending</span><div class="actions"><a class="btn" href="/api/activities/${activity.id}/export">${icon('download')} JSON</a><button class="btn" data-work="print">Print / Save PDF</button><a class="btn primary" href="/api/activities/${activity.id}/report?download=1">${icon('download')} Download HTML</a></div></div><iframe class="report-frame" title="Confirmed activity report" src="/api/activities/${activity.id}/report" sandbox="allow-same-origin allow-modals"></iframe>`;
@@ -282,7 +282,7 @@ function describeFile(file) {
 }
 uploadForm = function(kind) {
   const accept=kind==='excel'?'.xlsx,.xls':'.png,.jpg,.jpeg,.webp,.mp3,.wav,.m4a,.mp4,.mov,.pdf,.txt,.docx,.csv';
-  openModal(kind==='excel'?'Import Excel':'Upload evidence',`<form id="upload-form">${kind==='excel'?'':`<div class="form-field"><label for="upload-purpose">File purpose</label><select id="upload-purpose" required>${purposeOptions('photo')}</select></div>`}<div class="form-field"><label for="upload-file">Choose file</label><input id="upload-file" type="file" accept="${accept}" required aria-describedby="upload-help"><p class="helper" id="upload-help">Maximum 12 MB. ${kind==='excel'?'All supported rows will be imported. Other rows remain available in Raw data / mapping.':'Files are saved locally. Automatic extraction is not connected; prepared content can be entered manually.'}</p></div>${actionsFooter('Upload')}</form>`);
+  openModal(kind==='excel'?'Import Excel':'Upload evidence',`<form id="upload-form">${kind==='excel'?'':`<div class="form-field"><label for="upload-purpose">File purpose</label><select id="upload-purpose" required>${purposeOptions('photo')}</select></div>`}<div class="form-field"><label for="upload-file">Choose file</label><input id="upload-file" type="file" accept="${accept}" required aria-describedby="upload-help"><p class="helper" id="upload-help">Maximum 12 MB. ${kind==='excel'?'All supported rows will be imported. Other rows remain available in Raw data / mapping.':'Files are saved locally. Automatic extraction is not connected; prepared content can be entered manually.'}</p></div>${kind==='excel'?`<div class="form-field"><label for="upload-type">File type</label><select id="upload-type"><option value="auto">Activity workbook (detect automatically)</option><option value="questionnaire">Questionnaire responses</option></select></div>`:''}${actionsFooter('Upload')}</form>`);
   if(kind!=='excel'){
     const update=()=>{$('#upload-file').accept=purposeAccept[$('#upload-purpose').value];};
     $('#upload-purpose').onchange=update;update();
@@ -291,8 +291,9 @@ uploadForm = function(kind) {
     const file=$('#upload-file').files[0];if(!file||file.size>12*1024*1024)throw new Error('Choose a file up to 12 MB.');
     const content=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=()=>reject(new Error('Cannot read file.'));reader.readAsDataURL(file);});
     const purpose=kind==='excel'?'excel':$('#upload-purpose').value;
-    activity=await api(`/activities/${activity.id}/files`,'POST',{name:file.name,content,purpose});rawCache.clear();modal.close();renderWorkspace();
+    activity=await api(`/activities/${activity.id}/files`,'POST',{name:file.name,content,purpose,...(kind==='excel'?{file_type:$('#upload-type').value}:{})});rawCache.clear();modal.close();renderWorkspace();
     const uploaded=activity.files[0];
+    if(uploaded.status==='needs_setup'){await surveySetup(uploaded.id);toast('Confirm the question types to import the questionnaire.');return;}
     toast(uploaded.status==='error'?'Processing failed. Original file retained.':'File saved. Review it in Evidence.');
     if(uploaded.kind==='excel'&&uploaded.warning)showImportWarnings(uploaded);
   });};
@@ -339,39 +340,58 @@ function sourceColumns(record,key,rows) {
   }
   return [];
 }
-async function rawPreview(fileId,sheetName='',rowNumber=null,recordId=null,fieldKey=null) {
-  if(!rawCache.has(fileId))rawCache.set(fileId,await api(`/files/${fileId}/preview`));
-  rawFile=rawCache.get(fileId);rawSheet=sheetName||rawFile.sheets[0]?.name||'';rawSelected.clear();
+// Workbook view: every row and column as in Excel (row numbers, column letters, cell colours), read live from the
+// original file. Per-row keep/exclude decisions, per-column 匿名化 and the 待處理 checklist are stored on the server.
+const rawPageSize=100;let rawFocus=null;
+async function rawPreview(fileId,sheetName='',rowNumber=null,recordId=null,fieldKey=null,refresh=false) {
+  if(refresh||!rawCache.has(fileId))rawCache.set(fileId,await api(`/files/${fileId}/preview`));
+  rawFile=rawCache.get(fileId);rawSheet=sheetName&&rawFile.sheets.some(s=>s.name===sheetName)?sheetName:rawFile.sheets[0]?.name||'';rawSelected.clear();
   const rows=rawFile.sheets.find(s=>s.name===rawSheet)?.rows||[];
   const record=activity.records.find(r=>r.id===recordId);
   rawTarget=rowNumber?{sheet:rawSheet,row:Number(rowNumber),columns:sourceColumns(record,fieldKey,rows),field:fieldKey}:null;
-  rawPage=rowNumber?Math.max(0,Math.floor(rows.findIndex(r=>r.row_number===Number(rowNumber))/pageSize)):0;
+  rawFocus=rowNumber?{row:Number(rowNumber)}:null;rawPage=rowNumber?rawPageOf(Number(rowNumber)):0;
   renderRaw();
 }
-function renderRaw() {
-  const sheet=rawFile.sheets.find(s=>s.name===rawSheet),rows=sheet?.rows||[];
-  const page=rows.slice(rawPage*pageSize,(rawPage+1)*pageSize).map(row=>({...row,values:row.display_values||row.values}));
-  const cols=[...new Set(rows.flatMap(r=>Object.keys(r.values)))].sort((a,b)=>Number(a)-Number(b));
-  const target=rawTarget?.sheet===rawSheet?rawTarget:null;
-  const location=target?`${rawSheet}!${target.columns.length?target.columns.map(c=>excelColumnName(c)+target.row).join(', '):'row '+target.row}`:'';
-  openModal('Raw workbook data',`
-    <div class="data-toolbar"><label for="raw-sheet">Worksheet</label><select id="raw-sheet">${rawFile.sheets.map(s=>`<option value="${esc(s.name)}" ${s.name===rawSheet?'selected':''}>${esc(s.name)}</option>`).join('')}</select><button class="btn primary" data-work="mapping" ${rawSelected.size?'':'disabled'}>Map ${rawSelected.size} selected rows</button></div>
-    ${target?`<p class="source-target" role="status">Source: <strong>${esc(location)}</strong>${target.field&&!target.columns.length?' · Exact source column unavailable; row highlighted.':''}</p>`:''}
-    <p class="helper">Original cell values. Mapped means a source record exists; it does not mean every column was imported. Select data rows, excluding headers and totals.</p>
-    <div class="table-scroll raw-scroll"><table class="dense-table"><thead><tr><th><input type="checkbox" id="raw-all" aria-label="Select visible raw rows"></th><th>Row</th><th>Mapping</th>${cols.map(c=>`<th>${excelColumnName(Number(c))}</th>`).join('')}</tr></thead>
-    <tbody>${page.map(r=>`<tr data-raw-row="${r.row_number}" ${target?.row===r.row_number?'class="raw-target-row" tabindex="-1"':''}><td><input type="checkbox" data-raw-select="${r.row_number}" aria-label="Select source row ${r.row_number}" ${rawSelected.has(r.row_number)?'checked':''}></td><td>${r.row_number}</td><td>${r.mapped?'Mapped':'Not mapped'}</td>${cols.map(c=>`<td data-raw-column="${c}" ${target?.row===r.row_number&&target.columns.includes(Number(c))?'class="raw-target-cell" tabindex="-1" aria-label="Highlighted source cell '+excelColumnName(Number(c))+r.row_number+'"':''}>${present(r.values[c])?fmt(r.values[c]):''}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
-    <div class="pagination"><span>${rows.length} source rows · page ${rawPage+1}</span><div class="actions"><button class="btn small" data-work="raw-page" data-value="-1" ${rawPage?'':'disabled'}>Previous</button><button class="btn small" data-work="raw-page" data-value="1" ${(rawPage+1)*pageSize<rows.length?'':'disabled'}>Next</button></div></div>`);
-  modal.classList.add('raw-dialog');
-  $('#raw-sheet').onchange=e=>{rawSheet=e.target.value;rawPage=0;rawSelected.clear();renderRaw();};
-  modal.querySelectorAll('[data-raw-select]').forEach(input=>input.onchange=()=>{input.checked?rawSelected.add(Number(input.dataset.rawSelect)):rawSelected.delete(Number(input.dataset.rawSelect));syncRaw();});
-  $('#raw-all').onchange=e=>{for(const row of page)e.target.checked?rawSelected.add(row.row_number):rawSelected.delete(row.row_number);modal.querySelectorAll('[data-raw-select]').forEach(input=>input.checked=rawSelected.has(Number(input.dataset.rawSelect)));syncRaw();};
-  requestAnimationFrame(()=>{
-    if(!modal.classList.contains('raw-dialog')||!target)return;
-    const cell=modal.querySelector('.raw-target-cell')||modal.querySelector('.raw-target-row');
-    if(cell){cell.scrollIntoView({block:'center',inline:'center'});cell.focus({preventScroll:true});}
-  });
-  function syncRaw(){const button=modal.querySelector('[data-work="mapping"]');button.disabled=!rawSelected.size;button.textContent=`Map ${rawSelected.size} selected rows`;}
+function rawPageOf(row){return Math.max(0,Math.floor((row-1)/rawPageSize));}
+function rawColor(color){return /^#[0-9A-F]{6}$/i.test(color||'')?color:'';}
+function rawLetter(i){let s='';i=Number(i)+1;while(i){const r=(i-1)%26;s=String.fromCharCode(65+r)+s;i=Math.floor((i-1)/26);}return s;}
+function checklistItem(item,fileId) {
+  const jump=`data-work="raw-jump" data-id="${fileId}" data-sheet="${esc(item.sheet)}" ${item.row?`data-row="${item.row}"`:''} ${item.column!=null?`data-column="${item.column}"`:''}`;
+  const res=(text,on)=>`<button type="button" class="btn small" data-work="raw-resolve" data-id="${fileId}" data-sheet="${esc(item.kind==='identical_sheets'?'':item.sheet)}" data-key="${esc(item.key)}" data-value="${on?'0':'1'}">${on?'Undo':text}</button>`;
+  let actions='';
+  if(item.marked)actions=res('',true);
+  else if(!item.resolved&&item.kind==='duplicate')actions=res('Not the same person',false);
+  else if(!item.resolved&&(item.kind==='identical_sheets'||item.kind==='coloured_row'))actions=res('Acknowledge',false);
+  if(item.kind==='name_column'&&!item.resolved)actions=`<button type="button" class="btn small" data-work="raw-column" data-id="${fileId}" data-sheet="${esc(item.sheet)}" data-column="${item.column}" data-setting="anonymize" data-value="1">匿名化</button><button type="button" class="btn small" data-work="raw-column" data-id="${fileId}" data-sheet="${esc(item.sheet)}" data-column="${item.column}" data-setting="not_name" data-value="1">Not a name</button>`;
+  const times=item.kind==='duplicate'?`<span class="subtext">${item.rows.map(r=>`Row ${r}${item.timestamps[r]?` · ${esc(item.timestamps[r])}`:''}`).join(' / ')}</span>`:'';
+  const swatch=item.color?`<span class="raw-swatch" style="background:${rawColor(item.color)||'transparent'}"></span>`:'';
+  return `<li class="${item.resolved?'resolved':''}"><span class="badge ${item.resolved?'green':item.blocking?'amber':'outline'}">${item.resolved?'Resolved':item.blocking?'Required':'Reminder'}</span><button type="button" class="cell-link" ${jump}>${swatch}${esc(item.sheet)} · ${esc(item.message)}</button>${times}<div class="actions">${actions}</div></li>`;
 }
+function checklistHtml(items,fileId){return items.length?`<section class="raw-checklist"><h3>待處理 · To resolve (${items.filter(i=>!i.resolved).length} open)</h3><ul>${items.map(i=>checklistItem(i,fileId)).join('')}</ul></section>`:'';}
+function renderRaw() {
+  const sheet=rawFile.sheets.find(s=>s.name===rawSheet);
+  if(!sheet){openModal('Workbook view','<p class="muted">This workbook has no worksheets.</p>');return;}
+  const target=rawTarget?.sheet===rawSheet?rawTarget:null;
+  const sourceLocation=target?`${rawSheet}!${target.columns.length?target.columns.map(c=>excelColumnName(c)+target.row).join(', '):'row '+target.row}`:'';
+  const byRow=new Map(sheet.rows.map(r=>[r.row_number,r])),maxRow=Math.max(sheet.max_row,1),cols=[...Array(sheet.max_column+1).keys()];
+  const start=rawPage*rawPageSize+1,end=Math.min(maxRow,start+rawPageSize-1),numbers=[];for(let n=start;n<=end;n++)numbers.push(n);
+  const anon=new Set(sheet.anonymized),notName=new Set(sheet.not_name),nameLike=new Set(sheet.name_like),ident=new Set(sheet.identity_columns);
+  const head=cols.map(c=>`<th class="${rawFocus?.column===c?'raw-focus':''}" id="raw-col-${c}"><div>${rawLetter(c)}${ident.has(c)?' <span class="badge outline" title="Identity column">ID</span>':''}</div><label class="raw-toggle"><input type="checkbox" data-raw-column="${c}" data-setting="anonymize" ${anon.has(c)?'checked':''}> 匿名化</label>${nameLike.has(c)?`<label class="raw-toggle"><input type="checkbox" data-raw-column="${c}" data-setting="not_name" ${notName.has(c)?'checked':''}> Not a name</label>`:''}</th>`).join('');
+  const body=numbers.map(n=>{const r=byRow.get(n),values=r?(r.display_values||r.values):{},fill=sheet.fills[n]||{},d=sheet.decisions[n];
+    return `<tr id="raw-row-${n}" data-raw-row="${n}" class="${target?.row===n?'raw-target-row':''} ${d?'raw-excluded':''} ${rawFocus?.row===n?'raw-focus':''}"><td><input type="checkbox" data-raw-select="${n}" aria-label="Select row ${n}" ${rawSelected.has(n)?'checked':''}></td><th scope="row">${n}</th><td>${d?`<span class="badge amber">Excluded · ${esc(d.reason)}</span>${d.note?`<span class="subtext">${esc(d.note)}</span>`:''}<button type="button" class="btn small" data-work="raw-restore" data-value="${n}">Restore</button>`:'<span class="muted">Keep</span>'}${r?.mapped?'<span class="subtext">Mapped</span>':''}</td>${cols.map(c=>{const bg=rawColor(fill[c]||fill[-1]);return `<td data-source-column="${c}" data-raw-column="${c}" ${target?.row===n&&target.columns.includes(c)?'class="raw-target-cell" tabindex="-1"':''}${bg?` style="background:${bg}"`:''}>${values[c]==null||values[c]===''?'':esc(String(values[c]))}</td>`;}).join('')}</tr>`;}).join('');
+  openModal('Workbook view',`<div class="data-toolbar"><label for="raw-sheet">Worksheet</label><select id="raw-sheet">${rawFile.sheets.map(s=>`<option value="${esc(s.name)}" ${s.name===rawSheet?'selected':''}>${esc(s.name)}</option>`).join('')}</select><label for="raw-goto">Go to row</label><input id="raw-goto" type="number" min="1" max="${maxRow}" style="width:90px"><select id="raw-reason" aria-label="Reason for excluding">${rawFile.reasons.map(r=>`<option>${esc(r)}</option>`).join('')}</select><input id="raw-note" placeholder="Note (optional)" maxlength="500" style="width:160px"><button class="btn" data-work="raw-exclude" ${rawSelected.size?'':'disabled'}>Exclude selected</button><button class="btn primary" data-work="mapping" ${rawSelected.size?'':'disabled'}>Map ${rawSelected.size} selected rows</button></div>${target?`<p class="source-target" role="status">Source: <strong>${esc(sourceLocation)}</strong>${target.field&&!target.columns.length?" · Exact source column unavailable; row highlighted.":""}</p>`:""}${checklistHtml(rawFile.checklist,rawFile.file_id)}<p class="helper">Every row and column of the original worksheet, with its cell colours. Values are read from the original file and not stored; 匿名化 shows a column as row{N} everywhere and keeps it out of imported answers. Excluded rows are left out of the questionnaire import; the original file is not changed.</p><div class="table-scroll raw-scroll"><table class="dense-table raw-sheet-table"><thead><tr><th><input type="checkbox" id="raw-all" aria-label="Select visible rows"></th><th>Row</th><th>Decision</th>${head}</tr></thead><tbody>${body}</tbody></table></div><div class="pagination"><span>Rows ${start}–${end} of ${maxRow} · ${sheet.max_column+1} columns · ${Object.keys(sheet.decisions).length} excluded</span><div class="actions"><button class="btn small" data-work="raw-page" data-value="-1" ${rawPage?'':'disabled'}>Previous</button><button class="btn small" data-work="raw-page" data-value="1" ${end<maxRow?'':'disabled'}>Next</button></div></div>`);
+  modal.classList.add('raw-dialog');
+  $('#raw-sheet').onchange=e=>{rawSheet=e.target.value;rawPage=0;rawFocus=null;rawSelected.clear();renderRaw();};
+  $('#raw-goto').onchange=e=>{const n=Number(e.target.value);if(n>=1&&n<=maxRow){rawFocus={row:n};rawPage=rawPageOf(n);renderRaw();}};
+  modal.querySelectorAll('[data-raw-select]').forEach(input=>input.onchange=()=>{input.checked?rawSelected.add(Number(input.dataset.rawSelect)):rawSelected.delete(Number(input.dataset.rawSelect));syncRaw();});
+  $('#raw-all').onchange=e=>{for(const n of numbers)e.target.checked?rawSelected.add(n):rawSelected.delete(n);modal.querySelectorAll('[data-raw-select]').forEach(input=>input.checked=rawSelected.has(Number(input.dataset.rawSelect)));syncRaw();};
+  modal.querySelectorAll('input[data-raw-column]').forEach(box=>box.onchange=async()=>{box.disabled=true;try{rawFile=await api(`/files/${rawFile.file_id}/columns`,'POST',{sheet_name:rawSheet,column:Number(box.dataset.rawColumn),setting:box.dataset.setting,value:box.checked});rawCache.set(rawFile.file_id,rawFile);renderRaw();}catch(e){toast(e.message);box.checked=!box.checked;box.disabled=false;}});
+  function syncRaw(){const button=modal.querySelector('[data-work="mapping"]');button.disabled=!rawSelected.size;button.textContent=`Map ${rawSelected.size} selected rows`;modal.querySelector('[data-work="raw-exclude"]').disabled=!rawSelected.size;}
+  const highlighted=modal.querySelector('.raw-target-cell');
+  if(highlighted){highlighted.scrollIntoView({block:'center',inline:'center'});highlighted.focus({preventScroll:true});return;}
+  const focus=rawFocus?.row?$(`#raw-row-${rawFocus.row}`):rawFocus?.column!=null?$(`#raw-col-${rawFocus.column}`):null;if(focus)focus.scrollIntoView({block:'center',inline:'center'});
+}
+async function rawUpdate(path,body){rawFile=await api(`/files/${rawFile.file_id}/${path}`,'POST',body);rawCache.set(rawFile.file_id,rawFile);rawSelected.clear();renderRaw();}
 function mappingForm(category='outputs') {
   const sheet=rawFile.sheets.find(s=>s.name===rawSheet),cols=[...new Set(sheet.rows.flatMap(r=>Object.keys(r.values)))].sort((a,b)=>Number(a)-Number(b));
   openModal('Map selected source rows',`<form id="mapping-form"><label for="mapping-category">Target category</label><select id="mapping-category">${Object.keys(definitions).map(c=>`<option value="${c}" ${c===category?'selected':''}>${label(c)}</option>`).join('')}</select><p class="helper">${rawSelected.size} rows in ${esc(rawSheet)}. Blank fields remain unmapped. Existing rows in this category cannot be imported twice.</p><div class="mapping-grid">${Object.keys(categoryFields(category)).map(key=>`<label>${esc(label(key))}<select name="${key}"><option value="">Do not map</option>${cols.map(c=>`<option value="${c}">Column ${Number(c)+1}: ${esc(String(sheet.rows.find(r=>present(r.values[c]))?.values[c]??'').slice(0,60))}</option>`).join('')}</select></label>`).join('')}</div>${actionsFooter('Import mapped rows')}</form>`);
@@ -400,6 +420,34 @@ function renderProject(p) {
 function projectForm(p=null) {
   openModal(p?'Project details':'New project',`<form id="project-form">${field('name',p?.name,'text',true)}${field('description',p?.description,'long')}${p&&!p.activities.length?'<p class="helper"><button type="button" class="btn small danger-text" data-work="project-delete">'+icon('trash')+' Delete empty project</button></p>':''}${actionsFooter(p?'Save changes':'Create project')}</form>`);
   $('#project-form').onsubmit=e=>{e.preventDefault();formSubmit(e.target,async fd=>{const result=await api(p?`/projects/${p.id}`:'/projects',p?'PATCH':'POST',Object.fromEntries(fd));modal.close();if(p)renderProject(result);else location.hash=`project/${result.id}`;toast(p?'Project saved.':'Project created.');});};
+}
+
+// Questionnaire setup: the user confirms each column type; rating order and positive options need explicit confirmation.
+const surveyTypes=[['rating','Rating'],['single','Single choice'],['multiple','Multiple choice'],['text','Text (open-ended)'],['metadata','Metadata'],['excluded','Excluded']];
+let surveyFile=null,surveySheet='',surveyColumns=[];
+async function surveySetup(fileId,sheetName='') {
+  surveyFile=await api(`/files/${fileId}/survey`);
+  if(!surveyFile.sheets.length){toast('No worksheet with a header row was found.');return;}
+  const open=surveyFile.sheets.filter(s=>!s.imported);
+  surveySheet=sheetName||(open.length?open:surveyFile.sheets).reduce((a,b)=>b.columns.length>a.columns.length?b:a).name;
+  loadSurveySheet();renderSurvey();
+}
+function loadSurveySheet() {
+  surveyColumns=surveyFile.sheets.find(s=>s.name===surveySheet).columns.map(c=>({...c,scale:[...c.scale],positive:[...c.positive],confirmed:false}));
+}
+function ratingEditor(c,i) {
+  return `<div class="rating-editor"><p class="helper">Best option first. Tick the options that count as positive.</p><ol>${c.scale.map((v,j)=>`<li><span>${esc(v)}</span><label><input type="checkbox" data-survey-positive="${i}" value="${esc(v)}" ${c.positive.includes(v)?'checked':''}> Positive</label><button type="button" class="btn small" data-survey-move="${i}:${j}:-1" ${j?'':'disabled'} aria-label="Move ${esc(v)} up">↑</button><button type="button" class="btn small" data-survey-move="${i}:${j}:1" ${j<c.scale.length-1?'':'disabled'} aria-label="Move ${esc(v)} down">↓</button></li>`).join('')}</ol><label class="rating-confirm"><input type="checkbox" data-survey-confirm="${i}" ${c.confirmed?'checked':''}> I confirm this order and the positive options</label></div>`;
+}
+function renderSurvey() {
+  const sheet=surveyFile.sheets.find(s=>s.name===surveySheet);
+  openModal('Questionnaire setup',`<div class="data-toolbar"><label for="survey-sheet">Worksheet</label><select id="survey-sheet">${surveyFile.sheets.map(s=>`<option value="${esc(s.name)}" ${s.name===surveySheet?'selected':''}>${esc(s.name)}${s.imported?' (imported)':''}</option>`).join('')}</select><span class="muted">Header row ${sheet.header_row} · ${sheet.responses} responses</span></div>${sheet.imported?'<p class="form-error">Records from this worksheet already exist. Delete them before importing it again.</p>':''}${checklistHtml(sheet.checklist,surveyFile.file_id)}<div class="actions">${sheet.blocking?`<p class="form-error">${sheet.blocking} required item${sheet.blocking===1?'':'s'} must be resolved before this worksheet can be imported.</p>`:''}<button type="button" class="btn small" data-work="raw-jump" data-id="${surveyFile.file_id}" data-sheet="${esc(sheet.name)}">Open workbook view</button><span class="muted">${sheet.excluded_rows} rows excluded by review</span></div><p class="helper">The suggested types are guesses; check each one. Metadata columns (timestamps, names, accounts, anonymized columns) are used only for duplicate hints and are never stored. Repeated responses are not removed automatically; exclude them in the workbook view. Open-ended answers are kept with an anonymous respondent ID and their cell. The original file is not changed.</p><form id="survey-form"><div class="table-scroll raw-scroll"><table class="dense-table"><thead><tr><th>Column</th><th>Question</th><th>Answers</th><th>Type</th></tr></thead><tbody>${surveyColumns.map((c,i)=>`<tr><td>${esc(c.letter)}</td><td><strong>${esc(c.header)}</strong><span class="subtext">Suggested: ${esc(c.reason)}</span></td><td>${c.answered} answered · ${c.distinct} distinct${c.identity?'<span class="subtext">Values hidden (identifies respondents)</span>':c.options.length?`<span class="subtext">${c.options.slice(0,3).map(o=>`${esc(String(o.value).slice(0,40))} (${o.count})`).join(' · ')}</span>`:''}</td><td><select data-survey-type="${i}" aria-label="Question type for column ${esc(c.letter)}">${surveyTypes.filter(([v])=>!c.identity||['metadata','excluded'].includes(v)).map(([v,t])=>`<option value="${v}" ${c.type===v?'selected':''}>${t}</option>`).join('')}</select>${c.type==='rating'?ratingEditor(c,i):''}</td></tr>`).join('')}</tbody></table></div>${actionsFooter('Import questionnaire')}</form>`);
+  modal.classList.add('raw-dialog');
+  $('#survey-sheet').onchange=e=>{surveySheet=e.target.value;loadSurveySheet();renderSurvey();};
+  modal.querySelectorAll('[data-survey-type]').forEach(select=>select.onchange=()=>{const c=surveyColumns[select.dataset.surveyType];c.type=select.value;if(c.type==='rating'&&!c.scale.length){c.scale=c.options.map(o=>String(o.value)).slice(0,20);c.positive=[];}c.confirmed=false;renderSurvey();});
+  modal.querySelectorAll('[data-survey-move]').forEach(btn=>btn.onclick=()=>{const [i,j,d]=btn.dataset.surveyMove.split(':').map(Number),s=surveyColumns[i].scale;[s[j],s[j+d]]=[s[j+d],s[j]];surveyColumns[i].confirmed=false;renderSurvey();});
+  modal.querySelectorAll('[data-survey-positive]').forEach(box=>box.onchange=()=>{const c=surveyColumns[box.dataset.surveyPositive];c.positive=box.checked?[...c.positive,box.value]:c.positive.filter(v=>v!==box.value);c.confirmed=false;const confirm=modal.querySelector(`[data-survey-confirm="${box.dataset.surveyPositive}"]`);if(confirm)confirm.checked=false;});
+  modal.querySelectorAll('[data-survey-confirm]').forEach(box=>box.onchange=()=>{surveyColumns[box.dataset.surveyConfirm].confirmed=box.checked;});
+  $('#survey-form').onsubmit=e=>{e.preventDefault();formSubmit(e.target,async()=>{activity=await api(`/files/${surveyFile.file_id}/survey`,'POST',{sheet_name:surveySheet,columns:surveyColumns.map(c=>({column:c.column,type:c.type,...(c.type==='rating'?{scale:c.scale,positive:c.positive,confirmed:c.confirmed}:{})}))});rawCache.clear();modal.close();renderWorkspace();toast('Questionnaire imported for review.');});};
 }
 
 document.addEventListener('click',async event=>{
@@ -450,7 +498,13 @@ document.addEventListener('click',async event=>{
       await rawPreview(id,button.dataset.sheet,button.dataset.row,button.dataset.sourceRecord,button.dataset.field);
       rawReturnView=previous;setButtonBusy(button,false);
     }
-    if(action==='raw-page'){rawPage+=Number(value);rawSelected.clear();renderRaw();}
+    if(action==='survey'){setButtonBusy(button,true);await surveySetup(id);setButtonBusy(button,false);}
+    if(action==='raw-page'){rawPage+=Number(value);rawFocus=null;rawSelected.clear();renderRaw();}
+    if(action==='raw-jump'){rawTarget=null;rawReturnView=null;const sheet=button.dataset.sheet,row=button.dataset.row?Number(button.dataset.row):null,column=button.dataset.column!=null&&button.dataset.column!==''?Number(button.dataset.column):null;if(!rawFile||rawFile.file_id!==id||!modal.classList.contains('raw-dialog')||!$('#raw-sheet'))await rawPreview(id,sheet,row,null,null,true);rawSheet=sheet;rawSelected.clear();rawFocus={row,column};rawPage=row?rawPageOf(row):0;renderRaw();}
+    if(action==='raw-exclude'){setButtonBusy(button,true);await rawUpdate('rows',{sheet_name:rawSheet,row_numbers:[...rawSelected],action:'exclude',reason:$('#raw-reason').value,note:$('#raw-note').value});toast('Rows excluded from the import. Restore them at any time.');}
+    if(action==='raw-restore'){setButtonBusy(button,true);await rawUpdate('rows',{sheet_name:rawSheet,row_numbers:[Number(value)],action:'restore'});toast('Row restored.');}
+    if(action==='raw-resolve'){setButtonBusy(button,true);if(!rawFile||rawFile.file_id!==id)rawFile=await api(`/files/${id}/preview`);const target=button.dataset.sheet;rawFile=await api(`/files/${id}/resolutions`,'POST',{sheet_name:target,key:button.dataset.key,value:value==='1'});rawCache.set(id,rawFile);if($('#raw-sheet'))renderRaw();else await surveySetup(id,surveySheet);}
+    if(action==='raw-column'){setButtonBusy(button,true);rawFile=await api(`/files/${id}/columns`,'POST',{sheet_name:button.dataset.sheet,column:Number(button.dataset.column),setting:button.dataset.setting,value:value==='1'});rawCache.set(id,rawFile);if($('#raw-sheet'))renderRaw();else await surveySetup(id,surveySheet);}
     if(action==='mapping')mappingForm();
     if(action==='project-new')projectForm();
     if(action==='project-edit')projectForm(currentProject);

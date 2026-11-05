@@ -13,7 +13,7 @@ for the new workflow. It is not a statement of confirmed client requirements.
 - Reports use the existing confirmed-record renderer; evidence_reference includes the
   source names, locations and quoted content. JSON exports include the full snapshots.
 - No external APIs, keys or dependencies were added. No OCR, audio transcription,
-  automatic question-type inference/statistics, semantic retrieval, embeddings, RAG,
+  AI-based question interpretation, semantic retrieval, embeddings, RAG,
   background worker or generated Impact prose is implemented. Disabled controls and
   explicit capability responses represent these boundaries; no synthetic output is
   returned to real workspaces.
@@ -24,7 +24,7 @@ for the new workflow. It is not a statement of confirmed client requirements.
 `purpose`: photo, audio, document, attendance, survey, excel, evidence.
 
 The new frontend always specifies purpose. `excel` retains the existing parser;
-other explicit purposes save originals and create empty preparation metadata, without
+The Excel import dialog additionally accepts `file_type: questionnaire`, which saves the original and opens Sonia's questionnaire setup before any import. For ordinary Excel uploads, detected questionnaire sheets also require setup. Other explicit purposes save originals and create empty preparation metadata, without
 calling extraction services. Upload without purpose retains legacy dispatch for
 compatibility. Limits remain 12 MiB/file and 18 MiB/request, one file per upload.
 Purpose/extension compatibility is enforced before saving. Videos remain supporting
@@ -157,3 +157,13 @@ attendance row editing and responsive widths. No real client data or live APIs.
 Future workers must enforce purpose-specific result validation, record processing
 provenance, invalidate citations on result changes and preserve human edits. Integrating
 AI is a separate task requiring service, budget and data-sharing decisions.
+
+## Sonia integration — 2026-11-06
+
+The worksheet questionnaire setup and workbook review coexist with manual Evidence preparation.
+Rule-based question-type suggestions, confirmed rating statistics, row decisions and column masking
+are implemented in `adapters/survey.py` and `sheet_review.py`; they are not AI or RAG.
+The standalone `adapters/ai_impact.py` is not connected to the authoring UI.
+Workbook row decisions apply when importing a questionnaire; changing them does not
+recompute already imported records. Delete the old survey records before reimporting.
+Projects, shared custom fields, source-cell navigation and return-to-drawer behavior are retained.
