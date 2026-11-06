@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 
 from adapters.a_excel_report import _NS, _REL_NS, _column_index, _compact_text, _relationship_target, _text
 from adapters import survey
+from localization import list_join, t
 
 EXCLUDE_REASONS = ("重複作答", "無效作答", "測試資料", "其他")
 COLUMN_SETTINGS = ("anonymize", "not_name")
@@ -199,9 +200,8 @@ def analyze(sheets, fills, state):
         checklist.append({
             "kind": "identical_sheets", "key": key, "sheet": small, "other_sheet": large, "blocking": False,
             "resolved": resolved, "marked": resolved,
-            "message": f"Worksheets “{small}” and “{large}” contain the same answers"
-                       f" (“{large}” has {len(layouts[large]['headers']) - len(layouts[small]['headers'])} extra columns)."
-                       " Import only one of them, or the answers are counted twice.",
+            "message": t("review.identical_sheets", small=small, large=large,
+                         extra=len(layouts[large]['headers']) - len(layouts[small]['headers'])),
         })
     for name, rows in sheets.items():
         layout = layouts[name]
@@ -221,7 +221,7 @@ def analyze(sheets, fills, state):
                               "color": item["color"], "blocking": False,
                               "marked": resolutions.get(f"colour:{item['row']}") == "acknowledged",
                               "resolved": item["row"] in decisions or resolutions.get(f"colour:{item['row']}") == "acknowledged",
-                              "message": f"Row {item['row']} is coloured ({item['color']}). Check whether the colour means something."})
+                              "message": t("review.coloured_row", row=item["row"], color=item["color"])})
         if not layout:
             continue
         headers, data = layout["headers"], layout["data"]
@@ -240,8 +240,7 @@ def analyze(sheets, fills, state):
             checklist.append({
                 "kind": "name_column", "key": f"name:{column}", "sheet": name, "column": column,
                 "letter": survey.column_letter(column), "blocking": True, "resolved": resolved, "marked": False,
-                "message": f"Column {survey.column_letter(column)} (“{headers[column]}”) looks like people's names but its header"
-                           " was not recognised. Anonymize it or mark it as not a name before importing.",
+                "message": t("review.name_column", letter=survey.column_letter(column), header=headers[column]),
             })
         timestamps = {}
         if info["timestamp_column"] is not None:
@@ -259,8 +258,7 @@ def analyze(sheets, fills, state):
                 "kind": "duplicate", "key": group["key"], "sheet": name, "rows": group["rows"], "row": group["rows"][0],
                 "timestamps": group["timestamps"], "letters": group["letters"], "blocking": True, "resolved": resolved,
                 "marked": not_same,
-                "message": f"Rows {', '.join(map(str, group['rows']))} share a value in column {', '.join(group['letters'])}."
-                           " Exclude the repeated rows or mark them as different people.",
+                "message": t("review.duplicate", rows=list_join(group["rows"]), letters=list_join(group["letters"])),
             })
         info["blocking"] = sum(1 for item in checklist if item["sheet"] == name and item["blocking"] and not item["resolved"])
     return result

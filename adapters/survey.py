@@ -17,6 +17,7 @@ import math
 import re
 
 from adapters.a_excel_report import _HEADER_SCAN_ROWS, _compact_text, _normalized_header, _text
+from localization import reason_label, t
 
 TYPES = ("rating", "single", "multiple", "text", "metadata", "excluded")
 TIMESTAMP_HEADERS = {"時間戳記", "timestamp"}
@@ -36,8 +37,18 @@ ORGANIZATION_KEYWORDS = ("團隊", "協會", "影展", "基金會", "學校", "�
 PROGRAM = re.compile(r"「(.+?)」")
 OPTION_SPLIT = re.compile(r",\s*(?![^()（）]*[)）])")  # legacy comma rule; see split_outside_parentheses
 SEPARATORS = (",", "、", ";", "；", "/", "\n")
-SEPARATOR_NAMES = {",": "comma (,)", "、": "enumeration comma (、)", ";": "semicolon (;)", "；": "full-width semicolon (；)",
-                   "/": "slash (/)", "\n": "line break"}
+SEPARATOR_KEYS = {",": "survey.separator.comma", "、": "survey.separator.enumeration", ";": "survey.separator.semicolon",
+                  "；": "survey.separator.fullwidth_semicolon", "/": "survey.separator.slash", "\n": "survey.separator.line_break"}
+
+
+class _SeparatorNames(dict):
+    """separator → display name in the current language (keys stay the separator characters)."""
+
+    def __getitem__(self, separator):
+        return t(SEPARATOR_KEYS[separator])
+
+
+SEPARATOR_NAMES = _SeparatorNames.fromkeys(SEPARATOR_KEYS, None)
 OPEN_PARENS, CLOSE_PARENS = "(（[［【「", ")）]］】」"
 # Choice detection by repetition: answers (or their pieces) must recur across respondents.
 REPETITION_MIN_ANSWERS = 5
@@ -169,12 +180,10 @@ def repetition_choice(answers):
     best = best_separator(answers)
     if (best and best["share"] >= REPETITION_SHARE and best["recurring"] <= REPETITION_MAX_OPTIONS
             and (best["share"] - whole["share"] >= REPETITION_GAIN or whole["distinct"] > best["distinct"])):
-        return "multiple", best["separator"], (
-            f"Answers split by {SEPARATOR_NAMES[best['separator']]} give {best['recurring']} options that recur across "
-            f"respondents ({best['share'] * 100:.0f}% of selections); the header does not need to say 複選")
+        return "multiple", best["separator"], t("survey.reason.repetition_multiple", separator=SEPARATOR_NAMES[best["separator"]],
+                                                options=best["recurring"], share=f"{best['share'] * 100:.0f}")
     if whole["share"] >= REPETITION_SHARE and whole["recurring"] <= REPETITION_MAX_OPTIONS:
-        return "single", None, (f"{whole['recurring']} answers recur across respondents "
-                                f"({whole['share'] * 100:.0f}% of answers)")
+        return "single", None, t("survey.reason.repetition_single", answers=whole["recurring"], share=f"{whole['share'] * 100:.0f}")
     return None
 
 
@@ -183,26 +192,26 @@ def _propose_type(header, answers):
     recurrence of the split pieces across respondents does (see repetition_choice)."""
     compact = [_compact_text(answer) for answer in answers]
     if is_timestamp(header):
-        return "metadata", [], [], "Submission timestamp"
+        return "metadata", [], [], t("survey.reason.timestamp")
     if is_identity(header):
-        return "metadata", [], [], "Respondent identity; used only for duplicate hints, never stored"
+        return "metadata", [], [], t("survey.reason.identity")
     if not answers:
-        return "excluded", [], [], "No answers"
+        return "excluded", [], [], t("survey.reason.no_answers")
     scale = _known_scale(compact)
     if scale:
-        return "rating", list(scale), list(scale[:2]), "Answers match a known rating scale"
+        return "rating", list(scale), list(scale[:2]), t("survey.reason.known_scale")
     scale = _numeric_scale(compact)
     if scale:
-        return "rating", list(scale), list(scale[:2]), "Small whole numbers; confirm the order and positive values"
+        return "rating", list(scale), list(scale[:2]), t("survey.reason.numeric_scale")
     if any(keyword in header.lower() for keyword in MULTIPLE_HEADER_KEYWORDS):
-        return "multiple", [], [], "The question says multiple answers are allowed (複選)"
+        return "multiple", [], [], t("survey.reason.multiple_header")
     repeated = repetition_choice(answers)
     if repeated:
         return repeated[0], [], [], repeated[2]
     distinct = len(set(compact))
     if distinct <= 12 and distinct <= len(answers) / 2:
-        return "single", [], [], "Few distinct answers"
-    return "text", [], [], "Free-text answers"
+        return "single", [], [], t("survey.reason.few_distinct")
+    return "text", [], [], t("survey.reason.free_text")
 
 
 def detect(sheet_rows):
@@ -233,7 +242,7 @@ def propose_sheet(sheet_rows, identity_columns=()):
         answers = [a for a in (_text(row.get(column)) for _, row in data) if a]
         identity = is_identity(header) or column in identity_columns
         if column in identity_columns and not is_identity(header):
-            kind, scale, positive, reason = "metadata", [], [], "Anonymized column; identifies respondents"
+            kind, scale, positive, reason = "metadata", [], [], t("survey.reason.anonymized")
         else:
             kind, scale, positive, reason = _propose_type(header, answers)
         multiple = kind == "multiple"
@@ -260,35 +269,35 @@ def validate_config(proposal, config):
 
     separator applies to multiple choice; when omitted the proposal's detected separator is used."""
     if not isinstance(config, dict) or not isinstance(config.get("columns"), list):
-        raise SurveyConfigError("Send the question types as a list of columns.")
+        raise SurveyConfigError(t("survey.err.columns_list"))
     headers = {column["column"]: column for column in proposal["columns"]}
     chosen = {}
     for item in config["columns"]:
         if not isinstance(item, dict) or type(item.get("column")) is not int or item["column"] not in headers:
-            raise SurveyConfigError("A configured column does not exist in this worksheet.")
+            raise SurveyConfigError(t("survey.err.column_missing"))
         if item["column"] in chosen:
-            raise SurveyConfigError("Each column can be configured once.")
+            raise SurveyConfigError(t("survey.err.column_twice"))
         header = headers[item["column"]]["header"]
         kind = item.get("type")
         if kind not in TYPES:
-            raise SurveyConfigError(f"Choose a question type for “{header}”.")
+            raise SurveyConfigError(t("survey.err.choose_type", header=header))
         if headers[item["column"]].get("identity") and kind not in ("metadata", "excluded"):
-            raise SurveyConfigError(f"“{header}” identifies respondents; set it to Metadata or Excluded.")
+            raise SurveyConfigError(t("survey.err.identity", header=header))
         entry = {"type": kind, "scale": [], "positive": [], "separator": None}
         if kind == "multiple":
             separator = item.get("separator", headers[item["column"]].get("separator", ","))
             if separator not in SEPARATORS:
-                raise SurveyConfigError(f"Choose a valid answer separator for multiple-choice question “{header}”.")
+                raise SurveyConfigError(t("survey.err.separator", header=header))
             entry["separator"] = separator
         if kind == "rating":
             scale, positive = item.get("scale"), item.get("positive")
             if (not isinstance(scale, list) or not 2 <= len(scale) <= MAX_SCALE
                     or any(not isinstance(v, str) or not v.strip() for v in scale) or len(set(scale)) != len(scale)):
-                raise SurveyConfigError(f"List 2 to {MAX_SCALE} distinct options, best first, for rating question “{header}”.")
+                raise SurveyConfigError(t("survey.err.scale", max=MAX_SCALE, header=header))
             if not isinstance(positive, list) or not positive or any(v not in scale for v in positive):
-                raise SurveyConfigError(f"Choose which options count as positive for rating question “{header}”.")
+                raise SurveyConfigError(t("survey.err.positive", header=header))
             if item.get("confirmed") is not True:
-                raise SurveyConfigError(f"Confirm the option order and positive options for rating question “{header}”.")
+                raise SurveyConfigError(t("survey.err.confirm_scale", header=header))
             entry["scale"] = [_compact_text(v) for v in scale]
             entry["positive"] = [_compact_text(v) for v in positive]
         chosen[item["column"]] = entry
@@ -351,7 +360,7 @@ def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings, 
     source.survey.excluded_rows. Repeated submissions are never removed automatically."""
     found = _header_row(sheet_rows)
     if not found:
-        raise SurveyConfigError("No header row was found in this worksheet.")
+        raise SurveyConfigError(t("err.no_header_row"))
     index, _, headers = found
     data = _data_rows(sheet_rows, index, headers)
     timestamp_column = next((column for column, name in headers.items() if is_timestamp(name)), None)
@@ -368,10 +377,8 @@ def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings, 
     removed = len(excluded)
     if removed:
         reasons = Counter(item["reason"] for item in excluded)
-        warnings.append(
-            f"{sheet_name}: {removed} rows excluded by the reviewer were not imported ("
-            + "、".join(f"{reason} {count}" for reason, count in reasons.items()) + ")."
-        )
+        warnings.append(t("survey.warn.excluded_rows", sheet=sheet_name, count=removed,
+                          reasons="、".join(f"{reason_label(reason)} {count}" for reason, count in reasons.items())))
 
     inferred = {}
     dates = Counter(
@@ -380,10 +387,10 @@ def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings, 
     ) if timestamp_column is not None else Counter()
     activity_date = dates.most_common(1)[0][0] if dates else None
     if activity_date:
-        inferred["activity_date"] = "Most common submission date; the activity may have taken place on another day."
+        inferred["activity_date"] = str(t("survey.inferred.activity_date", "en"))
     program = next((m.group(1) for name in headers.values() for m in [PROGRAM.search(name)] if m), None)
     if program:
-        inferred["activity_name"] = f"Taken from 「{program}」 in a question header."
+        inferred["activity_name"] = str(t("survey.inferred.activity_name", "en", program=program))
     activity_name = program or "問卷"
     suffix = f" ({activity_date})" if activity_date else ""
     evidence = f"{file_name} › {sheet_name}"
@@ -415,9 +422,9 @@ def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings, 
             sessions.append(match.groups())
     for session, speaker in sessions:
         organization = any(keyword in speaker for keyword in ORGANIZATION_KEYWORDS)
-        speaker_inferred = {"speaker": f"Speaker “{speaker}” and session “{session}” taken from a rating question header."}
+        speaker_inferred = {"speaker": str(t("survey.inferred.speaker", "en", speaker=speaker, session=session))}
         if not organization:
-            speaker_inferred["personnel_count"] = "1 because the header names one person."
+            speaker_inferred["personnel_count"] = str(t("survey.inferred.personnel_count", "en"))
         records.append(record("stakeholders", f"利害關係人 - 講師 - {speaker}", {
             "personnel_type": None,
             "personnel_role": f"講師（{session}）",
@@ -432,7 +439,7 @@ def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings, 
             "total_person_hours": None,
             "notes": "由問卷題目推得；請補上人力類別、人數與授課時數。",
         }, extra={"inferred": {**inferred, **speaker_inferred,
-                               "contribution_stage": "“during” assumed for a speaker of the session."}}))
+                               "contribution_stage": str(t("survey.inferred.contribution_stage", "en"))}}))
     title = "活動產出" + (f" - {'、'.join(session for session, _ in sessions)}" if sessions else "")
     records.append(record("outputs", title, {
         "participant_group": "活動參加者",
@@ -440,9 +447,7 @@ def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings, 
         "participant_count": None,
         "activity_duration_hours": None,
     }))
-    warnings.append(
-        f"{sheet_name}: {total} survey respondents is not an attendance count; enter participant counts and session hours from the attendance list."
-    )
+    warnings.append(t("survey.warn.not_attendance", sheet=sheet_name, total=total))
 
     for column in sorted(headers):
         kind = config[column]["type"]
@@ -465,7 +470,7 @@ def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings, 
             parts = [f"{level} {counts[level]}（{_percent(counts[level], answered)}）" for level in scale if counts[level]]
             if invalid:
                 parts.append(f"無效 {invalid}")
-                warnings.append(f"{sheet_name}: {invalid} answers in “{header}” are not in the confirmed rating options.")
+                warnings.append(t("survey.warn.invalid_ratings", sheet=sheet_name, count=invalid, header=header))
             positive_count = sum(counts[level] for level in positive)
             match = SESSION.search(header)
             records.append(record("impact", f"評分結果 - {match.group(1) if match else header[:60]}", {
@@ -485,8 +490,7 @@ def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings, 
                 extra["suggestion"] = {
                     "proposed_category": "impact",
                     "rule": "intention_keywords",
-                    "note": "The question looks like a stated intention (keywords 接下來/想做什麼/打算). "
-                            "Intentions are not behaviour change; create an impact record yourself if the evidence supports it.",
+                    "note": str(t("survey.suggestion.intention", "en")),  # stored neutral; translated on display
                 }
             records.append(record("observations", f"問卷 - {header[:60]}", {
                 "content_description": f"{header}：{_counts_text(counts, answered, multiple)}",
@@ -505,8 +509,7 @@ def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings, 
             extra["suggestion"] = {
                 "proposed_category": "impact",
                 "rule": "discovery_keywords",
-                "note": f"Keyword rule: {discovered}/{answered} answers do not start with 沒有/無/否/no/none, "
-                        "which may mean respondents found something new. Read the answers before using this.",
+                "note": str(t("survey.suggestion.discovery", "en", found=discovered, answered=answered)),
             }
         chunks, current = [], []
         for response in responses:

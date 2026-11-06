@@ -3,6 +3,8 @@ import hashlib
 import json
 import re
 
+from localization import t
+
 PURPOSES = {
     "photo": {".png", ".jpg", ".jpeg", ".webp"},
     "audio": {".mp3", ".wav", ".m4a"},
@@ -26,9 +28,9 @@ def init_db(db):
 
 def validate_purpose(purpose, ext, api):
     if not isinstance(purpose, str) or purpose not in PURPOSES:
-        raise api.RequestError("Choose a valid file purpose.")
+        raise api.RequestError("prep.err.purpose")
     if PURPOSES[purpose] and ext not in PURPOSES[purpose]:
-        raise api.RequestError("This file format does not match the selected purpose.")
+        raise api.RequestError("prep.err.purpose_format")
     return purpose
 
 
@@ -157,10 +159,10 @@ def sources(activity):
             from adapters import audio_transcribe
             for unit in audio_transcribe.source_units(file, p):
                 add(unit["key"], unit["title"], unit["text"], unit["location"], p["review_status"], file["id"], "audio",
-                    p["revision"], group(file["id"], "observations", "transcript", "Transcript"), start=unit["start"], end=unit["end"])
+                    p["revision"], group(file["id"], "observations", "transcript", t("group.transcript")), start=unit["start"], end=unit["end"])
         else:
             add("file:" + file["id"], file["name"], data["text"], data["location"], p["review_status"],
-                file["id"], p["purpose"], p["revision"], group(file["id"], "observations", "prepared", "Prepared content"))
+                file["id"], p["purpose"], p["revision"], group(file["id"], "observations", "prepared", t("group.prepared")))
         for index, row in enumerate(data["survey_rows"]):
             if not row["answer"].strip():
                 continue
@@ -171,7 +173,7 @@ def sources(activity):
             summary = attendance_summary(data["attendance_rows"])
             add("attendance:" + file["id"], file["name"], "Attendance review: " + ", ".join(f"{k}: {v}" for k, v in summary.items()),
                 "Attendance rows", p["review_status"], file["id"], "attendance", p["revision"],
-                group(file["id"], "outputs", "attendance", "Attendance review"))
+                group(file["id"], "outputs", "attendance", t("group.attendance")))
     usable = [r for r in activity["records"] if r["category"] != "impact" and r["review_status"] != "excluded"]
     for r in usable:
         text = "\n".join(f"{activity.get('field_labels', {}).get(k, k)}: {v}" for k, v in r["fields"].items() if v not in (None, ""))
@@ -182,7 +184,7 @@ def sources(activity):
         elif source.get("sheet_name"):
             unit_group = group(file_id, r["category"], "sheet:" + source["sheet_name"], source["sheet_name"])
         else:
-            unit_group = group(file_id, r["category"], "records", "Records")
+            unit_group = group(file_id, r["category"], "records", t("group.records"))
         add("record:" + r["id"], r["title"], text, source.get("label", "Activity record"),
             r["review_status"], file_id, "record", r["updated_at"], unit_group)
         file_name = files.get(file_id, {}).get("name", "Questionnaire")
@@ -206,7 +208,7 @@ def sources(activity):
         place = files[file_id]["name"] if file_id else "Activity records"
         add(f"summary:{file_id or 'activity'}:{category}", f"Program summary — {category}", text, f"{place} › {category} (computed)",
             status, file_id, "summary", f"{len(records)}:{max(r['updated_at'] for r in records)}",
-            group(file_id, category, "summary", "Program summary (computed)"))
+            group(file_id, category, "summary", t("group.summary")))
     # Column statistics stored with each questionnaire import.
     for file in activity["files"]:
         for sheet in file.get("survey_stats") or []:
@@ -248,21 +250,21 @@ def validate_payload(body, purpose, api):
     payload = body.get("payload")
     if not isinstance(payload, dict) or set(payload) - {"text", "location", "attendance_rows", "survey_rows",
                                                         "transcript_segments", "transcription"}:
-        raise api.RequestError("Provide a valid preparation payload.")
-    result = {"text": api.clean_text(payload.get("text", ""), "Prepared text", 50000),
-              "location": api.clean_text(payload.get("location", ""), "Source location", 300),
+        raise api.RequestError("prep.err.payload")
+    result = {"text": api.clean_text(payload.get("text", ""), "prepared_text", 50000),
+              "location": api.clean_text(payload.get("location", ""), "source_location", 300),
               "attendance_rows": [], "survey_rows": []}
     for key, required_purpose in (("attendance_rows", "attendance"), ("survey_rows", "survey")):
         rows = payload.get(key, [])
         if not isinstance(rows, list) or len(rows) > 500 or rows and purpose != required_purpose:
-            raise api.RequestError(f"Invalid {key}; use the matching purpose and at most 500 rows.")
+            raise api.RequestError("prep.err.rows", key=key)
         for row in rows:
             if not isinstance(row, dict):
-                raise api.RequestError("Each prepared row must be an object.")
+                raise api.RequestError("prep.err.row_object")
             if key == "attendance_rows":
                 if row.get("signature") not in ("present", "blank", "unclear") or type(row.get("name_unclear", False)) is not bool:
-                    raise api.RequestError("Choose a valid signature and name recognition state.")
-                result[key].append(dict(name=api.clean_text(row.get("name", ""), "Name", 160),
+                    raise api.RequestError("prep.err.signature")
+                result[key].append(dict(name=api.clean_text(row.get("name", ""), "name", 160),
                                         signature=row["signature"], name_unclear=row.get("name_unclear", False)))
             else:
                 result[key].append({k: api.clean_text(row.get(k, ""), k, limit, True if k == "question" else False)
@@ -272,7 +274,7 @@ def validate_payload(body, purpose, api):
     if segments:  # Transcript text is derived from the edited segments; provenance is kept by the server.
         result.update(text=audio_transcribe.joined_text(segments), transcript_segments=segments)
     if len(json.dumps(result, ensure_ascii=False)) > 500000:
-        raise api.RequestError("Preparation is too large; split the source into smaller files.")
+        raise api.RequestError("prep.err.too_large")
     return result
 
 
@@ -282,7 +284,7 @@ def dispatch(db, method, path, body, api):
         fid, action = match.groups()
         file = db.execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone()
         if not file:
-            raise api.RequestError("File not found.", 404)
+            raise api.RequestError("err.file_not_found", 404)
         existing = db.execute("SELECT * FROM file_preparations WHERE file_id=?", (fid,)).fetchone()
         if action == "process" and method == "POST":
             from adapters import audio_transcribe
@@ -291,14 +293,14 @@ def dispatch(db, method, path, body, api):
                 return handled
         if action in ("process", "index") and method == "POST":
             return {"available": False, "status": "not_connected", "message":
-                    "Automatic processing is not connected. Add or review content manually." if action == "process" else
-                    "Embedding and indexing are not connected. Evidence can still be selected manually."}
+                    t("prep.process_not_connected") if action == "process" else t("prep.index_not_connected"),
+                    "code": "prep.process_not_connected" if action == "process" else "prep.index_not_connected"}
         if action == "preparation" and method == "GET":
             return {"file_id": fid, "preparation": preparation(existing) if existing else None}
         if action == "preparation" and method == "PATCH":
             revision = existing["revision"] if existing else 0
             if type(body.get("revision")) is not int or body["revision"] != revision:
-                raise api.RequestError("This source changed. Reopen it before saving.", 409)
+                raise api.RequestError("prep.err.changed", 409)
             purpose = validate_purpose(body.get("purpose"), api.Path(file["name"]).suffix.lower(), api)
             data = validate_payload(body, purpose, api)
             if data.get("transcript_segments") and existing:
@@ -307,11 +309,11 @@ def dispatch(db, method, path, body, api):
                     data["transcription"] = previous
             status = body.get("review_status", "pending_review")
             if status not in ("pending_review", "confirmed"):
-                raise api.RequestError("Unknown preparation review state.")
+                raise api.RequestError("prep.err.review_state")
             if status == "confirmed" and not (data["text"] or data["attendance_rows"] or data["survey_rows"]):
-                raise api.RequestError("Add content before confirming this source.")
+                raise api.RequestError("prep.err.empty")
             if status == "confirmed" and attendance_summary(data["attendance_rows"])["needs_review"]:
-                raise api.RequestError("Resolve uncertain attendance rows before confirming.")
+                raise api.RequestError("prep.err.attendance_uncertain")
             timestamp = api.now()
             db.execute("INSERT OR REPLACE INTO file_preparations VALUES (?,?,?,?,?,?)",
                        (fid, purpose, json.dumps(data, ensure_ascii=False), status, revision + 1, timestamp))
@@ -321,7 +323,7 @@ def dispatch(db, method, path, body, api):
                 if record.get("citations_stale"):
                     db.execute("UPDATE records SET review_status='pending_review' WHERE id=? AND review_status='confirmed'", (record["id"],))
             return api.get_activity(db, file["activity_id"])
-        raise api.RequestError("Method not supported.", 405)
+        raise api.RequestError("err.method_not_supported", 405)
 
     match = re.fullmatch(r"/api/activities/(act_[a-f0-9]+)/(impact-sources|impact-drafts|impact-generate)", path)
     record_match = re.fullmatch(r"/api/records/(rec_[a-f0-9]+)/impact-draft", path)
@@ -331,7 +333,7 @@ def dispatch(db, method, path, body, api):
     if record_match:
         row = db.execute("SELECT * FROM records WHERE id=? AND category='impact'", (record_match[1],)).fetchone()
         if not row:
-            raise api.RequestError("Impact record not found.", 404)
+            raise api.RequestError("draft.err.impact_not_found", 404)
         aid, action = row["activity_id"], "impact-drafts"
         record = api.unpack(row)
     else:
@@ -341,35 +343,35 @@ def dispatch(db, method, path, body, api):
     if action == "impact-sources" and method == "GET":
         return {"activity_id": aid, "sources": candidates, "retrieval_available": False}
     if action == "impact-generate" and method == "POST":
-        return {"available": False, "status": "not_connected", "message": "AI generation and RAG are not connected. Write a draft and select evidence manually."}
+        return {"available": False, "status": "not_connected", "message": t("prep.generate_not_connected"), "code": "prep.generate_not_connected"}
     if action != "impact-drafts" or method != ("PATCH" if record else "POST"):
-        raise api.RequestError("Method not supported.", 405)
+        raise api.RequestError("err.method_not_supported", 405)
     draft = db.execute("SELECT * FROM impact_drafts WHERE record_id=?", (record["id"],)).fetchone() if record else None
     version = draft["version"] if draft else 0
     if type(body.get("version")) is not int or body["version"] != version:
-        raise api.RequestError("This draft changed. Reopen it before saving.", 409)
+        raise api.RequestError("draft.err.changed", 409)
     selections = body.get("selected_sources", [])
     if not isinstance(selections, list) or len(selections) > 100:
-        raise api.RequestError("Choose at most 100 evidence sources.")
+        raise api.RequestError("draft.err.too_many_sources")
     by_key, citations, used = {s["key"]: s for s in candidates}, [], set()
     for selection in selections:
         if not isinstance(selection, dict) or not isinstance(selection.get("key"), str):
-            raise api.RequestError("Invalid evidence selection.")
+            raise api.RequestError("draft.err.invalid_selection")
         source = by_key.get(selection["key"])
         if not source or source["fingerprint"] != selection.get("fingerprint"):
-            raise api.RequestError("Selected evidence changed or is unavailable. Refresh and review it.", 409)
+            raise api.RequestError("draft.err.source_changed", 409)
         if source["key"] in used:
-            raise api.RequestError("Evidence cannot be selected twice.")
+            raise api.RequestError("draft.err.selected_twice")
         used.add(source["key"])
         citations.append(source)
     fields = body.get("fields")
     if not isinstance(fields, dict):
-        raise api.RequestError("Provide Impact fields.")
+        raise api.RequestError("draft.err.fields")
     fields = {**(record["fields"] if record else {}), **fields}
     fields["evidence_reference"] = "\n".join(f"[{i}] {c['title']} — {c['location']}\n{c['text']}" for i, c in enumerate(citations, 1)) or fields.get("evidence_reference", "")
     # Keep the existing per-field bound explicit rather than silently truncating citations.
     if len(fields["evidence_reference"]) > 10000:
-        raise api.RequestError("Selected evidence is too long. Use fewer sources per Impact record.")
+        raise api.RequestError("draft.err.evidence_too_long")
     title = body.get("title", record["title"] if record else "")
     api.validate_record({"category": "impact", "title": title, "fields": fields}, activity["custom_fields"])
     if record:
@@ -379,7 +381,7 @@ def dispatch(db, method, path, body, api):
         api.record_event(db, aid, rid, "edited")
     else:
         rid = api.add_record(db, aid, {"category": "impact", "title": title, "fields": fields,
-                                    "source": {"kind": "manual", "label": "Impact workspace"}})
+                                    "source": {"kind": "manual", "label": str(t("source.impact_workspace", "en"))}})
     db.execute("INSERT OR REPLACE INTO impact_drafts VALUES (?,?,?)", (rid, json.dumps(citations, ensure_ascii=False), version + 1))
     db.execute("DELETE FROM evidence_links WHERE record_id=?", (rid,))
     for fid in {c["file_id"] for c in citations if c["file_id"]}:

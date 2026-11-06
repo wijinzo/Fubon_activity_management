@@ -1,16 +1,666 @@
-"""English presentation labels. Storage keys and raw user data stay unchanged."""
-FIELD_LABELS = {"stakeholders":"Stakeholders","inputs":"Inputs","outputs":"Outputs","impact":"Impact","observations":"Observations","personnel_type":"Personnel type","personnel_role":"Role","participant_group":"Participant group","organization_name":"Organization / school","contribution_stage":"Contribution stage","personnel_count":"Personnel count","working_hours":"Working hours","total_person_hours":"Total person-hours","resource_item":"Resource item","resource_quantity":"Resource quantity","resource_unit":"Unit","participant_count":"Participant count","activity_duration_hours":"Activity duration (hours)","evaluation_method":"Evaluation method","quantitative_results":"Quantitative results","evaluation_notes":"Evaluation notes","evidence_reference":"Evidence reference","content_description":"Description / transcript","activity_name":"Activity name","project_name":"Project name","activity_date":"Activity date","notes":"Notes","title":"Record title"}
-VALUE_LABELS = {"internal":"Internal","external":"External","before":"Before","during":"During","after":"After","questionnaire":"Questionnaire","interview":"Interview","other":"Other"}
-SOURCE_LABELS = {"Excel 已存於本機。A 的轉換功能尚未串接，尚未擷取資料。":"Excel saved locally. The parser is not connected; no data was extracted.","素材已存於本機。C 的辨識功能尚未串接，未呼叫 AI 服務。":"Media saved locally. The extractor is not connected; no AI service was called.","接口處理失敗。原始檔已保留，未匯入不完整的紀錄。":"Processing failed. The original file is saved; no partial records were imported.","模擬示範資料":"Synthetic sample data","手動輸入":"Manual entry","Synthetic demo fixture":"Synthetic sample data"}
+"""Backend message catalog (Traditional Chinese, Taiwan / English) and presentation labels.
+
+Storage keys, enum values and raw user data are never translated. Everything a person reads goes through
+`t(key, lang=None, **params)`; `lang=None` means the language of the current request (a contextvar set by
+server.application), and outside a request the default zh-TW.
+
+- normalize_lang(value) → "zh-TW" | "en" (zh, zh-TW, zh-Hant… → zh-TW; en* → en; anything else → zh-TW)
+- t() returns a Msg: a str in the chosen language that also remembers its key and params, so callers that
+  persist a message can store the key (encode_messages) and translate it again on read (decode_messages).
+- localize_text(text) translates known legacy strings (old stored English or Chinese text, either language of
+  any catalog template); unknown text is returned unchanged.
+"""
+from contextlib import contextmanager
+import contextvars
+from functools import lru_cache
+import json
+import re
+
+DEFAULT_LANG = "zh-TW"
+LANGS = ("zh-TW", "en")
+_current = contextvars.ContextVar("fieldnote_lang", default=DEFAULT_LANG)
 
 
-def field_label(key):
-    return FIELD_LABELS.get(key, key.replace("_", " ").title())
+def normalize_lang(value):
+    text = str(value or "").strip().replace("_", "-").lower()
+    if text.startswith("en"):
+        return "en"
+    return DEFAULT_LANG
+
+
+def get_lang():
+    return _current.get()
+
+
+def set_lang(lang):
+    """Set the language for the current context; returns a token for reset_lang."""
+    return _current.set(normalize_lang(lang))
+
+
+def reset_lang(token):
+    _current.reset(token)
+
+
+@contextmanager
+def use_lang(lang):
+    token = set_lang(lang)
+    try:
+        yield normalize_lang(lang)
+    finally:
+        reset_lang(token)
+
+
+def _lang(lang):
+    return normalize_lang(lang) if lang else get_lang()
+
+
+def html_lang(lang=None):
+    return "en" if _lang(lang) == "en" else "zh-Hant-TW"
+
+
+# ---------------------------------------------------------------- catalog
+
+def _m(en, zh):
+    return {"en": en, "zh-TW": zh}
+
+
+MESSAGES = {
+    "common.null": _m("null", "未提供"),
+    # --- request / generic errors (server.application)
+    "err.local_only": _m("Only local connections are accepted.", "僅接受本機連線。"),
+    "err.cross_origin": _m("Cross-origin requests are not allowed.", "不允許跨來源請求。"),
+    "err.content_type": _m("Content type must be application/json.", "Content-Type 必須是 application/json。"),
+    "err.too_large": _m("Request is too large.", "請求內容過大。"),
+    "err.invalid_json": _m("Invalid JSON.", "JSON 格式無效。"),
+    "err.json_object": _m("JSON must be an object.", "JSON 必須是物件。"),
+    "err.page_not_found": _m("Page not found.", "找不到頁面。"),
+    "err.endpoint_not_found": _m("Endpoint not found.", "找不到此 API 端點。"),
+    "err.server": _m("Server error. Previously saved data has been retained.", "伺服器發生錯誤。先前已儲存的資料均已保留。"),
+    "err.method_not_supported": _m("Method not supported.", "不支援此操作方式。"),
+    # --- validation
+    "err.text_limit": _m("{label} must be text with at most {limit} characters.", "{label}必須是文字，且不超過 {limit} 個字元。"),
+    "err.required": _m("{label} is required.", "{label}為必填。"),
+    "err.date_format": _m("Use a valid date in YYYY-MM-DD format.", "請輸入有效日期，格式為 YYYY-MM-DD。"),
+    "err.project_not_found": _m("Project not found.", "找不到專案。"),
+    "err.invalid_project": _m("Invalid project.", "專案無效。"),
+    "err.shared_fields_limit": _m("Provide up to 40 shared fields.", "共用欄位最多 40 個。"),
+    "err.invalid_shared_field": _m("Invalid shared field.", "共用欄位無效。"),
+    "err.unknown_shared_field": _m("Unknown shared field.", "未知的共用欄位。"),
+    "err.unknown_category": _m("Unknown record category.", "未知的紀錄類別。"),
+    "err.field_type": _m("Field type must be text or number.", "欄位類型必須是文字或數字。"),
+    "err.duplicate_field_label": _m("Duplicate field label in {category}: {label}", "{category}中有重複的欄位名稱：{label}"),
+    "err.fields_count": _m("Provide 1 to 40 fields as a JSON object.", "請以 JSON 物件提供 1 至 40 個欄位。"),
+    "err.field_key_format": _m("Field keys must use lowercase English snake_case.", "欄位代碼必須使用小寫英文 snake_case。"),
+    "err.field_value_type": _m("Fields must contain text, finite numbers, booleans or null.", "欄位值必須是文字、有限數字、布林值或 null。"),
+    "err.finite_number": _m("Use a finite number.", "請輸入有限的數字。"),
+    "err.non_negative_integer": _m("{label} must be a non-negative integer or null.", "{label}必須是非負整數或留空（null）。"),
+    "err.non_negative_number": _m("{label} must be a non-negative number or null.", "{label}必須是非負數字或留空（null）。"),
+    "err.invalid_source": _m("Invalid source format.", "來源格式無效。"),
+    "err.activity_not_found": _m("Activity not found.", "找不到活動。"),
+    "err.record_not_found": _m("Record not found.", "找不到紀錄。"),
+    "err.file_not_found": _m("File not found.", "找不到檔案。"),
+    "err.citations_stale": _m("Evidence changed. Reopen the Impact workspace and refresh its citations before confirming.",
+                              "佐證資料已變更。請重新開啟衝擊工作區並更新引用後再確認。"),
+    "err.confirm_citations_first": _m("Confirm the selected evidence before confirming this Impact record.",
+                                      "請先確認所選的佐證資料，再確認這筆衝擊紀錄。"),
+    "err.impact_needs_evidence": _m("Link supporting evidence before confirming impact data.", "確認衝擊資料前，請先連結佐證資料。"),
+    "err.source_file_not_in_activity": _m("The source file does not belong to this activity.", "來源檔案不屬於此活動。"),
+    "err.select_records": _m("Select 1 to 500 records.", "請選擇 1 至 500 筆紀錄。"),
+    "err.invalid_record_selection": _m("Invalid record selection.", "所選紀錄無效。"),
+    "err.records_not_in_activity": _m("One or more selected records do not belong to this activity.", "有一筆或多筆所選紀錄不屬於此活動。"),
+    "err.xlsx_only": _m("{label} is available for .xlsx files.", "{label}僅適用於 .xlsx 檔案。"),
+    "err.workbook_unreadable": _m("Cannot read this workbook. The original remains available.", "無法讀取此活頁簿。原始檔仍可使用。"),
+    "err.project_has_activities": _m("Move or remove this project's activities before deleting it.", "刪除專案前，請先移出或刪除其中的活動。"),
+    "err.batch_fields": _m("Provide fields to update.", "請提供要更新的欄位。"),
+    "err.invalid_file_name": _m("Invalid file name.", "檔案名稱無效。"),
+    "err.unsupported_format": _m("Choose a supported Excel, image, audio, video or document format.", "請選擇支援的 Excel、圖片、音訊、影片或文書檔格式。"),
+    "err.invalid_encoding": _m("Invalid file encoding. Upload the file again.", "檔案編碼無效，請重新上傳。"),
+    "err.file_size": _m("File must not be empty and must not exceed 12 MB.", "檔案不可為空，且不得超過 12 MB。"),
+    "err.unknown_file_type": _m("Unknown file type.", "未知的檔案類型。"),
+    "err.questionnaire_xlsx": _m("Questionnaire responses must be an .xlsx workbook.", "問卷回覆必須是 .xlsx 活頁簿。"),
+    "err.file_ids": _m("Provide up to 100 distinct file IDs.", "最多提供 100 個不重複的檔案 ID。"),
+    "err.evidence_not_in_activity": _m("Evidence must belong to this activity.", "佐證資料必須屬於此活動。"),
+    "err.choose_worksheet": _m("Choose an existing worksheet.", "請選擇現有的工作表。"),
+    "err.choose_rows": _m("Choose existing worksheet rows.", "請選擇工作表中現有的列。"),
+    "err.exclude_reason": _m("Choose a reason for excluding the rows.", "請選擇排除這些列的原因。"),
+    "err.unknown_row_action": _m("Unknown row action.", "未知的列操作。"),
+    "err.invalid_column_setting": _m("Invalid column setting.", "欄設定無效。"),
+    "err.unknown_checklist_item": _m("Unknown checklist item.", "未知的待處理項目。"),
+    "err.worksheet_already_imported": _m("Records from this worksheet already exist. Delete them before importing it again.",
+                                         "此工作表的紀錄已存在。請先刪除後再重新匯入。"),
+    "err.worksheet_blocking": _m("Resolve the {count} open items in the workbook review (suspected duplicates or name-like columns) before importing this worksheet.",
+                                 "匯入此工作表前，請先處理工作表檢視中 {count} 個待處理項目（疑似重複作答或疑似姓名欄）。"),
+    "err.no_header_row": _m("No header row was found in this worksheet.", "此工作表中找不到標題列。"),
+    "err.mapping_required": _m("Choose a category and at least one field mapping.", "請選擇類別，並至少設定一個欄位對應。"),
+    "err.mapping_rows": _m("Choose 1 to 500 distinct source rows.", "請選擇 1 至 500 個不重複的來源列。"),
+    "err.invalid_mapping": _m("Invalid column mapping.", "欄位對應無效。"),
+    "err.row_missing_or_mapped": _m("A selected row is missing or already mapped into this category.", "所選的某一列不存在，或已對應到此類別。"),
+    "err.map_row_not_numeric": _m("Cannot map row {row}: {label} must be numeric or blank.", "無法對應第 {row} 列：{label}必須是數字或空白。"),
+    "err.inline_preview_unsupported": _m("Inline preview is not supported for this file type.", "此檔案類型不支援直接預覽。"),
+    # --- labels used inside error messages
+    "label.this_view": _m("This view", "此檢視"),
+    "label.workbook_review": _m("Workbook review", "工作表檢視"),
+    "label.questionnaire_setup": _m("Questionnaire setup", "問卷設定"),
+    "label.raw_preview": _m("Raw table preview", "原始表格預覽"),
+    "label.mapping": _m("Mapping", "欄位對應"),
+    "label.unconfigured_custom_field": _m("Unconfigured custom field", "未設定的自訂欄位"),
+    # --- file status warnings (stored as keys in files.warning)
+    "file.questionnaire_saved": _m("Questionnaire responses saved. Open Questionnaire setup to confirm the question types; no records were created yet.",
+                                   "問卷回覆已儲存。請開啟問卷設定確認題型；尚未建立任何紀錄。"),
+    "file.document_saved": _m("Saved as supporting evidence. No automatic document extraction was performed.", "已儲存為佐證資料，未自動擷取檔案內容。"),
+    "file.processing_not_connected": _m("Original saved. Automatic processing is not connected; add content manually.", "原始檔已儲存。自動處理功能尚未串接，請手動新增內容。"),
+    "file.evidence_saved": _m("Saved as supporting evidence. No automatic processing requested.", "已儲存為佐證資料，未要求自動處理。"),
+    "file.processing_failed": _m("Processing failed. The original file is saved; no partial records were imported.", "處理失敗。原始檔已保留，未匯入不完整的紀錄。"),
+    "file.excel_parser_missing": _m("Excel saved locally. The parser is not connected; no data was extracted.", "Excel 已存於本機。轉換功能尚未串接，尚未擷取資料。"),
+    "file.media_saved": _m("Media saved locally. The extractor is not connected; no AI service was called.", "素材已存於本機。辨識功能尚未串接，未呼叫 AI 服務。"),
+    # --- source labels (stored in records.source.label; translated for display)
+    "source.manual": _m("Manual entry", "手動輸入"),
+    "source.sample": _m("Synthetic sample data", "模擬示範資料"),
+    "source.impact_workspace": _m("Impact workspace", "衝擊工作區"),
+    "source.sheet_row": _m("{sheet}, row {row}", "{sheet}，第 {row} 列"),
+    "source.survey_responses": _m("{sheet}, {count} survey responses", "{sheet}，{count} 份問卷回覆"),
+    # --- review hints (workspace.py)
+    "issue.missing": _m("Not provided: {field}", "未提供：{field}"),
+    "issue.duplicate": _m("Possible duplicate. Compare sources before merging or excluding.", "可能重複。合併或排除前請比對來源。"),
+    "issue.evidence": _m("No supporting evidence linked.", "尚未連結佐證資料。"),
+    "issue.ai": _m("Extracted media content requires human review.", "從素材擷取的內容需經人工審核。"),
+    "issue.inferred": _m("Inferred by the importer, check: {details}", "由匯入程式推斷，請檢查：{details}"),
+    "issue.suggestion": _m("Suggestion only, not a result: {note}", "僅為建議，並非結果：{note}"),
+    "issue.conflict": _m("Recorded person-hours differ from people × hours. Review the source.", "紀錄的人時與「人數 × 工時」不一致，請檢查來源。"),
+    "summary.coverage_basis": _m("Suggested fields populated; provisional presentation rules, not client-required completeness.",
+                                 "建議欄位的填寫比例；為暫定的呈現規則，並非客戶要求的完整度。"),
+    # --- workbook review checklist (sheet_review.py)
+    "review.identical_sheets": _m("Worksheets “{small}” and “{large}” contain the same answers (“{large}” has {extra} extra columns). Import only one of them, or the answers are counted twice.",
+                                  "工作表「{small}」與「{large}」的回答相同（「{large}」多 {extra} 欄）。請只匯入其中一個，否則回答會被重複計算。"),
+    "review.coloured_row": _m("Row {row} is coloured ({color}). Check whether the colour means something.", "第 {row} 列有底色（{color}），請確認顏色是否有特別含義。"),
+    "review.name_column": _m("Column {letter} (“{header}”) looks like people's names but its header was not recognised. Anonymize it or mark it as not a name before importing.",
+                             "第 {letter} 欄（「{header}」）看起來是人名，但標題無法辨識。匯入前請將其匿名化，或標記為非姓名。"),
+    "review.duplicate": _m("Rows {rows} share a value in column {letters}. Exclude the repeated rows or mark them as different people.",
+                           "第 {rows} 列在第 {letters} 欄有相同的值。請排除重複的列，或標記為不同的人。"),
+    "reason.duplicate_answer": _m("Duplicate response", "重複作答"),
+    "reason.invalid_answer": _m("Invalid response", "無效作答"),
+    "reason.test_data": _m("Test data", "測試資料"),
+    "reason.other": _m("Other", "其他"),
+    # --- questionnaire (adapters/survey.py)
+    "survey.err.columns_list": _m("Send the question types as a list of columns.", "請以欄位清單送出題型。"),
+    "survey.err.column_missing": _m("A configured column does not exist in this worksheet.", "設定的欄位不存在於此工作表。"),
+    "survey.err.column_twice": _m("Each column can be configured once.", "每個欄位只能設定一次。"),
+    "survey.err.choose_type": _m("Choose a question type for “{header}”.", "請為「{header}」選擇題型。"),
+    "survey.err.identity": _m("“{header}” identifies respondents; set it to Metadata or Excluded.", "「{header}」可識別填答者，請設為「中繼資料」或「排除」。"),
+    "survey.err.separator": _m("Choose a valid answer separator for multiple-choice question “{header}”.", "請為複選題「{header}」選擇有效的答案分隔符號。"),
+    "survey.err.scale": _m("List 2 to {max} distinct options, best first, for rating question “{header}”.", "請為評分題「{header}」列出 2 至 {max} 個不重複的選項，由最好排到最差。"),
+    "survey.err.positive": _m("Choose which options count as positive for rating question “{header}”.", "請選擇評分題「{header}」中哪些選項算是正向。"),
+    "survey.err.confirm_scale": _m("Confirm the option order and positive options for rating question “{header}”.", "請確認評分題「{header}」的選項順序與正向選項。"),
+    "survey.reason.anonymized": _m("Anonymized column; identifies respondents", "已匿名化的欄位；可識別填答者"),
+    "survey.reason.timestamp": _m("Submission timestamp", "提交時間戳記"),
+    "survey.reason.identity": _m("Respondent identity; used only for duplicate hints, never stored", "填答者身分；僅用於重複作答提示，不會儲存"),
+    "survey.reason.no_answers": _m("No answers", "沒有回答"),
+    "survey.reason.known_scale": _m("Answers match a known rating scale", "回答符合已知的評分量表"),
+    "survey.reason.numeric_scale": _m("Small whole numbers; confirm the order and positive values", "回答為小的整數；請確認順序與正向值"),
+    "survey.reason.multiple_header": _m("The question says multiple answers are allowed (複選)", "題目註明可複選"),
+    "survey.reason.repetition_multiple": _m("Answers split by {separator} give {options} options that recur across respondents ({share}% of selections); the header does not need to say 複選",
+                                            "以{separator}分隔後，有 {options} 個選項在多位填答者間重複出現（占選擇的 {share}%）；題目不必註明複選"),
+    "survey.reason.repetition_single": _m("{answers} answers recur across respondents ({share}% of answers)", "有 {answers} 種回答在多位填答者間重複出現（占回答的 {share}%）"),
+    "survey.reason.few_distinct": _m("Few distinct answers", "不同的回答很少"),
+    "survey.reason.free_text": _m("Free-text answers", "自由填答"),
+    "survey.separator.comma": _m("comma (,)", "逗號（,）"),
+    "survey.separator.enumeration": _m("enumeration comma (、)", "頓號（、）"),
+    "survey.separator.semicolon": _m("semicolon (;)", "分號（;）"),
+    "survey.separator.fullwidth_semicolon": _m("full-width semicolon (；)", "全形分號（；）"),
+    "survey.separator.slash": _m("slash (/)", "斜線（/）"),
+    "survey.separator.line_break": _m("line break", "換行"),
+    "survey.warn.excluded_rows": _m("{sheet}: {count} rows excluded by the reviewer were not imported ({reasons}).", "{sheet}：審核者排除的 {count} 列未匯入（{reasons}）。"),
+    "survey.warn.not_attendance": _m("{sheet}: {total} survey respondents is not an attendance count; enter participant counts and session hours from the attendance list.",
+                                     "{sheet}：{total} 位問卷填答者不等於出席人數；請依簽到表填入參與人數與場次時數。"),
+    "survey.warn.invalid_ratings": _m("{sheet}: {count} answers in “{header}” are not in the confirmed rating options.", "{sheet}：「{header}」中有 {count} 個回答不在已確認的評分選項中。"),
+    "survey.inferred.activity_date": _m("Most common submission date; the activity may have taken place on another day.", "取最常見的提交日期；活動可能在其他日期舉行。"),
+    "survey.inferred.activity_name": _m("Taken from 「{program}」 in a question header.", "取自題目標題中的「{program}」。"),
+    "survey.inferred.speaker": _m("Speaker “{speaker}” and session “{session}” taken from a rating question header.", "講者「{speaker}」與場次「{session}」取自評分題標題。"),
+    "survey.inferred.personnel_count": _m("1 because the header names one person.", "因標題只列出一人，故為 1。"),
+    "survey.inferred.contribution_stage": _m("“during” assumed for a speaker of the session.", "場次講者預設為「活動期間」。"),
+    "survey.suggestion.intention": _m("The question looks like a stated intention (keywords 接下來/想做什麼/打算). Intentions are not behaviour change; create an impact record yourself if the evidence supports it.",
+                                      "此題看起來是詢問意向（關鍵字：接下來／想做什麼／打算）。意向不等於行為改變；若佐證資料足夠，請自行建立衝擊紀錄。"),
+    "survey.suggestion.discovery": _m("Keyword rule: {found}/{answered} answers do not start with 沒有/無/否/no/none, which may mean respondents found something new. Read the answers before using this.",
+                                      "關鍵字規則：{found}/{answered} 個回答不是以「沒有／無／否／no／none」開頭，可能代表填答者有新發現。使用前請閱讀回答內容。"),
+    # --- Excel adapter (adapters/a_excel_report.py)
+    "excel.label_at_row": _m("{header} at row {row}", "第 {row} 列的{header}"),
+    "excel.warn.non_numeric": _m("A non-numeric value in {label} was left blank.", "{label}有非數字的值，已留空。"),
+    "excel.warn.negative": _m("An invalid or negative value in {label} was left blank.", "{label}有無效或負數的值，已留空。"),
+    "excel.warn.non_integer": _m("A non-integer value in {label} was left blank.", "{label}有非整數的值，已留空。"),
+    "excel.warn.missing_template_columns": _m("Worksheet {sheet}: missing template columns for {template}: {columns}. Check the original data and column mapping before confirming records.",
+                                              "工作表 {sheet}：{template}範本缺少欄位：{columns}。確認紀錄前請檢查原始資料與欄位對應。"),
+    "excel.template.personnel": _m("personnel input", "人力投入"),
+    "excel.template.outputs": _m("activity output", "活動產出"),
+    "excel.template.capital": _m("capital input", "資本投入"),
+    "excel.warn.legacy_xls": _m("Legacy .xls files are not supported; save this workbook as .xlsx and upload it again.", "不支援舊版 .xls 檔案；請將活頁簿另存為 .xlsx 後重新上傳。"),
+    "excel.warn.unmapped_columns": _m("Worksheet {sheet}: additional unmapped columns: {columns}. Original values are retained. Configure custom fields or use manual mapping, then review the import.",
+                                      "工作表 {sheet}：有未對應的其他欄位：{columns}。原始值均已保留。請設定自訂欄位或使用手動對應，再審核匯入結果。"),
+    "excel.warn.custom_only": _m("Worksheet {sheet}: default template not recognized; only matching project custom fields were imported. Check the original data and column mapping.",
+                                 "工作表 {sheet}：無法辨識預設範本，只匯入符合的專案自訂欄位。請檢查原始資料與欄位對應。"),
+    "excel.warn.survey_copies": _m("These worksheets repeat columns of a survey response sheet and were not imported again: {sheets}.", "以下工作表重複了問卷回覆表的欄位，未再次匯入：{sheets}。"),
+    "excel.warn.survey_sheets": _m("These worksheets look like questionnaire responses and were not imported: {sheets}. Open Questionnaire setup to confirm the question types.",
+                                   "以下工作表看起來是問卷回覆，未匯入：{sheets}。請開啟問卷設定確認題型。"),
+    "excel.warn.skipped_sheets": _m("These worksheets were not imported because no supported data-table header was found: {sheets}.", "以下工作表找不到支援的資料表標題，未匯入：{sheets}。"),
+    "excel.warn.unheaded_cells": _m("Some populated cells have no column header and were not mapped.", "部分有值的儲存格沒有欄位標題，未對應。"),
+    "excel.warn.outputs_without_inputs": _m("{count} output activities have no input rows in this workbook (e.g. {examples}). Exclude them if they are outside this report's scope.",
+                                            "此活頁簿中有 {count} 個產出活動沒有對應的投入列（例如：{examples}）。若不在本報告範圍內，請將其排除。"),
+    "excel.warn.subtotal_differs": _m("Reported subtotal at row {row} differs from personnel count × working hours; the calculated value was used.",
+                                      "第 {row} 列填寫的小計與「人數 × 工時」不一致，已採用計算值。"),
+    "excel.warn.names_count": _m("At row {row}, 人數 is {count} but 投入人員 lists {listed} names.", "第 {row} 列的人數為 {count}，但投入人員列出 {listed} 個名字。"),
+    "excel.warn.no_data": _m("No supported worksheet headers and data rows were found.", "找不到支援的工作表標題與資料列。"),
+    "excel.warn.methods_without_results": _m("Evaluation methods without recorded results or notes were not treated as impact.", "沒有填寫結果或備註的評估方式，未視為衝擊。"),
+    "excel.inferred.lecturer": _m("Lecturer name taken from the 投入人員 list of a 講師 row; check the full name.", "講師姓名取自講師列的投入人員清單，請確認全名。"),
+    "excel.inferred.carried_name": _m("Blank 活動名稱 filled from the row above.", "空白的活動名稱已沿用上一列。"),
+    # --- report (render_report)
+    "report.title": _m("{name} - Activity report", "{name} - 活動報告"),
+    "report.eyebrow": _m("Activity report", "活動報告"),
+    "report.col.stakeholders": _m("Stakeholders (利害關係人)", "利害關係人"),
+    "report.col.inputs": _m("Inputs (投入)", "投入"),
+    "report.col.outputs": _m("Outputs (產出)", "產出"),
+    "report.col.impact": _m("Impact (衝擊)", "衝擊"),
+    "report.supporting_evidence": _m("Supporting evidence:", "佐證資料："),
+    "report.calculation": _m("Calculation: {people} people × {hours} hours = {total} person-hours. Recorded total: {recorded}.",
+                             "計算：{people} 人 × {hours} 小時 = {total} 人時。紀錄的合計：{recorded}。"),
+    "report.source": _m("Source: {source}", "來源：{source}"),
+    "report.empty_impact": _m("No evaluation evidence provided; impact cannot yet be assessed.", "尚未提供評估佐證資料，目前無法評估衝擊。"),
+    "report.empty": _m("No confirmed records.", "沒有已確認的紀錄。"),
+    "report.summary": _m("Summary", "摘要"),
+    "report.participant_attendances": _m("Participant attendances", "參與人次"),
+    "report.personnel_hours": _m("Personnel hours", "人力時數"),
+    "report.confirmed_records": _m("Confirmed records", "已確認紀錄"),
+    "report.pending_review": _m("Pending review", "待審核"),
+    "report.source_files": _m("Source files", "來源檔案"),
+    "report.limitations_title": _m("Data limitations", "資料限制"),
+    "report.limitations": _m("Confirmed records only. Participant counts represent recorded attendances, not unique people. Missing values are not zero. Record counts are not session counts. Personnel headcounts in column summaries count distinct listed names and are shown only when every record in the group lists names.",
+                             "僅含已確認的紀錄。參與人數代表紀錄的出席人次，並非不重複的人數。缺漏值不等於零。紀錄筆數不等於場次數。欄位摘要中的人力人數為不重複的列名人數，且只在該組每筆紀錄都列出姓名時顯示。"),
+    "report.chart_attendances": _m("Participant attendances by organization", "各單位參與人次"),
+    "report.chart_hours": _m("Personnel hours by type", "各類別人力時數"),
+    "report.chart_empty": _m("No confirmed numeric data provided.", "沒有已確認的數值資料。"),
+    "report.meta_project": _m("Project: {value}", "專案：{value}"),
+    "report.meta_date": _m("Date: {value}", "日期：{value}"),
+    "report.meta_organization": _m("Organization: {value}", "單位：{value}"),
+    "report.meta_period": _m("Reporting period: {value}", "報告期間：{value}"),
+    "report.footer": _m("Confirmed records only. Pending review: {pending}.", "僅含已確認的紀錄。待審核：{pending}。"),
+    "report.sum.participant_groups": _m("Participant groups: {value}", "參與對象：{value}"),
+    "report.sum.personnel": _m("Personnel: {value}", "人員：{value}"),
+    "report.sum.organizations": _m("Organizations: {value}", "單位：{value}"),
+    "report.sum.resource": _m("Resource: {item}", "資源：{item}"),
+    "report.sum.resource_unit": _m("Resource: {item} ({unit})", "資源：{item}（{unit}）"),
+    "report.sum.internal": _m("Internal personnel (內部人力)", "內部人力"),
+    "report.sum.lecturers": _m("External lecturers (外部講師)", "外部講師"),
+    "report.sum.other_external": _m("Other external personnel (外部工作人員、志工等)", "其他外部人力（外部工作人員、志工等）"),
+    "report.sum.unclassified": _m("Unclassified personnel (未分類人力)", "未分類人力"),
+    "report.sum.people": _m("{count} people (inferred: distinct names in 投入人員)", "{count} 人（推斷：投入人員中不重複的姓名）"),
+    "report.sum.person_times": _m("{count} person-times (人次)", "{count} 人次"),
+    "report.sum.person_hours": _m("{count} person-hours", "{count} 人時"),
+    "report.sum.roles": _m("roles: {value}", "角色：{value}"),
+    "report.sum.no_numeric": _m("no numeric data", "無數值資料"),
+    "report.sum.dates": _m("{count} dates", "{count} 個日期"),
+    "report.sum.attendances": _m("{count} attendances", "{count} 人次"),
+    "report.sum.hours": _m("{count} hours", "{count} 小時"),
+    "report.sum.grouping": _m("{name} (inferred grouping of {count} activity names)", "{name}（推斷合併 {count} 個活動名稱）"),
+    "report.sum.shared_sessions": _m("{count} session(s) shared by several groups counted once", "{count} 個多組共用的場次只計一次"),
+    "report.sum.uncertain_sessions": _m("⚠ hours not totaled for {count} possible shared session(s): {names} — check whether they are one session",
+                                        "⚠ {count} 個可能共用的場次未加總時數：{names}——請確認是否為同一場次"),
+    # --- evidence preparation and Impact drafts (impact_workflow.py)
+    "prep.err.purpose": _m("Choose a valid file purpose.", "請選擇有效的檔案用途。"),
+    "prep.err.purpose_format": _m("This file format does not match the selected purpose.", "此檔案格式與所選用途不符。"),
+    "prep.err.payload": _m("Provide a valid preparation payload.", "請提供有效的整理內容。"),
+    "prep.err.rows": _m("Invalid {key}; use the matching purpose and at most 500 rows.", "{key} 無效；請使用相符的用途，且最多 500 列。"),
+    "prep.err.row_object": _m("Each prepared row must be an object.", "每一列整理內容都必須是物件。"),
+    "prep.err.signature": _m("Choose a valid signature and name recognition state.", "請選擇有效的簽名與姓名辨識狀態。"),
+    "prep.err.too_large": _m("Preparation is too large; split the source into smaller files.", "整理內容過大；請將來源拆成較小的檔案。"),
+    "prep.err.changed": _m("This source changed. Reopen it before saving.", "此來源已變更，請重新開啟後再儲存。"),
+    "prep.err.review_state": _m("Unknown preparation review state.", "未知的整理審核狀態。"),
+    "prep.err.empty": _m("Add content before confirming this source.", "確認此來源前，請先新增內容。"),
+    "prep.err.attendance_uncertain": _m("Resolve uncertain attendance rows before confirming.", "確認前請先處理不確定的簽到列。"),
+    "prep.process_not_connected": _m("Automatic processing is not connected. Add or review content manually.", "自動處理功能尚未串接，請手動新增或審核內容。"),
+    "prep.index_not_connected": _m("Embedding and indexing are not connected. Evidence can still be selected manually.", "向量化與索引功能尚未串接，仍可手動選擇佐證資料。"),
+    "prep.generate_not_connected": _m("AI generation and RAG are not connected. Write a draft and select evidence manually.", "AI 生成與 RAG 尚未串接，請手動撰寫草稿並選擇佐證資料。"),
+    "draft.err.impact_not_found": _m("Impact record not found.", "找不到衝擊紀錄。"),
+    "draft.err.changed": _m("This draft changed. Reopen it before saving.", "此草稿已變更，請重新開啟後再儲存。"),
+    "draft.err.too_many_sources": _m("Choose at most 100 evidence sources.", "最多選擇 100 個佐證來源。"),
+    "draft.err.invalid_selection": _m("Invalid evidence selection.", "佐證資料選擇無效。"),
+    "draft.err.source_changed": _m("Selected evidence changed or is unavailable. Refresh and review it.", "所選佐證資料已變更或無法使用，請重新整理後審核。"),
+    "draft.err.selected_twice": _m("Evidence cannot be selected twice.", "同一筆佐證資料不能選擇兩次。"),
+    "draft.err.fields": _m("Provide Impact fields.", "請提供衝擊欄位。"),
+    "draft.err.evidence_too_long": _m("Selected evidence is too long. Use fewer sources per Impact record.", "所選佐證資料過長，請減少每筆衝擊紀錄的來源數。"),
+    "group.transcript": _m("Transcript", "逐字稿"),
+    "group.prepared": _m("Prepared content", "整理後內容"),
+    "group.attendance": _m("Attendance review", "簽到審核"),
+    "group.records": _m("Records", "紀錄"),
+    "group.summary": _m("Program summary (computed)", "程式摘要（計算）"),
+    # --- audio transcription (adapters/audio_transcribe.py)
+    "audio.err.terms_count": _m("Vocabulary hints: at most {max} terms.", "詞彙提示：最多 {max} 個詞。"),
+    "audio.err.term_length": _m("Each vocabulary hint can have at most {max} characters.", "每個詞彙提示最多 {max} 個字元。"),
+    "audio.err.not_configured": _m("Transcription is not configured.", "尚未設定逐字稿轉錄服務。"),
+    "audio.err.service": _m("Transcription service error {code}: {detail}", "轉錄服務錯誤 {code}：{detail}"),
+    "audio.err.unreachable": _m("Could not reach the transcription service ({reason}). Try again later.", "無法連線到轉錄服務（{reason}），請稍後再試。"),
+    "audio.err.unreadable": _m("The transcription service returned an unreadable response.", "轉錄服務回傳了無法讀取的回應。"),
+    "audio.err.no_segments": _m("The transcription service returned no segments.", "轉錄服務沒有回傳任何片段。"),
+    "audio.err.too_many_segments": _m("The transcript has more than {max} segments; split the recording.", "逐字稿超過 {max} 個片段，請分割錄音檔。"),
+    "audio.err.segments_invalid": _m("Invalid transcript_segments; use the audio purpose and at most {max} segments.", "transcript_segments 無效；請使用音訊用途，且最多 {max} 個片段。"),
+    "audio.err.segment_fields": _m("Each transcript segment needs start, end and text.", "每個逐字稿片段都需要 start、end 與 text。"),
+    "audio.err.segment_times": _m("Transcript segment times must be seconds with start ≤ end.", "逐字稿片段時間必須以秒為單位，且 start ≤ end。"),
+    "audio.err.segment_order": _m("Transcript segments must be in time order.", "逐字稿片段必須依時間排序。"),
+    "audio.err.changed": _m("This source changed. Reopen it before transcribing.", "此來源已變更，請重新開啟後再轉錄。"),
+    "audio.err.has_transcript": _m("This file already has a transcript. Confirm that it may be replaced.", "此檔案已有逐字稿，請確認是否要取代。"),
+    "audio.err.original_unreadable": _m("The stored original could not be read.", "無法讀取已儲存的原始檔。"),
+    "audio.err.too_long": _m("The transcript is longer than 50,000 characters; split the recording.", "逐字稿超過 50,000 個字元，請分割錄音檔。"),
+    "audio.err.too_large": _m("The transcript is too large; split the recording.", "逐字稿過大，請分割錄音檔。"),
+    "audio.err.changed_while": _m("This source changed while transcribing. Reopen it and try again.", "轉錄期間此來源已變更，請重新開啟後再試。"),
+    "audio.done": _m("Transcribed {count} segments in {seconds} s. Review and confirm the transcript.", "已在 {seconds} 秒內轉錄 {count} 個片段。請審核並確認逐字稿。"),
+    "audio.done_simplified": _m("Transcribed {count} segments in {seconds} s. Review and confirm the transcript. {simplified} Simplified Chinese characters detected; check them.",
+                                "已在 {seconds} 秒內轉錄 {count} 個片段。請審核並確認逐字稿。偵測到 {simplified} 個簡體字，請檢查。"),
+    # --- AI drafting (impact_ai.py)
+    "ai.warn.original_missing": _m("Original of {file} is missing; names from its identity columns cannot be masked.", "{file} 的原始檔不存在，無法遮蔽其身分欄中的姓名。"),
+    "ai.warn.unreadable": _m("{file} could not be read; names from its identity columns cannot be masked.", "無法讀取 {file}，無法遮蔽其身分欄中的姓名。"),
+    "ai.warn.fixed_over_budget": _m("Program-computed units alone exceed {budget} characters; they were all sent.", "僅程式計算的單元就超過 {budget} 個字元；已全部送出。"),
+    "ai.activity_records": _m("Activity records", "活動紀錄"),
+    "ai.err.not_configured": _m("AI drafting is not configured on this server (no OpenAI API key).", "此伺服器尚未設定 AI 草稿功能（沒有 OpenAI API 金鑰）。"),
+    "ai.err.http": _m("OpenAI API returned HTTP {code}. {detail}", "OpenAI API 回傳 HTTP {code}。{detail}"),
+    "ai.err.unreachable": _m("Could not reach the OpenAI API: {reason}", "無法連線到 OpenAI API：{reason}"),
+    "ai.err.unreadable": _m("The OpenAI API returned an unreadable response.", "OpenAI API 回傳了無法讀取的回應。"),
+    "ai.err.refusal": _m("The model declined: {detail}", "模型拒絕回應：{detail}"),
+    "ai.err.cut_off": _m("The model response was cut off; nothing was saved.", "模型回應被截斷，未儲存任何內容。"),
+    "ai.err.invalid_json_saved": _m("The model response was not valid JSON; nothing was saved.", "模型回應不是有效的 JSON，未儲存任何內容。"),
+    "ai.err.invalid_json": _m("The model response was not valid JSON.", "模型回應不是有效的 JSON。"),
+    "ai.flag.unknown_labels": _m("Unknown evidence labels were removed: {detail}", "已移除未知的佐證標籤：{detail}"),
+    "ai.flag.example_cited": _m("A style example or draft was cited as evidence (not allowed); the label was removed: {detail}", "範例庫的範例或草稿被當作佐證引用（不允許），已移除標籤：{detail}"),
+    "ai.flag.unverified_numbers": _m("Numbers not found in the cited sources: {detail}", "引用來源中找不到這些數字：{detail}"),
+    "ai.flag.unverified_quotes": _m("Quoted text not found verbatim in the cited sources: {detail}", "引用來源中找不到逐字相同的引文：{detail}"),
+    "ai.flag.basis_not_found": _m("The basis span is missing or not copied verbatim from a cited source", "依據段落缺漏，或並非逐字取自引用來源"),
+    "ai.flag.large_rewrite": _m("Large rewrite: only {detail}% of the basis wording appears in the sentence", "改寫幅度大：句子中只出現 {detail}% 的依據用字"),
+    "ai.flag.elsewhere": _m("; it appears verbatim in another sent source that was not cited: {location}", "；此依據逐字出現在另一個已送出但未引用的來源：{location}"),
+    "ai.dropped.no_source": _m("No valid source was cited", "沒有引用有效的來源"),
+    "ai.dropped.no_source_cited": _m("No valid source was cited (cited {labels})", "沒有引用有效的來源（引用了 {labels}）"),
+    "ai.err.too_many_citations": _m("The draft cites {count} sources; at most {max} are kept per draft. Try again or narrow the sources.",
+                                    "草稿引用了 {count} 個來源；每份草稿最多保留 {max} 個。請再試一次或縮小來源範圍。"),
+    "ai.err.source_changed": _m("A cited source changed while drafting. Refresh and try again.", "撰寫草稿期間有引用來源變更，請重新整理後再試。"),
+    "ai.err.choose_topic": _m("Choose a topic.", "請選擇主題。"),
+    "ai.err.invalid_selection": _m("Invalid source selection.", "來源選擇無效。"),
+    "ai.err.choose_topics": _m("Choose at least one topic.", "請至少選擇一個主題。"),
+    "ai.err.no_sources": _m("No sources to send. Confirm sources (or include unconfirmed ones) and select them in the tree.", "沒有可送出的來源。請確認來源（或納入未確認的來源），並在樹狀清單中勾選。"),
+    "ai.too_little_evidence": _m("The model found too little evidence for this topic; no draft was saved.", "模型認為此主題的佐證資料不足，未儲存草稿。"),
+    "ai.err.integrate_count": _m("Choose 1 to 12 confirmed Impact drafts to integrate.", "請選擇 1 至 12 份已確認的衝擊草稿進行整合。"),
+    "ai.err.integrate_only_drafts": _m("Only Impact drafts from this activity can be integrated.", "只能整合此活動的衝擊草稿。"),
+    "ai.err.integrate_final": _m("Final impacts cannot be integrated again.", "最終衝擊不能再次整合。"),
+    "ai.err.integrate_unconfirmed": _m("“{title}” is not confirmed (or its sources changed). Only confirmed topic drafts can be integrated.", "「{title}」尚未確認（或其來源已變更）。只能整合已確認的主題草稿。"),
+    "ai.err.cited_missing": _m("A source cited by a draft no longer exists. Review the draft before integrating.", "草稿引用的某個來源已不存在，請先審核草稿再整合。"),
+    "ai.err.impact_not_found": _m("Impact record not found.", "找不到衝擊紀錄。"),
+    "ai.err.example_unconfirmed": _m("Only confirmed impacts can be added to the example library.", "只有已確認的衝擊才能加入範例庫。"),
+    "ai.err.tags": _m("Use at most 12 tags.", "最多使用 12 個標籤。"),
+    "ai.err.example_exists": _m("This impact is already in the example library.", "此衝擊已在範例庫中。"),
+    "ai.err.example_not_found": _m("Example not found.", "找不到範例。"),
+    "ai.err.topic_length": _m("Enter a topic of at most 40 characters.", "請輸入不超過 40 個字元的主題。"),
+    "ai.err.confirm_preview": _m("Confirm the preview before sending sources to the AI service.", "將來源送至 AI 服務前，請先確認預覽內容。"),
+    "ai.err.confirm_send": _m("Confirm before sending sources to the AI service.", "將來源送至 AI 服務前，請先確認。"),
+    "ai.err.unknown_action": _m("Unknown generation action.", "未知的生成操作。"),
+}
+
+# Field labels (stored keys → people-facing names). Also used as {label} in validation errors.
+FIELD_LABELS = {
+    "stakeholders": _m("Stakeholders", "利害關係人"), "inputs": _m("Inputs", "投入"), "outputs": _m("Outputs", "產出"),
+    "impact": _m("Impact", "衝擊"), "observations": _m("Observations", "觀察紀錄"),
+    "personnel_type": _m("Personnel type", "人力類別"), "personnel_role": _m("Role", "角色"),
+    "participant_group": _m("Participant group", "參與對象"), "organization_name": _m("Organization / school", "所屬單位／學校"),
+    "contribution_stage": _m("Contribution stage", "投入區間"), "personnel_count": _m("Personnel count", "人數"),
+    "working_hours": _m("Working hours", "工時"), "total_person_hours": _m("Total person-hours", "總人時"),
+    "resource_item": _m("Resource item", "資源項目"), "resource_quantity": _m("Resource quantity", "資源數量"),
+    "resource_unit": _m("Unit", "單位"), "participant_count": _m("Participant count", "參與人數"),
+    "activity_duration_hours": _m("Activity duration (hours)", "活動時數（小時）"),
+    "evaluation_method": _m("Evaluation method", "評估方式"), "quantitative_results": _m("Quantitative results", "量化結果"),
+    "evaluation_notes": _m("Evaluation notes", "評估說明"), "evidence_reference": _m("Evidence reference", "佐證資料出處"),
+    "content_description": _m("Description / transcript", "內容描述／逐字稿"), "limitations": _m("Limitations", "限制"),
+    "activity_name": _m("Activity name", "活動名稱"), "project_name": _m("Project name", "專案名稱"),
+    "activity_date": _m("Activity date", "活動日期"), "notes": _m("Notes", "備註"), "title": _m("Record title", "紀錄標題"),
+    "reporting_period": _m("Reporting period", "報告期間"), "description": _m("Description", "說明"),
+    "field_label": _m("Field label", "欄位名稱"), "file_name": _m("File name", "檔案名稱"), "note": _m("Note", "備註"),
+    "prepared_text": _m("Prepared text", "整理後文字"), "source_location": _m("Source location", "來源位置"),
+    "name": _m("Name", "姓名"), "segment_text": _m("Segment text", "片段文字"), "heading": _m("Heading", "標題"),
+    "explanation": _m("Explanation", "說明"), "tag": _m("Tag", "標籤"), "question": _m("Question", "題目"),
+    "answer": _m("Answer", "回答"), "response_ref": _m("Response reference", "回覆出處"),
+}
+FIELD_LABELS["project"] = FIELD_LABELS["project_name"]
+
+VALUE_LABELS = {
+    "internal": _m("Internal", "內部"), "external": _m("External", "外部"),
+    "before": _m("Before", "活動前"), "during": _m("During", "活動期間"), "after": _m("After", "活動後"),
+    "questionnaire": _m("Questionnaire", "問卷"), "interview": _m("Interview", "訪談"), "other": _m("Other", "其他"),
+}
+
+CATEGORY_KEYS = ("stakeholders", "inputs", "outputs", "impact", "observations")
+
+# Stored workbook-review exclusion reasons (values stay Chinese; these are display names).
+EXCLUDE_REASON_KEYS = {"重複作答": "reason.duplicate_answer", "無效作答": "reason.invalid_answer",
+                       "測試資料": "reason.test_data", "其他": "reason.other"}
+
+# Legacy stored strings with no catalog template of their own → catalog key.
+LEGACY_TEXT = {
+    "Excel 已存於本機。A 的轉換功能尚未串接，尚未擷取資料。": "file.excel_parser_missing",
+    "素材已存於本機。C 的辨識功能尚未串接，未呼叫 AI 服務。": "file.media_saved",
+    "接口處理失敗。原始檔已保留，未匯入不完整的紀錄。": "file.processing_failed",
+    "Synthetic demo fixture": "source.sample",
+}
+
+
+# ---------------------------------------------------------------- translation
+
+class Msg(str):
+    """A translated message that remembers its catalog key and params (for storage as a key)."""
+    key = None
+    params = None
+
+    def __new__(cls, text, key=None, params=None):
+        value = super().__new__(cls, text)
+        value.key, value.params = key, dict(params or {})
+        return value
+
+    def __reduce__(self):
+        return (str, (str(self),))
+
+
+def _format(template, params, lang):
+    values = {k: (t(v.key, lang, **v.params) if isinstance(v, Msg) and v.key else v) for k, v in params.items()}
+    try:
+        return template.format(**values)
+    except (KeyError, IndexError, ValueError):
+        return template
+
+
+def t(key, lang=None, **params):
+    """Message `key` in `lang` (default: the current request language) as a Msg."""
+    lang = _lang(lang)
+    entry = MESSAGES.get(key)
+    if entry is None:
+        return Msg(key)
+    return Msg(_format(entry.get(lang) or entry["en"], params, lang), key, params)
+
+
+def is_key(value):
+    return isinstance(value, str) and value in MESSAGES
+
+
+def as_msg(value, **params):
+    """A Msg for a catalog key, an existing Msg, or (legacy/raw) text passed through localize_text."""
+    if isinstance(value, Msg):
+        return value
+    if is_key(value):
+        return t(value, **params)
+    return Msg(localize_text(str(value)))
+
+
+def field_label(key, lang=None):
+    entry = FIELD_LABELS.get(key)
+    if entry:
+        return entry[_lang(lang)]
+    return str(key).replace("_", " ").title()
+
+
+def value_label(value, lang=None):
+    entry = VALUE_LABELS.get(value)
+    return entry[_lang(lang)] if entry else str(value)
+
+
+def category_label(category, lang=None):
+    return field_label(category, lang)
+
+
+def reason_label(reason, lang=None):
+    key = EXCLUDE_REASON_KEYS.get(reason)
+    return t(key, lang) if key else str(reason)
+
+
+def list_join(items, lang=None):
+    return ("、" if _lang(lang) == "zh-TW" else ", ").join(str(i) for i in items)
 
 
 def display_text(value, is_demo=False, field=None):
     if value is None or value == "":
-        return "null"
+        return t("common.null")
     if field in ("personnel_type", "contribution_stage", "evaluation_method"):
-        return VALUE_LABELS.get(value, str(value))
+        return value_label(value)
     return str(value)
+
+
+def format_number(value, lang=None):
+    """Numbers with thousands separators; integers without decimals."""
+    if type(value) not in (int, float):
+        return str(value)
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return f"{value:,}" if isinstance(value, int) else f"{value:,.6g}" if abs(value) >= 1000 else f"{value:g}"
+
+
+def format_date(value, lang=None):
+    """ISO date YYYY-MM-DD → YYYY/MM/DD for zh-TW; unchanged for en or anything else."""
+    text = str(value or "")
+    if _lang(lang) == "zh-TW" and re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return text.replace("-", "/")
+    return text
+
+
+# ---------------------------------------------------------------- legacy text
+
+_PATTERNS = None
+
+
+def _compile(template):
+    parts, seen, literal = [], set(), 0
+    for chunk in re.split(r"(\{[a-z_]+\})", template):
+        if re.fullmatch(r"\{[a-z_]+\}", chunk):
+            name = chunk[1:-1]
+            parts.append(f"(?P={name})" if name in seen else f"(?P<{name}>.+?)")
+            seen.add(name)
+        elif chunk:
+            parts.append(re.escape(chunk))
+            literal += len(chunk.strip())
+    # Too little literal text would match arbitrary user data.
+    return (re.compile("".join(parts), re.S), bool(seen)) if literal >= (4 if seen else 6) else (None, False)
+
+
+def _patterns():
+    global _PATTERNS
+    if _PATTERNS is None:
+        exact, templated = {}, []
+        for key, entry in MESSAGES.items():
+            for text in entry.values():
+                pattern, has_params = _compile(text)
+                if pattern is None:
+                    continue
+                if has_params:
+                    templated.append((pattern, key))
+                else:
+                    exact.setdefault(text, key)
+        for text, key in LEGACY_TEXT.items():
+            exact[text] = key
+        templated.sort(key=lambda item: -len(item[0].pattern))
+        _PATTERNS = (exact, templated)
+    return _PATTERNS
+
+
+def match_text(text):
+    """(key, params) when text is a known message in any language, else None."""
+    exact, templated = _patterns()
+    text = str(text)
+    if text in exact:
+        return exact[text], {}
+    for pattern, key in templated:
+        found = pattern.fullmatch(text)
+        if found:
+            return key, found.groupdict()
+    return None
+
+
+def localize_text(text, lang=None):
+    """Translate a stored legacy string (either language) when it matches the catalog; else unchanged."""
+    if not isinstance(text, str) or not text:
+        return text
+    return _localize(text, _lang(lang))
+
+
+@lru_cache(maxsize=8192)
+def _localize(text, lang):
+    # Legacy warnings were stored as several messages joined with spaces: translate sentence by sentence
+    # when every sentence is a known message (a single template would otherwise swallow the rest as a parameter).
+    parts = re.split(r"(?<=[.。])\s+", text)
+    if len(parts) > 1 and all(match_text(part) for part in parts):
+        return ("" if lang == "zh-TW" else " ").join(_localize(part, lang) for part in parts)
+    found = match_text(text)
+    if not found:
+        return text
+    key, params = found
+    return str(t(key, lang, **{k: localize_text(v, lang) for k, v in params.items()}))
+
+
+# ---------------------------------------------------------------- storage
+
+STORED_PREFIX = '{"i18n":'
+
+
+def _encode(value):
+    if isinstance(value, Msg) and value.key:
+        return {"key": value.key, "params": {k: _encode(v) for k, v in value.params.items()}}
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    return str(value)
+
+
+def _decode(item, lang):
+    if isinstance(item, dict) and "key" in item:
+        return t(item["key"], lang, **{k: _decode(v, lang) for k, v in (item.get("params") or {}).items()})
+    if isinstance(item, dict) and "text" in item:
+        return localize_text(str(item["text"]), lang)
+    return item
+
+
+def encode_messages(messages):
+    """Language-neutral storage string for a list of messages (Msg → key + params; plain text kept)."""
+    items = []
+    for message in dict.fromkeys(messages):
+        encoded = _encode(message)
+        items.append(encoded if isinstance(encoded, dict) else {"text": str(message)})
+    return json.dumps({"i18n": items}, ensure_ascii=False) if items else ""
+
+
+def decode_messages(stored, lang=None):
+    """[{"code": key or None, "message": text}] for a stored value (encoded list or legacy plain text)."""
+    if not stored:
+        return []
+    if isinstance(stored, str) and stored.startswith(STORED_PREFIX):
+        try:
+            items = json.loads(stored)["i18n"]
+        except (ValueError, KeyError, TypeError):
+            items = None
+        if isinstance(items, list):
+            result = []
+            for item in items:
+                message = _decode(item, lang)
+                result.append({"code": item.get("key") if isinstance(item, dict) else None, "message": str(message)})
+            return result
+    found = match_text(stored)
+    return [{"code": found[0] if found else None, "message": localize_text(stored, lang)}]
+
+
+def decode_text(stored, lang=None):
+    return " ".join(item["message"] for item in decode_messages(stored, lang))

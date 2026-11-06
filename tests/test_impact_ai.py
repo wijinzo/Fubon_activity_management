@@ -133,7 +133,7 @@ class ImpactAITests(unittest.TestCase):
         for path in (server.DATA / "uploads").glob("*.xlsx"):
             path.unlink()
         preview = self.call(f"/api/activities/{self.aid}/impact-generate", "POST", {"action": "preview", "topics": [{"name": "學習收穫"}]})["json"]
-        self.assertTrue(any("missing" in w for w in preview["warnings"]))
+        self.assertTrue(any("原始檔不存在" in w for w in preview["warnings"]))  # default zh-TW
 
     # ---- context selection
     def test_whole_and_retrieval_modes_and_summaries_always_included(self):
@@ -193,7 +193,8 @@ class ImpactAITests(unittest.TestCase):
         self.assertIn("3", kept[1]["messages"][2])
         self.assertEqual(set(kept[2]["flags"]), {"unverified_quotes", "basis_not_found"})
         hinted, _ = impact_ai.verify_sentences([{"text": "滿意。", "evidence": ["S1"], "basis": "非常滿意 2（50%）"}], self.labels())
-        self.assertIn("not cited", hinted[0]["messages"][-1])
+        self.assertIn("未引用", hinted[0]["messages"][-1])
+        self.assertIn("not cited", impact_ai.flag_messages(hinted[0]["flags"], hinted[0]["flag_details"], hinted[0]["hint_location"], "en")[-1])
         self.assertEqual(kept[3]["flags"], ["large_rewrite"])
         self.assertEqual(kept[3]["keys"], ["response:f:s:D2"])  # full keys map back to labels
         text, order = impact_ai.compose(kept)

@@ -16,6 +16,7 @@ import urllib.request
 import uuid
 
 import env_config
+from localization import Msg, t
 
 ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
 DEFAULT_MODEL = "whisper-large-v3-turbo"
@@ -124,10 +125,10 @@ def clean_terms(value, api):
     if isinstance(value, str):
         value = re.split(r"[,，、\n]", value)
     if not isinstance(value, list) or len(value) > MAX_TERMS or not all(isinstance(t, str) for t in value):
-        raise api.RequestError(f"Vocabulary hints: at most {MAX_TERMS} terms.")
+        raise api.RequestError("audio.err.terms_count", max=MAX_TERMS)
     terms = [t.strip() for t in value if t.strip()]
     if any(len(t) > MAX_TERM_CHARS for t in terms):
-        raise api.RequestError(f"Each vocabulary hint can have at most {MAX_TERM_CHARS} characters.")
+        raise api.RequestError("audio.err.term_length", max=MAX_TERM_CHARS)
     return terms
 
 
@@ -146,7 +147,7 @@ def multipart_body(fields, file_field, filename, content_type, data, boundary=No
 
 
 class TranscriptionError(Exception):
-    pass
+    """args[0] is a localization Msg (catalog key + params); str() is the translated text."""
 
 
 def _service_message(raw, key):
@@ -169,7 +170,7 @@ def transcribe(path, prompt, opener=None, clock_fn=time.monotonic):
     """Send one audio file. Returns {"segments": [...], "duration", "request_id", "elapsed"}. Raises TranscriptionError."""
     key = env_config.get("GROQ_API_KEY")
     if not key:
-        raise TranscriptionError("Transcription is not configured.")
+        raise TranscriptionError(t("audio.err.not_configured"))
     params = request_params(prompt)
     ext = path.suffix.lower()
     body, content_type = multipart_body([(k, v) for k, v in params.items()], "file", "audio" + ext,
@@ -183,17 +184,17 @@ def transcribe(path, prompt, opener=None, clock_fn=time.monotonic):
             raw = response.read()
     except urllib.error.HTTPError as error:
         detail = _service_message(error.read() or b"", key)
-        raise TranscriptionError(f"Transcription service error {error.code}: {detail}")
+        raise TranscriptionError(t("audio.err.service", code=error.code, detail=detail))
     except (urllib.error.URLError, TimeoutError, OSError) as error:
         reason = getattr(error, "reason", error)
-        raise TranscriptionError(f"Could not reach the transcription service ({type(reason).__name__}). Try again later.")
+        raise TranscriptionError(t("audio.err.unreachable", reason=type(reason).__name__))
     elapsed = round(clock_fn() - started, 2)
     try:
         data = json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
-        raise TranscriptionError("The transcription service returned an unreadable response.")
+        raise TranscriptionError(t("audio.err.unreadable"))
     if not isinstance(data, dict) or not isinstance(data.get("segments"), list):
-        raise TranscriptionError("The transcription service returned no segments.")
+        raise TranscriptionError(t("audio.err.no_segments"))
     segments = []
     for item in data["segments"]:
         if not isinstance(item, dict):
@@ -208,7 +209,7 @@ def transcribe(path, prompt, opener=None, clock_fn=time.monotonic):
         start = max(0.0, round(start, 2))
         segments.append({"start": start, "end": max(start, round(end, 2)), "text": text[:MAX_SEGMENT_TEXT]})
     if len(segments) > MAX_SEGMENTS:
-        raise TranscriptionError(f"The transcript has more than {MAX_SEGMENTS} segments; split the recording.")
+        raise TranscriptionError(t("audio.err.too_many_segments", max=MAX_SEGMENTS))
     duration = data.get("duration")
     return {"segments": segments, "elapsed": elapsed,
             "duration": round(float(duration), 2) if isinstance(duration, (int, float)) else (segments[-1]["end"] if segments else 0),
@@ -222,18 +223,18 @@ def validate_segments(rows, purpose, api):
     if rows in (None, []):
         return []
     if not isinstance(rows, list) or len(rows) > MAX_SEGMENTS or purpose != "audio":
-        raise api.RequestError(f"Invalid transcript_segments; use the audio purpose and at most {MAX_SEGMENTS} segments.")
+        raise api.RequestError("audio.err.segments_invalid", max=MAX_SEGMENTS)
     result, previous = [], 0.0
     for row in rows:
         if not isinstance(row, dict) or set(row) - {"start", "end", "text"}:
-            raise api.RequestError("Each transcript segment needs start, end and text.")
+            raise api.RequestError("audio.err.segment_fields")
         start, end = row.get("start"), row.get("end")
         if any(type(v) not in (int, float) or not math.isfinite(v) for v in (start, end)) or not 0 <= start <= end <= MAX_SECONDS:
-            raise api.RequestError("Transcript segment times must be seconds with start ≤ end.")
+            raise api.RequestError("audio.err.segment_times")
         if start < previous:
-            raise api.RequestError("Transcript segments must be in time order.")
+            raise api.RequestError("audio.err.segment_order")
         previous = start
-        text = normalise_text(api.clean_text(row.get("text", ""), "Segment text", MAX_SEGMENT_TEXT))
+        text = normalise_text(api.clean_text(row.get("text", ""), "segment_text", MAX_SEGMENT_TEXT))
         result.append({"start": round(float(start), 2), "end": round(float(end), 2), "text": text})
     return result
 
@@ -286,10 +287,10 @@ def process(db, file, existing, body, api):
     if not existing or existing["purpose"] != "audio" or not available():
         return None
     if type(body.get("revision")) is not int or body["revision"] != existing["revision"]:
-        raise api.RequestError("This source changed. Reopen it before transcribing.", 409)
+        raise api.RequestError("audio.err.changed", 409)
     payload = json.loads(existing["payload_json"])
     if (payload.get("text") or payload.get("transcript_segments")) and body.get("overwrite") is not True:
-        raise api.RequestError("This file already has a transcript. Confirm that it may be replaced.", 409)
+        raise api.RequestError("audio.err.has_transcript", 409)
     terms = clean_terms(body.get("terms"), api)
     activity = api.get_activity(db, file["activity_id"])
     prompt = build_prompt(activity, terms)
@@ -297,13 +298,13 @@ def process(db, file, existing, body, api):
     try:
         result = transcribe(path, prompt)
     except TranscriptionError as error:
-        raise api.RequestError(str(error), 502)
+        raise api.RequestError(error.args[0] if error.args and isinstance(error.args[0], Msg) else str(error), 502)
     except OSError:
-        raise api.RequestError("The stored original could not be read.", 500)
+        raise api.RequestError("audio.err.original_unreadable", 500)
     segments = result["segments"]
     text = joined_text(segments)
     if len(text) > 50000:
-        raise api.RequestError("The transcript is longer than 50,000 characters; split the recording.", 502)
+        raise api.RequestError("audio.err.too_long", 502)
     params = result["params"]
     provenance = {"service": SERVICE, "model": params["model"], "endpoint": ENDPOINT, "language": params["language"],
                   "response_format": params["response_format"], "temperature": params["temperature"], "prompt": params["prompt"],
@@ -313,10 +314,10 @@ def process(db, file, existing, body, api):
     data = {"text": text, "location": payload.get("location", ""), "attendance_rows": [], "survey_rows": [],
             "transcript_segments": segments, "transcription": provenance}
     if len(json.dumps(data, ensure_ascii=False)) > 500000:
-        raise api.RequestError("The transcript is too large; split the recording.", 502)
+        raise api.RequestError("audio.err.too_large", 502)
     current = db.execute("SELECT revision FROM file_preparations WHERE file_id=?", (file["id"],)).fetchone()
     if not current or current["revision"] != existing["revision"]:
-        raise api.RequestError("This source changed while transcribing. Reopen it and try again.", 409)
+        raise api.RequestError("audio.err.changed_while", 409)
     timestamp = api.now()
     db.execute("INSERT OR REPLACE INTO file_preparations VALUES (?,?,?,?,?,?)",
                (file["id"], "audio", json.dumps(data, ensure_ascii=False), "pending_review", existing["revision"] + 1, timestamp))
@@ -325,7 +326,8 @@ def process(db, file, existing, body, api):
     for record in updated["records"]:
         if record.get("citations_stale"):
             db.execute("UPDATE records SET review_status='pending_review' WHERE id=? AND review_status='confirmed'", (record["id"],))
-    warning = f" {provenance['simplified_hint_count']} Simplified Chinese characters detected; check them." if provenance["simplified_hint_count"] else ""
-    return {"available": True, "status": "transcribed", "file_id": file["id"],
-            "message": f"Transcribed {len(segments)} segments in {result['elapsed']} s. Review and confirm the transcript.{warning}",
+    simplified = provenance["simplified_hint_count"]
+    message = (t("audio.done_simplified", count=len(segments), seconds=result["elapsed"], simplified=simplified) if simplified
+               else t("audio.done", count=len(segments), seconds=result["elapsed"]))
+    return {"available": True, "status": "transcribed", "file_id": file["id"], "message": message, "code": message.key,
             "activity": api.get_activity(db, file["activity_id"])}

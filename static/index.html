@@ -1,22 +1,23 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-Hant-TW">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Activity Manager</title>
-  <link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/zh.css"><link rel="stylesheet" href="/workspace.css"><link rel="stylesheet" href="/impact.css"><script src="/app.js" defer></script><script src="/workspace.js" defer></script><script src="/impact.js" defer></script><script src="/audio.js" defer></script>
+  <title>活動管理</title>
+  <link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/zh.css"><link rel="stylesheet" href="/workspace.css"><link rel="stylesheet" href="/impact.css"><script src="/i18n.js" defer></script><script src="/app.js" defer></script><script src="/workspace.js" defer></script><script src="/impact.js" defer></script><script src="/audio.js" defer></script>
 </head>
 <body>
-  <a class="skip" href="#main">Skip to content</a>
+  <a class="skip" href="#main" data-i18n="shell.skip">跳到主要內容</a>
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-top">
-      <a class="brand" href="#activities" title="Activity Manager"><span class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 3h14v18H5zM9 8h6M9 12h6M9 16h3"/></svg></span><span class="brand-text">Activity Manager</span></a>
-      <button class="sidebar-toggle" id="sidebar-toggle" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
+      <a class="brand" href="#activities" title="活動管理" data-i18n-title="shell.title"><span class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 3h14v18H5zM9 8h6M9 12h6M9 16h3"/></svg></span><span class="brand-text" data-i18n="shell.title">活動管理</span></a>
+      <button class="sidebar-toggle" id="sidebar-toggle" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="收合側邊欄" title="收合側邊欄"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
     </div>
-    <nav aria-label="Main navigation"><a class="nav-link active" href="#activities" title="Activities"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v6H3zM14 15h7v6h-7z"/></svg><span class="nav-text">Activities</span></a><a class="nav-link" href="#projects" title="Projects"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7V4h6l2 3h10v13H3V7Z"/></svg><span class="nav-text">Projects</span></a></nav>
+    <nav aria-label="主要導覽" data-i18n-aria="shell.nav"><a class="nav-link active" href="#activities" title="活動" data-i18n-title="shell.activities"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v6H3zM14 15h7v6h-7z"/></svg><span class="nav-text" data-i18n="shell.activities">活動</span></a><a class="nav-link" href="#projects" title="專案" data-i18n-title="shell.projects"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7V4h6l2 3h10v13H3V7Z"/></svg><span class="nav-text" data-i18n="shell.projects">專案</span></a></nav>
+    <div class="lang-switch" role="group" aria-label="語言" data-i18n-aria="lang.switch"><button type="button" data-lang="zh-TW" lang="zh-Hant-TW" aria-label="中文" data-i18n-aria="lang.zh" aria-pressed="true" class="active"><span class="lang-full">中文</span><span class="lang-short" aria-hidden="true">中</span></button><button type="button" data-lang="en" lang="en" aria-label="English" data-i18n-aria="lang.en" aria-pressed="false"><span class="lang-full">English</span><span class="lang-short" aria-hidden="true">EN</span></button></div>
   </aside>
   <div class="app-shell">
-    <header class="topbar"><span id="breadcrumb">Activities</span></header>
-    <main id="main" tabindex="-1"><div class="loading-state">Loading…</div></main>
+    <header class="topbar"><span id="breadcrumb" data-i18n="shell.activities">活動</span></header>
+    <main id="main" tabindex="-1"><div class="loading-state" data-i18n="common.loading">載入中…</div></main>
   </div>
   <dialog id="modal" aria-labelledby="modal-title"><div id="modal-content"></div></dialog>
   <div id="toast" role="status" aria-live="polite" hidden></div>

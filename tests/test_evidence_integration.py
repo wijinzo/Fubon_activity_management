@@ -11,6 +11,7 @@ import impact_workflow
 import server
 import test_survey
 from adapters import survey
+from localization import use_lang
 
 REAL_RESPONSE = Path(os.environ.get("FIELDNOTE_RESPONSE_XLSX", server.ROOT / "data" / "uploads" / "Response.xlsx"))
 HEADER = ["時間戳記", "姓名", "整體滿意度", "平常透過哪些管道觀看影片？", "想推薦的電影", "想和我們說的話"]
@@ -33,7 +34,8 @@ def proposal_for(rows):
 
 class ChoiceDetectionTests(unittest.TestCase):
     def test_google_forms_checkbox_column_without_header_keyword_is_multiple(self):
-        column = proposal_for(ROWS)["columns"][3]
+        with use_lang("en"):
+            column = proposal_for(ROWS)["columns"][3]
         self.assertNotIn("複選", column["header"])
         self.assertEqual(column["type"], "multiple")
         self.assertEqual(column["separator"], ",")
@@ -62,7 +64,7 @@ class ChoiceDetectionTests(unittest.TestCase):
         config = test_survey.confirmed_config(proposal)
         config["columns"] = [{**c, "type": "multiple"} if c["column"] == 4 else c for c in config["columns"]]
         bad = {"columns": [{**c, "separator": "|"} if c["column"] == 4 else c for c in config["columns"]]}
-        with self.assertRaisesRegex(survey.SurveyConfigError, "separator"):
+        with use_lang("en"), self.assertRaisesRegex(survey.SurveyConfigError, "separator"):
             survey.validate_config(proposal, bad)
         chosen = {"columns": [{**c, "separator": "、"} if c["column"] == 4 else c for c in config["columns"]]}
         confirmed = survey.validate_config(proposal, chosen)

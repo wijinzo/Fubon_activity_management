@@ -15,7 +15,8 @@ from urllib.parse import parse_qs, urlparse
 from wsgiref.simple_server import WSGIServer, make_server
 
 from adapters import a_excel_report, c_media, survey
-from localization import field_label
+import localization
+from localization import Msg, as_msg, field_label, t
 from workspace import enrich_activity
 import impact_workflow
 import impact_ai
@@ -34,9 +35,15 @@ class LocalWSGIServer(ThreadingMixIn, WSGIServer):
 
 
 class RequestError(Exception):
-    def __init__(self, message, status=400):
-        super().__init__(message)
+    """User-facing error. `message` is a catalog key (with params), a Msg, or legacy text passed through."""
+    def __init__(self, message, status=400, **params):
+        self.msg = as_msg(message, **params)
+        super().__init__(str(self.msg))
         self.status = status
+
+    @property
+    def code(self):
+        return self.msg.key
 
 
 def now():
@@ -111,26 +118,28 @@ def init_db():
 
 
 def clean_text(value, label, limit=500, required=False):
+    """label: a field key from localization.FIELD_LABELS (or already translated text)."""
+    label = field_label(label) if label in localization.FIELD_LABELS else label
     if not isinstance(value, str) or len(value) > limit:
-        raise RequestError(f"{label} must be text with at most {limit} characters.")
+        raise RequestError("err.text_limit", label=label, limit=f"{limit:,}")
     value = value.strip()
     if required and not value:
-        raise RequestError(f"{label} is required.")
+        raise RequestError("err.required", label=label)
     return value
 
 
 def activity_values(body):
-    name = clean_text(body.get("activity_name", ""), "Activity name", 160, True)
-    project = clean_text(body.get("project_name", ""), "Project name", 160)
-    date = clean_text(body.get("activity_date", ""), "Activity date", 10)
+    name = clean_text(body.get("activity_name", ""), "activity_name", 160, True)
+    project = clean_text(body.get("project_name", ""), "project_name", 160)
+    date = clean_text(body.get("activity_date", ""), "activity_date", 10)
     if date:
         try:
             dt.date.fromisoformat(date)
         except ValueError:
-            raise RequestError("Use a valid date in YYYY-MM-DD format.")
+            raise RequestError("err.date_format")
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
-            raise RequestError("Use a valid date in YYYY-MM-DD format.")
-    return name, project, date, clean_text(body.get("notes", ""), "Notes", 4000)
+            raise RequestError("err.date_format")
+    return name, project, date, clean_text(body.get("notes", ""), "notes", 4000)
 
 
 def project_fields(db, project_id):
@@ -147,7 +156,7 @@ def activity_fields(db, activity_id):
 def get_project_row(db, project_id):
     row = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
     if not row:
-        raise RequestError("Project not found.", 404)
+        raise RequestError("err.project_not_found", 404)
     return row
 
 
@@ -157,45 +166,45 @@ def assign_project(db, activity_id, body):
         return
     project_id = body["project_id"]
     if not isinstance(project_id, str) or project_id and not re.fullmatch(r"prj_[a-f0-9]+", project_id):
-        raise RequestError("Invalid project.")
+        raise RequestError("err.invalid_project")
     if project_id:
         project = db.execute("SELECT name FROM projects WHERE id=?", (project_id,)).fetchone()
         if not project:
-            raise RequestError("Project not found.")
+            raise RequestError("err.project_not_found")
         db.execute("UPDATE activities SET project_id=?,project_name=? WHERE id=?", (project_id, project["name"], activity_id))
     else:
         db.execute("UPDATE activities SET project_id='' WHERE id=?", (activity_id,))
 
 
 def project_values(body):
-    return (clean_text(body.get("name", ""), "Project name", 160, True),
-            clean_text(body.get("description", ""), "Description", 4000))
+    return (clean_text(body.get("name", ""), "project_name", 160, True),
+            clean_text(body.get("description", ""), "description", 4000))
 
 
 def save_project_fields(db, project_id, items):
     """Replace the field list. Keys and types are fixed once created; record values are never touched."""
     if not isinstance(items, list) or len(items) > 40:
-        raise RequestError("Provide up to 40 shared fields.")
+        raise RequestError("err.shared_fields_limit")
     existing = {f["key"]: f for f in project_fields(db, project_id)}
     seen_keys, seen_labels, rows = set(), set(), []
     for position, item in enumerate(items):
         if not isinstance(item, dict):
-            raise RequestError("Invalid shared field.")
-        label = clean_text(item.get("label", ""), "Field label", 160, True)
+            raise RequestError("err.invalid_shared_field")
+        label = clean_text(item.get("label", ""), "field_label", 160, True)
         key = item.get("key")
         if key:
             if key not in existing or key in seen_keys:
-                raise RequestError("Unknown shared field.")
+                raise RequestError("err.unknown_shared_field")
             category, field_type = existing[key]["category"], existing[key]["field_type"]
         else:
             category, field_type = item.get("category"), item.get("field_type")
             if category not in CATEGORIES:
-                raise RequestError("Unknown record category.")
+                raise RequestError("err.unknown_category")
             if field_type not in ("text", "number"):
-                raise RequestError("Field type must be text or number.")
+                raise RequestError("err.field_type")
             key = "custom_" + uuid.uuid4().hex[:8]
         if (category, label.casefold()) in seen_labels:
-            raise RequestError(f"Duplicate field label in {field_label(category)}: {label}")
+            raise RequestError("err.duplicate_field_label", category=field_label(category), label=label)
         seen_keys.add(key)
         seen_labels.add((category, label.casefold()))
         rows.append((project_id, category, key, label, field_type, position))
@@ -239,30 +248,30 @@ def get_project(db, project_id):
 
 def validate_record(body, custom_fields=()):
     if body.get("category") not in CATEGORIES:
-        raise RequestError("Unknown record category.")
-    title = clean_text(body.get("title", ""), "Record title", 180, True)
+        raise RequestError("err.unknown_category")
+    title = clean_text(body.get("title", ""), "title", 180, True)
     fields = body.get("fields")
     if not isinstance(fields, dict) or not 1 <= len(fields) <= 40:
-        raise RequestError("Provide 1 to 40 fields as a JSON object.")
+        raise RequestError("err.fields_count")
     for key, value in fields.items():
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,59}", key):
-            raise RequestError("Field keys must use lowercase English snake_case.")
+            raise RequestError("err.field_key_format")
         if value is not None and (type(value) not in (str, int, float, bool) or isinstance(value, str) and len(value) > 10000):
-            raise RequestError("Fields must contain text, finite numbers, booleans or null.")
+            raise RequestError("err.field_value_type")
         if type(value) in (float, int):
             import math
             if not math.isfinite(value):
-                raise RequestError("Use a finite number.")
+                raise RequestError("err.finite_number")
         if key in ("personnel_count", "participant_count") and value is not None and (type(value) is not int or value < 0):
-            raise RequestError(f"{field_label(key)} must be a non-negative integer or null.")
+            raise RequestError("err.non_negative_integer", label=field_label(key))
         if key in ("working_hours", "total_person_hours", "resource_quantity", "activity_duration_hours") and value is not None and (type(value) not in (int, float) or value < 0):
-            raise RequestError(f"{field_label(key)} must be a non-negative number or null.")
+            raise RequestError("err.non_negative_number", label=field_label(key))
         custom = next((f for f in custom_fields if f["key"] == key), None)
         if custom and custom["field_type"] == "number" and value is not None and (type(value) not in (int, float) or value < 0):
-            raise RequestError(f"{custom['label']} must be a non-negative number or null.")
-    source = body.get("source", {"kind": "manual", "label": "Manual entry"})
+            raise RequestError("err.non_negative_number", label=custom["label"])
+    source = body.get("source", {"kind": "manual", "label": str(t("source.manual", "en"))})
     if not isinstance(source, dict) or len(json.dumps(source)) > 100000:
-        raise RequestError("Invalid source format.")
+        raise RequestError("err.invalid_source")
     return title, fields, source
 
 
@@ -276,15 +285,23 @@ def unpack(row):
 def get_activity(db, activity_id):
     row = db.execute("SELECT * FROM activities WHERE id=?", (activity_id,)).fetchone()
     if not row:
-        raise RequestError("Activity not found.", 404)
+        raise RequestError("err.activity_not_found", 404)
     result = dict(row)
     result["records"] = [unpack(r) for r in db.execute("SELECT * FROM records WHERE activity_id=? ORDER BY rowid", (activity_id,))]
     result["files"] = [dict(r) for r in db.execute("SELECT id, name, kind, size, status, warning, created_at FROM files WHERE activity_id=? ORDER BY rowid DESC", (activity_id,))]
     stats = {}
     for row in db.execute("SELECT s.* FROM survey_column_stats s JOIN files f ON f.id=s.file_id WHERE f.activity_id=? ORDER BY s.rowid", (activity_id,)):
-        stats.setdefault(row["file_id"], []).append({"sheet_name": row["sheet_name"], "columns": json.loads(row["stats_json"]), "updated_at": row["updated_at"]})
+        columns = json.loads(row["stats_json"])
+        for item in columns:  # stored separator names are English display text; show them in the request language
+            for holder in (item, item.get("list_items") if isinstance(item.get("list_items"), dict) else None):
+                if holder and isinstance(holder.get("separator_name"), str):
+                    holder["separator_name"] = localization.localize_text(holder["separator_name"])
+        stats.setdefault(row["file_id"], []).append({"sheet_name": row["sheet_name"], "columns": columns, "updated_at": row["updated_at"]})
     for file in result["files"]:
         file["survey_stats"] = stats.get(file["id"], [])
+        # files.warning holds catalog keys (or legacy text); show it in the request language.
+        file["warning_items"] = localization.decode_messages(file["warning"])
+        file["warning"] = " ".join(item["message"] for item in file["warning_items"])
     links = {}
     for link in db.execute("SELECT e.* FROM evidence_links e JOIN records r ON r.id=e.record_id WHERE r.activity_id=?", (activity_id,)):
         links.setdefault(link["record_id"], []).append(link["file_id"])
@@ -299,6 +316,7 @@ def get_activity(db, activity_id):
         decisions.setdefault(decision["record_id"], []).append(decision["kind"])
     for record in result["records"]:
         record["dismissed_issue_kinds"] = decisions.get(record["id"], [])
+        record["source_label"] = localization.localize_text(str(record["source"].get("label") or t("source.manual", "en")))
     project = db.execute("SELECT id, name FROM projects WHERE id=?", (result["project_id"],)).fetchone() if result["project_id"] else None
     result["project"] = dict(project) if project else None
     result["custom_fields"] = project_fields(db, result["project_id"]) if project else []
@@ -318,11 +336,11 @@ def check_confirmation(db, activity_id, record_ids):
     for rid in record_ids:
         record = records[rid]
         if record.get("citations_stale"):
-            raise RequestError("Evidence changed. Reopen the Impact workspace and refresh its citations before confirming.")
+            raise RequestError("err.citations_stale")
         if any(c["review_status"] != "confirmed" for c in record.get("citations", [])):
-            raise RequestError("Confirm the selected evidence before confirming this Impact record.")
+            raise RequestError("err.confirm_citations_first")
         if record["category"] == "impact" and (not record["evidence_ids"] and not record["fields"].get("evidence_reference")):
-            raise RequestError("Link supporting evidence before confirming impact data.")
+            raise RequestError("err.impact_needs_evidence")
 
 
 def save_activity_extras(db, activity_id, body):
@@ -347,7 +365,7 @@ def add_record(db, activity_id, body, status="pending_review"):
         validate_record({**body, "fields": fields}, custom_fields)
     file_id = source.get("file_id")
     if file_id and not db.execute("SELECT 1 FROM files WHERE id=? AND activity_id=?", (file_id, activity_id)).fetchone():
-        raise RequestError("The source file does not belong to this activity.")
+        raise RequestError("err.source_file_not_in_activity")
     record_id = "rec_" + uuid.uuid4().hex
     db.execute("INSERT INTO records VALUES (?,?,?,?,?,?,?,?)", (record_id, activity_id, body["category"], title, json.dumps(fields, ensure_ascii=False), json.dumps(source, ensure_ascii=False), status, now()))
     db.execute("UPDATE activities SET updated_at=? WHERE id=?", (now(), activity_id))
@@ -358,13 +376,13 @@ def add_record(db, activity_id, body, status="pending_review"):
 def validate_record_selection(db, activity_id, body):
     record_ids = body.get("record_ids")
     if not isinstance(record_ids, list) or not 1 <= len(record_ids) <= 500:
-        raise RequestError("Select 1 to 500 records.")
+        raise RequestError("err.select_records")
     if any(not isinstance(rid, str) or not re.fullmatch(r"rec_[a-f0-9]+", rid) for rid in record_ids) or len(set(record_ids)) != len(record_ids):
-        raise RequestError("Invalid record selection.")
+        raise RequestError("err.invalid_record_selection")
     placeholders = ",".join("?" for _ in record_ids)
     owned = db.execute(f"SELECT COUNT(*) FROM records WHERE activity_id=? AND id IN ({placeholders})", (activity_id, *record_ids)).fetchone()[0]
     if owned != len(record_ids):
-        raise RequestError("One or more selected records do not belong to this activity.")
+        raise RequestError("err.records_not_in_activity")
     return record_ids, placeholders
 
 
@@ -381,12 +399,12 @@ def review_state(db, file_id):
     return state
 
 
-def xlsx_file(db, file_id, label="This view"):
+def xlsx_file(db, file_id, label="label.this_view"):
     file = db.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
     if not file:
-        raise RequestError("File not found.", 404)
+        raise RequestError("err.file_not_found", 404)
     if not file["stored_name"].endswith(".xlsx"):
-        raise RequestError(f"{label} is available for .xlsx files.")
+        raise RequestError("err.xlsx_only", label=t(label))
     return file
 
 
@@ -397,7 +415,7 @@ def workbook_review(db, file):
         sheets = a_excel_report._read_sheets(path)
         fills = sheet_review.read_fills(path)
     except Exception:
-        raise RequestError("Cannot read this workbook. The original remains available.")
+        raise RequestError("err.workbook_unreadable")
     state = review_state(db, file["id"])
     return sheets, fills, state, sheet_review.analyze(sheets, fills, state)
 
@@ -412,7 +430,7 @@ def preview_payload(db, file):
     try:
         display_sheets = a_excel_report._read_sheets(DATA / "uploads" / file["stored_name"], display_dates=True)
     except Exception:
-        raise RequestError("Cannot read this workbook. The original remains available.")
+        raise RequestError("err.workbook_unreadable")
     references = {(r["source"].get("sheet_name"), r["source"].get("row_number")) for r in get_activity(db, file["activity_id"])["records"] if r["source"].get("file_id") == file["id"]}
     result = []
     for name, rows in sheets.items():
@@ -429,7 +447,8 @@ def preview_payload(db, file):
                       "mapped": (name, number) in references} for number, _ in rows],
         })
     return {"file_id": file["id"], "file_name": file["name"], "sheets": result, "checklist": analysis["checklist"],
-            "reasons": list(sheet_review.EXCLUDE_REASONS)}
+            "reasons": list(sheet_review.EXCLUDE_REASONS),
+            "reason_labels": {reason: localization.reason_label(reason) for reason in sheet_review.EXCLUDE_REASONS}}
 
 
 def file_deletion_impact(db, file):
@@ -503,7 +522,7 @@ def demo_activity(db):
         ("observations", "Example observation", {"content_description": "This is a synthetic example of a photo description. No real photo has been analyzed."})
     ]
     for cat, title, fields in examples:
-        add_record(db, aid, {"category": cat, "title": title, "fields": fields, "source": {"kind": "demo", "label": "Synthetic sample data"}}, "pending_review" if cat == "observations" else "confirmed")
+        add_record(db, aid, {"category": cat, "title": title, "fields": fields, "source": {"kind": "demo", "label": str(t("source.sample", "en"))}}, "pending_review" if cat == "observations" else "confirmed")
     return get_activity(db, aid)
 
 
@@ -558,7 +577,7 @@ def dispatch(method, path, body, query=None):
                 return get_project(db, pid)
             if action == "delete" and method == "POST":
                 if db.execute("SELECT 1 FROM activities WHERE project_id=? LIMIT 1", (pid,)).fetchone():
-                    raise RequestError("Move or remove this project's activities before deleting it.")
+                    raise RequestError("err.project_has_activities")
                 db.execute("DELETE FROM project_fields WHERE project_id=?", (pid,))
                 db.execute("DELETE FROM projects WHERE id=?", (pid,))
                 return {"deleted": pid}
@@ -584,7 +603,7 @@ def dispatch(method, path, body, query=None):
             elif action == "batch-edit":
                 changes = body.get("fields")
                 if not isinstance(changes, dict) or not changes:
-                    raise RequestError("Provide fields to update.")
+                    raise RequestError("err.batch_fields")
                 custom_fields = activity_fields(db, aid)
                 for row in db.execute(f"SELECT * FROM records WHERE activity_id=? AND id IN ({placeholders})", (aid, *record_ids)).fetchall():
                     record = unpack(row)
@@ -618,26 +637,26 @@ def dispatch(method, path, body, query=None):
                 add_record(db, aid, body)
                 return get_activity(db, aid)
             if action == "files" and method == "POST":
-                name = clean_text(body.get("name", ""), "File name", 200, True)
+                name = clean_text(body.get("name", ""), "file_name", 200, True)
                 if "/" in name or "\\" in name or any(ord(c) < 32 for c in name):
-                    raise RequestError("Invalid file name.")
+                    raise RequestError("err.invalid_file_name")
                 ext = Path(name).suffix.lower()
                 if ext not in ALLOWED:
-                    raise RequestError("Choose a supported Excel, image, audio, video or document format.")
+                    raise RequestError("err.unsupported_format")
                 purpose = body.get("purpose")
                 if purpose is not None:
                     impact_workflow.validate_purpose(purpose, ext, sys.modules[__name__])
                 try:
                     content = base64.b64decode(body.get("content", ""), validate=True)
                 except (ValueError, TypeError):
-                    raise RequestError("Invalid file encoding. Upload the file again.")
+                    raise RequestError("err.invalid_encoding")
                 if not content or len(content) > MAX_FILE:
-                    raise RequestError("File must not be empty and must not exceed 12 MB.")
+                    raise RequestError("err.file_size")
                 file_type = body.get("file_type", "auto")
                 if file_type not in ("auto", "questionnaire"):
-                    raise RequestError("Unknown file type.")
+                    raise RequestError("err.unknown_file_type")
                 if file_type == "questionnaire" and ext != ".xlsx":
-                    raise RequestError("Questionnaire responses must be an .xlsx workbook.")
+                    raise RequestError("err.questionnaire_xlsx")
                 if purpose == "survey" and ext == ".xlsx":
                     # Questionnaire workbooks use the questionnaire setup flow, not an empty manual preparation.
                     file_type = "questionnaire"
@@ -650,16 +669,15 @@ def dispatch(method, path, body, query=None):
                     impact_workflow.create_preparation(db, fid, purpose, now())
                 if file_type == "questionnaire":
                     # Nothing is imported until a person confirms the question types.
-                    db.execute("UPDATE files SET status='needs_setup',warning=? WHERE id=?", ("Questionnaire responses saved. Open Questionnaire setup to confirm the question types; no records were created yet.", fid))
+                    db.execute("UPDATE files SET status='needs_setup',warning=? WHERE id=?", (localization.encode_messages([t("file.questionnaire_saved")]), fid))
                     return get_activity(db, aid)
                 try:
                     handler = a_excel_report.parse_excel if ALLOWED[ext] == "excel" else c_media.extract_media
                     if ALLOWED[ext] == "document":
-                        handler = lambda *_: {"records": [], "warnings": ["Saved as supporting evidence. No automatic document extraction was performed."]}
+                        handler = lambda *_: {"records": [], "warnings": [t("file.document_saved")]}
                     if purpose is not None and purpose != "excel":
                         handler = lambda *_: {"records": [], "warnings": [
-                            "Original saved. Automatic processing is not connected; add content manually." if purpose != "evidence" else
-                            "Saved as supporting evidence. No automatic processing requested."]}
+                            t("file.processing_not_connected") if purpose != "evidence" else t("file.evidence_saved")]}
                     result = handler(target, {
                         "activity_id": aid,
                         "file_id": fid,
@@ -675,7 +693,8 @@ def dispatch(method, path, body, query=None):
                             raise ValueError("Each extracted record must reference the uploaded file_id")
                         add_record(db, aid, r)
                     db.execute("RELEASE imported_records")
-                    warning = " ".join(str(w) for w in result["warnings"])
+                    # Stored language-neutral (catalog keys + params); translated when read.
+                    warning = localization.encode_messages(result["warnings"])
                     status = "needs_review" if result["records"] else ("saved" if ALLOWED[ext] == "document" else "needs_setup" if result.get("survey_sheets") else "no_records" if ALLOWED[ext] == "excel" else "awaiting_adapter")
                     if purpose is not None and purpose != "excel":
                         status = "saved"
@@ -686,11 +705,12 @@ def dispatch(method, path, body, query=None):
                             db.execute("RELEASE imported_records")
                         except sqlite3.OperationalError:
                             pass
-                    status, warning = "error", "Processing failed. The original file is saved; no partial records were imported."
+                    status, warning = "error", localization.encode_messages([t("file.processing_failed")])
                 db.execute("UPDATE files SET status=?,warning=? WHERE id=?", (status, warning, fid))
                 return get_activity(db, aid)
             if action == "report" and method == "GET":
-                return (a_excel_report.render_report(activity, activity["records"]).encode(), "text/html; charset=utf-8", [])
+                return (a_excel_report.render_report(activity, activity["records"]).encode(), "text/html; charset=utf-8",
+                        [("Content-Language", localization.html_lang())])
             if action == "export" and method == "GET":
                 return (json.dumps(activity, ensure_ascii=False, indent=2).encode(), "application/json", [("Content-Disposition", 'attachment; filename="activity.json"')])
         match = re.fullmatch(r"/api/records/(rec_[a-f0-9]+)(?:/(confirm|reopen|evidence|keep-separate))?", path)
@@ -698,7 +718,7 @@ def dispatch(method, path, body, query=None):
             rid, action = match.groups()
             row = db.execute("SELECT * FROM records WHERE id=?", (rid,)).fetchone()
             if not row:
-                raise RequestError("Record not found.", 404)
+                raise RequestError("err.record_not_found", 404)
             if action == "confirm" and method == "POST":
                 check_confirmation(db, row["activity_id"], [rid])
                 db.execute("UPDATE records SET review_status='confirmed',updated_at=? WHERE id=?", (now(), rid))
@@ -711,10 +731,10 @@ def dispatch(method, path, body, query=None):
             if action == "evidence" and method == "POST":
                 file_ids = body.get("file_ids")
                 if not isinstance(file_ids, list) or len(file_ids) > 100 or any(not isinstance(fid, str) for fid in file_ids) or len(file_ids) != len(set(file_ids)):
-                    raise RequestError("Provide up to 100 distinct file IDs.")
+                    raise RequestError("err.file_ids")
                 for fid in file_ids:
                     if not db.execute("SELECT 1 FROM files WHERE id=? AND activity_id=?", (fid, row["activity_id"])).fetchone():
-                        raise RequestError("Evidence must belong to this activity.")
+                        raise RequestError("err.evidence_not_in_activity")
                 db.execute("DELETE FROM evidence_links WHERE record_id=?", (rid,))
                 db.executemany("INSERT INTO evidence_links VALUES (?,?)", [(rid, fid) for fid in file_ids])
                 db.execute("UPDATE records SET review_status='pending_review',updated_at=? WHERE id=?", (now(), rid))
@@ -742,30 +762,30 @@ def dispatch(method, path, body, query=None):
                 return get_activity(db, row["activity_id"])
         match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)/(rows|columns|resolutions)", path)
         if match and method == "POST":
-            file = xlsx_file(db, match[1], "Workbook review")
+            file = xlsx_file(db, match[1], "label.workbook_review")
             sheets, _, _, analysis = workbook_review(db, file)
             sheet_name = body.get("sheet_name")
             if not isinstance(sheet_name, str) or (sheet_name not in sheets and not (match[2] == "resolutions" and sheet_name == "")):
-                raise RequestError("Choose an existing worksheet.")
+                raise RequestError("err.choose_worksheet")
             if match[2] == "rows":
                 numbers, action = body.get("row_numbers"), body.get("action")
                 existing = {n for n, _ in sheets[sheet_name]}
                 if not isinstance(numbers, list) or not 1 <= len(numbers) <= 5000 or any(type(n) is not int or n not in existing for n in numbers):
-                    raise RequestError("Choose existing worksheet rows.")
+                    raise RequestError("err.choose_rows")
                 if action == "restore":
                     db.executemany("DELETE FROM sheet_row_decisions WHERE file_id=? AND sheet_name=? AND row_number=?", [(file["id"], sheet_name, n) for n in numbers])
                 elif action == "exclude":
                     reason = body.get("reason")
                     if reason not in sheet_review.EXCLUDE_REASONS:
-                        raise RequestError("Choose a reason for excluding the rows.")
-                    note = clean_text(body.get("note", ""), "Note", 500)
+                        raise RequestError("err.exclude_reason")
+                    note = clean_text(body.get("note", ""), "note", 500)
                     db.executemany("INSERT OR REPLACE INTO sheet_row_decisions VALUES (?,?,?,?,?,?,?)", [(file["id"], sheet_name, n, "excluded", reason, note, now()) for n in numbers])
                 else:
-                    raise RequestError("Unknown row action.")
+                    raise RequestError("err.unknown_row_action")
             elif match[2] == "columns":
                 column, setting, value = body.get("column"), body.get("setting"), body.get("value")
                 if type(column) is not int or column < 0 or column > 16383 or setting not in sheet_review.COLUMN_SETTINGS or type(value) is not bool:
-                    raise RequestError("Invalid column setting.")
+                    raise RequestError("err.invalid_column_setting")
                 if value:
                     db.execute("INSERT OR REPLACE INTO sheet_column_settings VALUES (?,?,?,?,?)", (file["id"], sheet_name, column, setting, now()))
                 else:
@@ -774,7 +794,7 @@ def dispatch(method, path, body, query=None):
                 key, value = body.get("key"), body.get("value")
                 item = next((i for i in analysis["checklist"] if i["key"] == key and (i["sheet"] == sheet_name or (sheet_name == "" and i["kind"] == "identical_sheets"))), None)
                 if not item or item["kind"] == "name_column" or type(value) is not bool:
-                    raise RequestError("Unknown checklist item.")
+                    raise RequestError("err.unknown_checklist_item")
                 kind = "not_same_person" if item["kind"] == "duplicate" else "acknowledged"
                 if value:
                     db.execute("INSERT OR REPLACE INTO sheet_resolutions VALUES (?,?,?,?,?)", (file["id"], sheet_name, key, kind, now()))
@@ -783,7 +803,7 @@ def dispatch(method, path, body, query=None):
             return preview_payload(db, file)
         match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)/survey", path)
         if match and method in ("GET", "POST"):
-            file = xlsx_file(db, match[1], "Questionnaire setup")
+            file = xlsx_file(db, match[1], "label.questionnaire_setup")
             raw_sheets, _, state, analysis = workbook_review(db, file)
             sheets = {name: masked_sheet(raw_sheets, analysis, name) for name in raw_sheets}
             imported = {r["source"].get("sheet_name") for r in get_activity(db, file["activity_id"])["records"] if r["source"].get("file_id") == file["id"] and "survey" in r["source"]}
@@ -801,21 +821,21 @@ def dispatch(method, path, body, query=None):
                 return {"file_id": file["id"], "file_name": file["name"], "sheets": proposals}
             sheet_name = body.get("sheet_name")
             if not isinstance(sheet_name, str) or sheet_name not in sheets:
-                raise RequestError("Choose an existing worksheet.")
+                raise RequestError("err.choose_worksheet")
             if sheet_name in imported:
-                raise RequestError("Records from this worksheet already exist. Delete them before importing it again.")
+                raise RequestError("err.worksheet_already_imported")
             if analysis["sheets"][sheet_name]["blocking"]:
-                raise RequestError(f"Resolve the {analysis['sheets'][sheet_name]['blocking']} open items in the workbook review (suspected duplicates or name-like columns) before importing this worksheet.")
+                raise RequestError("err.worksheet_blocking", count=analysis["sheets"][sheet_name]["blocking"])
             proposal = proposal_for(sheet_name)
             if not proposal:
-                raise RequestError("No header row was found in this worksheet.")
+                raise RequestError("err.no_header_row")
             warnings = []
             try:
                 config = survey.validate_config(proposal, body)
                 records = survey.build_records(sheet_name, sheets[sheet_name], config, file["id"], file["name"], warnings,
                                                excluded_rows=state["decisions"].get(sheet_name, {}))
             except survey.SurveyConfigError as error:
-                raise RequestError(str(error))
+                raise RequestError(error.args[0] if error.args else str(error))
             db.execute("SAVEPOINT survey_records")
             try:
                 for record in records:
@@ -828,58 +848,58 @@ def dispatch(method, path, body, query=None):
             statistics = survey.column_statistics(sheets[sheet_name], proposal, config, state["decisions"].get(sheet_name, {}))
             db.execute("INSERT OR REPLACE INTO survey_column_stats VALUES (?,?,?,?)",
                        (file["id"], sheet_name, json.dumps(statistics, ensure_ascii=False), now()))
-            db.execute("UPDATE files SET status='needs_review',warning=? WHERE id=?", (" ".join(dict.fromkeys(warnings)), file["id"]))
+            db.execute("UPDATE files SET status='needs_review',warning=? WHERE id=?", (localization.encode_messages(warnings), file["id"]))
             return get_activity(db, file["activity_id"])
         match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)/(preview|map)", path)
         if match and method == "POST" and match[2] == "map":
             file = db.execute("SELECT * FROM files WHERE id=?", (match[1],)).fetchone()
             if not file:
-                raise RequestError("File not found.", 404)
+                raise RequestError("err.file_not_found", 404)
             if not file["stored_name"].endswith(".xlsx"):
-                raise RequestError("Mapping is available for .xlsx files.")
+                raise RequestError("err.xlsx_only", label=t("label.mapping"))
             category, mapping, numbers = body.get("category"), body.get("mapping"), body.get("row_numbers")
             if category not in CATEGORIES or not isinstance(mapping, dict) or not mapping or len(mapping) > 40:
-                raise RequestError("Choose a category and at least one field mapping.")
+                raise RequestError("err.mapping_required")
             if not isinstance(numbers, list) or not 1 <= len(numbers) <= 500 or any(type(n) is not int for n in numbers) or len(set(numbers)) != len(numbers):
-                raise RequestError("Choose 1 to 500 distinct source rows.")
+                raise RequestError("err.mapping_rows")
             if any(not isinstance(key, str) or type(column) is not int or column < 0 for key, column in mapping.items()):
-                raise RequestError("Invalid column mapping.")
+                raise RequestError("err.invalid_mapping")
             raw_sheets, _, _, analysis = workbook_review(db, file)
             sheet_name = body.get("sheet_name")
             if not isinstance(sheet_name, str) or sheet_name not in raw_sheets:
-                raise RequestError("Choose an existing worksheet.")
+                raise RequestError("err.choose_worksheet")
             rows = dict(masked_sheet(raw_sheets, analysis, sheet_name))
             target_activity = get_activity(db, file["activity_id"])
             existing = {(r["category"], r["source"].get("sheet_name"), r["source"].get("row_number")) for r in target_activity["records"] if r["source"].get("file_id") == file["id"]}
             custom_numbers = {f["key"] for f in target_activity["custom_fields"] if f["field_type"] == "number"}
             for number in numbers:
                 if number not in rows or (category, sheet_name, number) in existing:
-                    raise RequestError("A selected row is missing or already mapped into this category.")
+                    raise RequestError("err.row_missing_or_mapped")
                 fields = {key: rows[number].get(column) if rows[number].get(column) != "" else None for key, column in mapping.items()}
                 for key, value in fields.items():
                     if key in custom_numbers:
                         warnings = []
                         parsed = a_excel_report._number(value, warnings, key)
                         if warnings:
-                            raise RequestError(f"Cannot map row {number}: {target_activity['field_labels'][key]} must be numeric or blank.")
+                            raise RequestError("err.map_row_not_numeric", row=number, label=target_activity["field_labels"][key])
                         fields[key] = parsed
                     if key in ("personnel_count", "participant_count", "working_hours", "total_person_hours", "resource_quantity", "activity_duration_hours"):
                         warnings = []
                         parsed = a_excel_report._number(value, warnings, key, integer=key in ("personnel_count", "participant_count"))
                         if warnings:
-                            raise RequestError(f"Cannot map row {number}: {key} must be numeric or blank.")
+                            raise RequestError("err.map_row_not_numeric", row=number, label=field_label(key))
                         fields[key] = parsed
                 add_record(db, file["activity_id"], {"category": category, "title": f"{sheet_name} — row {number}", "fields": fields,
                            "source": {"kind": "excel", "file_id": file["id"], "sheet_name": sheet_name, "row_number": number, "label": f"{sheet_name}, row {number}", "mapping": mapping, "original_values": rows[number]}})
             db.execute("UPDATE files SET status='needs_review' WHERE id=?", (file["id"],))
             return get_activity(db, file["activity_id"])
         if match and method == "GET" and match[2] == "preview":
-            return preview_payload(db, xlsx_file(db, match[1], "Raw table preview"))
+            return preview_payload(db, xlsx_file(db, match[1], "label.raw_preview"))
         match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)(?:/(deletion))?", path)
         if match and (method == "DELETE" and not match[2] or method == "GET" and match[2]):
             file = db.execute("SELECT * FROM files WHERE id=?", (match[1],)).fetchone()
             if not file:
-                raise RequestError("File not found.", 404)
+                raise RequestError("err.file_not_found", 404)
             if method == "GET":
                 return file_deletion_impact(db, file)
             delete_file(db, file)
@@ -888,41 +908,57 @@ def dispatch(method, path, body, query=None):
         if match and method == "GET":
             row = db.execute("SELECT * FROM files WHERE id=?", (match[1],)).fetchone()
             if not row:
-                raise RequestError("File not found.", 404)
+                raise RequestError("err.file_not_found", 404)
             if match[2]:
                 mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".mp4": "video/mp4", ".mov": "video/quicktime", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4"}.get(Path(row["stored_name"]).suffix)
                 if not mime:
-                    raise RequestError("Inline preview is not supported for this file type.")
+                    raise RequestError("err.inline_preview_unsupported")
                 return ((DATA / "uploads" / row["stored_name"]).read_bytes(), mime, [])
             return ((DATA / "uploads" / row["stored_name"]).read_bytes(), "application/octet-stream", [("Content-Disposition", f'attachment; filename="{row["stored_name"]}"')])
-        raise RequestError("Endpoint not found.", 404)
+        raise RequestError("err.endpoint_not_found", 404)
+
+
+def request_lang(environ):
+    """X-Lang header, else ?lang=, else zh-TW (see localization.normalize_lang)."""
+    value = environ.get("HTTP_X_LANG")
+    if not value:
+        value = (parse_qs(environ.get("QUERY_STRING", "")).get("lang") or [""])[0]
+    return localization.normalize_lang(value)
 
 
 def application(environ, start_response):
+    token = localization.set_lang(request_lang(environ))
+    try:
+        return _application(environ, start_response)
+    finally:
+        localization.reset_lang(token)
+
+
+def _application(environ, start_response):
     method, path = environ["REQUEST_METHOD"], environ.get("PATH_INFO", "/")
     extra = []
     try:
         host = environ.get("HTTP_HOST", "")
         if host.split(":")[0] not in ("127.0.0.1", "localhost"):
-            raise RequestError("Only local connections are accepted.", 403)
+            raise RequestError("err.local_only", 403)
         if method not in ("GET", "HEAD"):
             origin = environ.get("HTTP_ORIGIN")
             if origin and urlparse(origin).netloc != host:
-                raise RequestError("Cross-origin requests are not allowed.", 403)
+                raise RequestError("err.cross_origin", 403)
         if path.startswith("/api/"):
             body = {}
             if method in ("POST", "PATCH"):
                 if environ.get("CONTENT_TYPE", "").split(";")[0] != "application/json":
-                    raise RequestError("Content type must be application/json.", 415)
+                    raise RequestError("err.content_type", 415)
                 length = int(environ.get("CONTENT_LENGTH") or 0)
                 if length < 0 or length > 18 * 1024 * 1024:
-                    raise RequestError("Request is too large.", 413)
+                    raise RequestError("err.too_large", 413)
                 try:
                     body = json.loads(environ["wsgi.input"].read(length) or b"{}")
                 except (ValueError, UnicodeDecodeError):
-                    raise RequestError("Invalid JSON.")
+                    raise RequestError("err.invalid_json")
                 if not isinstance(body, dict):
-                    raise RequestError("JSON must be an object.")
+                    raise RequestError("err.json_object")
             query = {k: v[0] for k, v in parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=True).items()}
             result = dispatch(method, path, body, query)
             if isinstance(result, tuple):
@@ -931,21 +967,21 @@ def application(environ, start_response):
                     extra.append(("Content-Disposition", 'attachment; filename="activity-report.html"'))
             else:
                 content, mime = json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8"
-        elif method == "GET" and path in ("/", "/app.js", "/workspace.js", "/impact.js", "/audio.js", "/style.css", "/workspace.css", "/impact.css", "/zh.css"):
+        elif method == "GET" and path in ("/", "/i18n.js", "/app.js", "/workspace.js", "/impact.js", "/audio.js", "/style.css", "/workspace.css", "/impact.css", "/zh.css"):
             name = "index.html" if path == "/" else path[1:]
             content = (ROOT / "static" / name).read_bytes()
             mime = ("text/html" if name.endswith(".html") else "text/javascript" if name.endswith(".js") else "text/css") + "; charset=utf-8"
         else:
-            raise RequestError("Page not found.", 404)
+            raise RequestError("err.page_not_found", 404)
         status = "200 OK"
     except RequestError as error:
         status = f"{error.status} Error"
-        content, mime = json.dumps({"error": str(error)}).encode(), "application/json"
+        content, mime = json.dumps({"error": str(error), "code": error.code}, ensure_ascii=False).encode(), "application/json; charset=utf-8"
     except Exception:
         import traceback
         traceback.print_exc()
-        status, content, mime = "500 Internal Server Error", json.dumps({"error":"Server error. Previously saved data has been retained."}, ensure_ascii=False).encode(), "application/json"
-    headers = [("Content-Type", mime), ("Content-Length", str(len(content))), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "SAMEORIGIN"), ("Referrer-Policy", "no-referrer"), ("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'")]
+        status, content, mime = "500 Internal Server Error", json.dumps({"error": str(t("err.server")), "code": "err.server"}, ensure_ascii=False).encode(), "application/json; charset=utf-8"
+    headers = [("Content-Type", mime), ("Content-Length", str(len(content))), ("Cache-Control", "no-store"), ("Vary", "X-Lang"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "SAMEORIGIN"), ("Referrer-Policy", "no-referrer"), ("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'")]
     start_response(status, headers + extra)
     return [content]
 

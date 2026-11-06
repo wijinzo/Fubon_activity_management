@@ -49,6 +49,7 @@ import urllib.request
 import uuid
 
 import env_config
+from localization import as_msg, localize_text, t
 import impact_workflow
 
 API_URL = "https://api.openai.com/v1/chat/completions"
@@ -97,8 +98,9 @@ SEED_EXAMPLES = (
 class AIError(Exception):
     """Safe-to-show failure of an AI step (no secrets, no personal data)."""
 
-    def __init__(self, message, status=400):
-        super().__init__(message)
+    def __init__(self, message, status=400, **params):
+        self.msg = as_msg(message, **params)  # catalog key (+ params) or a Msg
+        super().__init__(str(self.msg))
         self.status = status
 
 
@@ -195,12 +197,12 @@ def identity_names(db, api, activity):
         row = db.execute("SELECT * FROM files WHERE id=?", (file["id"],)).fetchone()
         path = api.DATA / "uploads" / row["stored_name"]
         if not path.exists():
-            warnings.append(f"Original of {file['name']} is missing; names from its identity columns cannot be masked.")
+            warnings.append(t("ai.warn.original_missing", file=file["name"]))
             continue
         try:
             sheets, _, _, analysis = api.workbook_review(db, row)
         except Exception:
-            warnings.append(f"{file['name']} could not be read; names from its identity columns cannot be masked.")
+            warnings.append(t("ai.warn.unreadable", file=file["name"]))
             continue
         for sheet_name, rows in sheets.items():
             info = analysis["sheets"].get(sheet_name) or {}
@@ -385,7 +387,7 @@ def build_context(db, api, activity, topic, source_keys=None, include_unconfirme
         log = {"retriever": RETRIEVERS[retriever].name, "query": query, "candidates": len(rest),
                "sent": len(kept), "top": [{"key": rest[i]["key"], "score": round(s, 3)} for s, i in ranked[:30] if s > 0]}
         if size > budget:
-            warnings.append(f"Program-computed units alone exceed {budget:,} characters; they were all sent.")
+            warnings.append(t("ai.warn.fixed_over_budget", budget=f"{budget:,}"))
     return {"mode": mode, "evidence": evidence, "labels": labels, "items": items, "masked": dict(+masker.counts),
             "masked_total": sum(masker.counts.values()), "name_terms": masker.name_terms, "skipped": dict(skipped),
             "retrieval": log, "warnings": warnings, "budget": budget, "chars": len(evidence)}
@@ -395,11 +397,13 @@ def preview_groups(context):
     """Which files / sheets / columns are included, with counts (for the minimal preview)."""
     sent = {item["key"] for item in context["labels"].values()}
     groups = {}
+    activity_records = str(t("ai.activity_records"))
     for item in context["items"]:
         unit = item["unit"]
-        file_name = (unit.get("group") or {}).get("file_name") or "Activity records"
+        own_file = (unit.get("group") or {}).get("file_name")
+        file_name = own_file or activity_records
         parts = (unit.get("location") or "").split(" › ")
-        sheet = parts[1] if file_name != "Activity records" and len(parts) > 2 and item["kind"] in ("answer", "statistics") else ""
+        sheet = parts[1] if own_file and len(parts) > 2 and item["kind"] in ("answer", "statistics") else ""
         entry = groups.setdefault((file_name, sheet), {"file": file_name, "sheet": sheet, "counts": Counter(),
                                                        "sent": Counter(), "columns": {}})
         entry["counts"][item["kind"]] += 1
@@ -505,7 +509,7 @@ def payload_hash(model, messages):
 def call_model(messages, schema, model=None, timeout=TIMEOUT):
     key = env_config.get("OPENAI_API_KEY")
     if not key:
-        raise AIError("AI drafting is not configured on this server (no OpenAI API key).", 503)
+        raise AIError("ai.err.not_configured", 503)
     body = {"model": model or model_name(), "messages": messages, "temperature": 0.2,
             "response_format": {"type": "json_schema", "json_schema": schema}}
     request = urllib.request.Request(API_URL, data=json.dumps(body).encode(), method="POST",
@@ -518,23 +522,23 @@ def call_model(messages, schema, model=None, timeout=TIMEOUT):
             detail = json.loads(error.read()).get("error", {}).get("message", "")[:300]
         except (ValueError, AttributeError):
             detail = ""
-        raise AIError(f"OpenAI API returned HTTP {error.code}. {detail}".strip(), 502) from None
+        raise AIError("ai.err.http", 502, code=error.code, detail=detail) from None
     except (urllib.error.URLError, TimeoutError, OSError) as error:
-        raise AIError(f"Could not reach the OpenAI API: {getattr(error, 'reason', error)}", 502) from None
+        raise AIError("ai.err.unreachable", 502, reason=getattr(error, "reason", error)) from None
     except ValueError:
-        raise AIError("The OpenAI API returned an unreadable response.", 502) from None
+        raise AIError("ai.err.unreadable", 502) from None
     choice = (payload.get("choices") or [{}])[0]
     message = choice.get("message") or {}
     if message.get("refusal"):
-        raise AIError(f"The model declined: {message['refusal'][:200]}", 502)
+        raise AIError("ai.err.refusal", 502, detail=message["refusal"][:200])
     if choice.get("finish_reason") == "length":
-        raise AIError("The model response was cut off; nothing was saved.", 502)
+        raise AIError("ai.err.cut_off", 502)
     try:
         content = json.loads(message.get("content") or "")
     except (ValueError, TypeError):
-        raise AIError("The model response was not valid JSON; nothing was saved.", 502) from None
+        raise AIError("ai.err.invalid_json_saved", 502) from None
     if not isinstance(content, dict):
-        raise AIError("The model response was not valid JSON; nothing was saved.", 502)
+        raise AIError("ai.err.invalid_json_saved", 502)
     return content, payload.get("usage") or {}, payload.get("model") or body["model"]
 
 
@@ -544,7 +548,7 @@ def expand_topic(name):
                                    EXPAND_SCHEMA, timeout=60)
     words = content.get("words")
     if not isinstance(words, list):
-        raise AIError("The model response was not valid JSON.", 502)
+        raise AIError("ai.err.invalid_json", 502)
     return " ".join([w for w in dict.fromkeys(re.sub(r"\s+", "", str(w))[:12] for w in words) if w][:15]), usage
 
 
@@ -577,14 +581,37 @@ def overlap(sentence, basis):
     return round(len(grams & _bigrams(sentence)) / len(grams), 3) if grams else 0.0
 
 
-FLAG_TEXT = {
-    "unknown_labels": "Unknown evidence labels were removed: {}",
-    "example_cited": "A style example or draft was cited as evidence (not allowed); the label was removed: {}",
-    "unverified_numbers": "Numbers not found in the cited sources: {}",
-    "unverified_quotes": "Quoted text not found verbatim in the cited sources: {}",
-    "basis_not_found": "The basis span is missing or not copied verbatim from a cited source",
-    "large_rewrite": "Large rewrite: only {}% of the basis wording appears in the sentence",
-}
+FLAG_TEXT = {name: "ai.flag." + name for name in (
+    "unknown_labels", "example_cited", "unverified_numbers", "unverified_quotes", "basis_not_found", "large_rewrite")}
+
+
+def flag_messages(flags, details, hint=None, lang=None):
+    """People-facing text for verification flags (rebuilt on read, so it follows the UI language)."""
+    messages = [str(t(FLAG_TEXT[name], lang, detail=details.get(name, ""))) for name in flags if name in FLAG_TEXT]
+    if hint and "basis_not_found" in flags:
+        index = [name for name in flags if name in FLAG_TEXT].index("basis_not_found")
+        messages[index] += str(t("ai.flag.elsewhere", lang, location=hint))
+    return messages
+
+
+def dropped_reason(forbidden, lang=None):
+    return str(t("ai.dropped.no_source_cited", lang, labels=", ".join(forbidden)) if forbidden else t("ai.dropped.no_source", lang))
+
+
+def localize_verification(sentences, dropped):
+    """Translate stored verification messages in place (new rows carry flag_details; old ones legacy text)."""
+    for sentence in sentences or []:
+        if not isinstance(sentence, dict):
+            continue
+        if isinstance(sentence.get("flag_details"), dict):
+            sentence["messages"] = flag_messages(sentence.get("flags") or [], sentence["flag_details"], sentence.get("hint_location"))
+        elif isinstance(sentence.get("messages"), list):
+            sentence["messages"] = [localize_text(m) if isinstance(m, str) else m for m in sentence["messages"]]
+    for item in dropped or []:
+        if isinstance(item, dict) and isinstance(item.get("cited"), list):
+            item["reason"] = dropped_reason(item["cited"])
+        elif isinstance(item, dict) and isinstance(item.get("reason"), str):
+            item["reason"] = localize_text(item["reason"])
 ERROR_FLAGS = {"example_cited"}
 
 
@@ -640,7 +667,8 @@ def verify_sentences(sentences, labels):
             (cited if kind == "source" else forbidden if kind == "forbidden" else unknown).append(value)
         cited = list(dict.fromkeys(cited))
         if not cited:
-            dropped.append({"text": text, "reason": "No valid source was cited" + (f" (cited {', '.join(forbidden)})" if forbidden else ""),
+            dropped.append({"text": text, "reason": dropped_reason(forbidden), "cited": forbidden,
+                            "reason_code": "ai.dropped.no_source_cited" if forbidden else "ai.dropped.no_source",
                             "flags": ["example_cited"] if forbidden else []})
             continue
         texts = [labels[l]["text"] for l in cited]
@@ -652,11 +680,11 @@ def verify_sentences(sentences, labels):
         basis = clean_basis(sentence.get("basis"))
         basis_label = next((l for l in cited if basis and _norm(basis) in _norm(labels[l]["text"])), None)
         score = overlap(text, basis) if basis_label else 0.0
-        flags, messages = [], []
+        flags, details, hint = [], {}, None
 
         def flag(name, detail=""):
             flags.append(name)
-            messages.append(FLAG_TEXT[name].format(detail))
+            details[name] = detail
         if forbidden:
             flag("example_cited", ", ".join(forbidden))
         if unknown:
@@ -669,12 +697,13 @@ def verify_sentences(sentences, labels):
             flag("basis_not_found")
             elsewhere = [l for l in labels if l not in cited and basis and _norm(basis) in _norm(labels[l]["text"])] if len(_norm(basis)) >= 6 else []
             if elsewhere:  # a hint only; citations are never changed by the program
-                messages[-1] += f"; it appears verbatim in another sent source that was not cited: {labels[elsewhere[0]].get('location') or elsewhere[0]}"
+                hint = labels[elsewhere[0]].get("location") or elsewhere[0]
         elif score < REWRITE_THRESHOLD:
             flag("large_rewrite", round(score * 100))
         kept.append({"text": text, "labels": cited, "keys": [labels[l]["key"] for l in cited], "basis": basis,
                      "basis_key": labels[basis_label]["key"] if basis_label else None,
-                     "flags": flags, "messages": messages, "overlap": score,
+                     "flags": flags, "flag_details": details, "hint_location": hint,
+                     "messages": flag_messages(flags, details, hint), "overlap": score,
                      "severity": "error" if set(flags) & ERROR_FLAGS else "warning" if flags else "ok"})
     return kept, dropped
 
@@ -699,12 +728,12 @@ def save_draft(db, api, aid, heading, kept, limitations, extras, current, record
     """Save through the existing impact_drafts route; returns record id. current: {key: unit} now."""
     narrative, order = compose(kept)
     if len(order) > MAX_CITATIONS:
-        raise AIError(f"The draft cites {len(order)} sources; at most {MAX_CITATIONS} are kept per draft. Try again or narrow the sources.")
+        raise AIError("ai.err.too_many_citations", count=len(order), max=MAX_CITATIONS)
     selections = []
     for key in order:
         unit = current.get(key)
         if not unit:
-            raise AIError("A cited source changed while drafting. Refresh and try again.", 409)
+            raise AIError("ai.err.source_changed", 409)
         selections.append({"key": key, "fingerprint": unit["fingerprint"]})
     body = {"title": (heading or "AI draft")[:180], "version": version or 0, "selected_sources": selections,
             "fields": {"evaluation_method": method_text, "evaluation_notes": narrative, "limitations": limitations}}
@@ -738,6 +767,9 @@ def enrich(db, activity):
         if not row:
             continue
         extras = json.loads(row["extras_json"])
+        localize_verification(extras.get("sentences"), extras.get("dropped"))
+        if isinstance(extras.get("warnings"), list):
+            extras["warnings"] = [localize_text(w) if isinstance(w, str) else w for w in extras["warnings"]]
         finals = [rid for rid in json.loads(row["integrated_into_json"]) if rid in present]
         record["ai_draft"] = {**extras, "kind": row["kind"], "status": "integrated" if finals else "active",
                               "integrated_into": finals}
@@ -751,7 +783,7 @@ def enrich(db, activity):
 def _topic(body):
     topic = body.get("topic")
     if not isinstance(topic, dict) or not isinstance(topic.get("name"), str) or not topic["name"].strip():
-        raise AIError("Choose a topic.")
+        raise AIError("ai.err.choose_topic")
     name = topic["name"].strip()[:40]
     builtin = next((t for t in BUILTIN_TOPICS if t["name"] == name), None)
     query = topic.get("query") if isinstance(topic.get("query"), str) else None
@@ -761,7 +793,7 @@ def _topic(body):
 def _selection(body):
     keys = body.get("source_keys")
     if keys is not None and (not isinstance(keys, list) or not all(isinstance(k, str) for k in keys) or len(keys) > 20000):
-        raise AIError("Invalid source selection.")
+        raise AIError("ai.err.invalid_selection")
     return keys, body.get("include_unconfirmed") is True
 
 
@@ -777,7 +809,7 @@ def _preview(db, api, aid, body):
     keys, unconfirmed = _selection(body)
     topics = [_topic({"topic": t}) for t in (body.get("topics") or [])][:10]
     if not topics:
-        raise AIError("Choose at least one topic.")
+        raise AIError("ai.err.choose_topics")
     names, warnings = identity_names(db, api, activity)
     per_topic, first = [], None
     for topic in topics:
@@ -801,7 +833,7 @@ def _draft(api, aid, body):
         context = build_context(db, api, activity, topic, keys, unconfirmed)
         examples = choose_examples(list_examples(db), f"{topic['name']} {topic['query']} {activity.get('activity_name', '')} {activity.get('project_name', '')}")
     if not context["labels"]:
-        raise AIError("No sources to send. Confirm sources (or include unconfirmed ones) and select them in the tree.")
+        raise AIError("ai.err.no_sources")
     messages = draft_messages(activity, topic, context, examples)
     model = model_name()
     content, usage, used_model = call_model(messages, DRAFT_SCHEMA, model)
@@ -814,7 +846,7 @@ def _draft(api, aid, body):
             run_id = log_run(db, api, aid, "draft", topic["name"], used_model, messages, content, usage, [])
             return {"saved": False, "topic": topic["name"], "heading": heading, "limitations": limitations, "dropped": dropped,
                     "run_id": run_id, "usage": usage, "elapsed_s": elapsed, **_summary(context),
-                    "message": "The model found too little evidence for this topic; no draft was saved."}
+                    "message": t("ai.too_little_evidence"), "code": "ai.too_little_evidence"}
         current = {s["key"]: s for s in impact_workflow.sources(api.get_activity(db, aid))}
         extras = {"kind": "topic", "topic": topic["name"], "query": topic["query"], "model": used_model,
                   "prompt_version": PROMPT_VERSION, "payload_hash": payload_hash(model, messages),
@@ -835,16 +867,16 @@ def _integration_inputs(db, api, aid, record_ids):
     activity = api.get_activity(db, aid)
     records = {r["id"]: r for r in activity["records"]}
     if not isinstance(record_ids, list) or not record_ids or len(record_ids) > 12 or len(set(record_ids)) != len(record_ids):
-        raise AIError("Choose 1 to 12 confirmed Impact drafts to integrate.")
+        raise AIError("ai.err.integrate_count")
     drafts = []
     for rid in record_ids:
         record = records.get(rid)
         if not record or record["category"] != "impact" or "draft_version" not in record:
-            raise AIError("Only Impact drafts from this activity can be integrated.")
+            raise AIError("ai.err.integrate_only_drafts")
         if (record.get("ai_draft") or {}).get("kind") == "final":
-            raise AIError("Final impacts cannot be integrated again.")
+            raise AIError("ai.err.integrate_final")
         if record["review_status"] != "confirmed" or record.get("citations_stale"):
-            raise AIError(f"“{record['title']}” is not confirmed (or its sources changed). Only confirmed topic drafts can be integrated.")
+            raise AIError("ai.err.integrate_unconfirmed", title=record["title"])
         drafts.append(record)
     return activity, drafts
 
@@ -855,7 +887,7 @@ def integration_context(db, api, activity, drafts, names=None):
     keys = list(dict.fromkeys(c["key"] for d in drafts for c in d.get("citations", [])))
     missing = [k for k in keys if k not in current]
     if missing:
-        raise AIError("A source cited by a draft no longer exists. Review the draft before integrating.", 409)
+        raise AIError("ai.err.cited_missing", 409)
     if names is None:
         names, warnings = identity_names(db, api, activity)
     else:
@@ -948,22 +980,22 @@ def _example_body(db, api, body):
     if isinstance(body.get("record_id"), str):
         row = db.execute("SELECT * FROM records WHERE id=? AND category='impact'", (body["record_id"],)).fetchone()
         if not row:
-            raise AIError("Impact record not found.", 404)
+            raise AIError("ai.err.impact_not_found", 404)
         record = api.get_activity(db, row["activity_id"])
         record = next(r for r in record["records"] if r["id"] == row["id"])
         if record["review_status"] != "confirmed":
-            raise AIError("Only confirmed impacts can be added to the example library.")
+            raise AIError("ai.err.example_unconfirmed")
         text = re.sub(r"\[\d+\]", "", record["fields"].get("evaluation_notes") or "").strip()
         topic = (record.get("ai_draft") or {}).get("topic")
         return record["title"], text, [t for t in [topic, row["activity_id"]] if t], "confirmed_impact", row["id"]
-    heading = api.clean_text(body.get("heading", ""), "Heading", 80, True)
-    explanation = api.clean_text(body.get("explanation", ""), "Explanation", 600, True)
+    heading = api.clean_text(body.get("heading", ""), "heading", 80, True)
+    explanation = api.clean_text(body.get("explanation", ""), "explanation", 600, True)
     tags = body.get("tags") or []
     if isinstance(tags, str):
         tags = [t for t in re.split(r"[,，、\s]+", tags) if t]
     if not isinstance(tags, list) or len(tags) > 12:
-        raise AIError("Use at most 12 tags.")
-    return heading, explanation, [api.clean_text(t, "Tag", 40) for t in tags], "manual", None
+        raise AIError("ai.err.tags")
+    return heading, explanation, [api.clean_text(tag, "tag", 40) for tag in tags], "manual", None
 
 
 def dispatch(method, path, body, api):
@@ -977,32 +1009,32 @@ def dispatch(method, path, body, api):
                 if method == "POST":
                     heading, explanation, tags, origin, rid = _example_body(db, api, body)
                     if rid and db.execute("SELECT 1 FROM impact_examples WHERE record_id=?", (rid,)).fetchone():
-                        raise AIError("This impact is already in the example library.")
+                        raise AIError("ai.err.example_exists")
                     db.execute("INSERT INTO impact_examples VALUES (?,?,?,?,?,?,?)",
                                ("ex_" + uuid.uuid4().hex[:12], heading, explanation, json.dumps(tags, ensure_ascii=False), origin, rid, api.now()))
                     return {"examples": list_examples(db), "ai_enabled": ai_enabled()}
-            raise AIError("Method not supported.", 405)
+            raise AIError("err.method_not_supported", 405)
         match = re.fullmatch(r"/api/impact-examples/(ex_[a-f0-9]+)", path)
         if match:
             if method != "DELETE":
-                raise AIError("Method not supported.", 405)
+                raise AIError("err.method_not_supported", 405)
             with api.connect() as db:
                 if not db.execute("DELETE FROM impact_examples WHERE id=?", (match[1],)).rowcount:
-                    raise AIError("Example not found.", 404)
+                    raise AIError("ai.err.example_not_found", 404)
                 return {"examples": list_examples(db), "ai_enabled": ai_enabled()}
         if path == "/api/impact-topics":
             return {"topics": list(BUILTIN_TOPICS), "ai_enabled": ai_enabled(), "model": model_name(), "budget": BUDGET_CHARS}
         if path == "/api/impact-topics/expand" and method == "POST":
             name = body.get("name")
             if not isinstance(name, str) or not name.strip() or len(name) > 40:
-                raise AIError("Enter a topic of at most 40 characters.")
+                raise AIError("ai.err.topic_length")
             query, usage = expand_topic(name.strip())
             return {"name": name.strip(), "query": query, "usage": usage}
         match = re.fullmatch(r"/api/activities/(act_[a-f0-9]+)/impact-generate", path)
         if not match:
             return None
         if method != "POST":
-            raise AIError("Method not supported.", 405)
+            raise AIError("err.method_not_supported", 405)
         aid, action = match[1], body.get("action", "preview")
         if action == "preview":
             with api.connect() as db:
@@ -1011,15 +1043,15 @@ def dispatch(method, path, body, api):
             with api.connect() as db:
                 return _verify(db, api, aid, body)
         if action in ("draft", "integrate") and not ai_enabled():
-            raise AIError("AI drafting is not configured on this server (no OpenAI API key).", 503)
+            raise AIError("ai.err.not_configured", 503)
         if action == "draft":
             if body.get("confirmed") is not True:
-                raise AIError("Confirm the preview before sending sources to the AI service.")
+                raise AIError("ai.err.confirm_preview")
             return _draft(api, aid, body)
         if action == "integrate":
             if body.get("confirmed") is not True:
-                raise AIError("Confirm before sending sources to the AI service.")
+                raise AIError("ai.err.confirm_send")
             return _integrate(api, aid, body)
-        raise AIError("Unknown generation action.")
+        raise AIError("ai.err.unknown_action")
     except AIError as error:
-        raise api.RequestError(str(error), error.status) from None
+        raise api.RequestError(error.msg, error.status) from None

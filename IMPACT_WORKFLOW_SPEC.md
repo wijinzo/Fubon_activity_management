@@ -219,13 +219,23 @@ workbook-review decisions, preparation and the Impact drafts citing it (`GET /ap
 become stale, return to pending_review and cannot be confirmed until their citations are reviewed. The
 source dialog says when a cited original was deleted.
 
-The five main workspace tabs and English UI remain. Data → Impact replaces only that
+Writing desk navigation: clicking (or Enter/Space on) a draft row opens it; there is no separate Open button. The
+desk has a sticky header (prominent "返回草稿列表 / Back to drafts" button, draft title, save state, AI draft badge)
+that stays visible while the form scrolls. Opening a draft changes the URL to
+`#activity/{id}/data/impact/draft/{record_id}` (`.../impact/new` for an unsaved new draft, replaced by the record
+URL after the first save), so browser Back returns to the list (`#activity/{id}/data/impact`) and reload reopens
+the same draft. Leaving the desk by any hash change (Back, tabs, links) asks the same unsaved-changes question;
+cancelling keeps the desk and restores its URL. The citation source dialog and citation popover show the source
+file actions first, like the Data and Evidence drawers.
+
+The five main workspace tabs remain (UI language: see PROJECT_SPEC.md §10 Interface language; AI prompts and
+AI-written text stay Traditional Chinese). Data → Impact replaces only that
 category's body with a draft list / two-column writing desk. Other categories retain
 their original tables and bulk actions. Other Impact fields remain accessible through
 the existing All records view and record editing. New work is not stored separately
 from the reporting records.
 
-Saving is explicit. Draft edits are kept in memory while switching workspace tabs;
+Saving is explicit. Draft edits are kept in memory while switching Data categories and the UI language (leaving the desk URL asks first);
 reload requires a save (beforeunload warns for unsaved changes). Source editor Cancel
 and Escape ask before discarding unsaved changes. Narrow screens stack the evidence
 pane beneath the writing area. Original-source dialogs do not replace the draft.

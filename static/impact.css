@@ -69,3 +69,22 @@
 .ai-example-list{list-style:none;padding:0;margin:12px 0;display:grid;gap:10px}.ai-example-list li{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;padding:10px 12px;background:var(--paper);border-radius:6px}.ai-example-list p{margin:4px 0;font-size:13px}
 .ai-example-form label{display:block;font-size:13px;margin:10px 0 4px}.ai-example-form input,.ai-example-form textarea{width:100%}
 @media(max-width:700px){.impact-heading>.actions{justify-content:flex-start}.ai-dialog{max-width:100%}}
+/* Writing desk: sticky header with a prominent back control, the draft title and its save state. */
+.impact-desk-bar{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:14px;margin:0 24px 16px;padding:10px 14px;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:0 4px 14px #16323c1f}
+.impact-desk-bar .desk-back{flex:none;font-weight:600;background:var(--accent-light);color:var(--accent);border-color:var(--accent)}
+.impact-desk-bar .desk-back:hover{background:var(--accent);color:white}.impact-desk-bar .desk-back svg{width:16px;height:16px}
+.impact-desk-bar .desk-title{flex:1;min-width:0;display:flex;flex-direction:column}
+.impact-desk-bar .desk-title strong{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.impact-desk-bar .desk-eyebrow{font-size:11px;color:var(--muted)}
+.impact-desk-bar .desk-badges{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+@media(max-width:700px){.impact-desk-bar{margin:0 16px 12px;flex-wrap:wrap}.impact-desk-bar .desk-title{flex-basis:100%;order:3}}
+/* Draft list rows open the draft (like Data rows open their drawer). */
+.impact-list tr[data-impact-row]{cursor:pointer}.impact-list tr[data-impact-row]:hover>td{background:var(--accent-light)}
+.impact-list tr[data-impact-row]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+/* Shared source bar at the top of the Data record and Evidence file drawers. */
+.source-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;margin:12px 0 4px;padding:10px 12px;border:1px solid var(--line);border-left:3px solid var(--teal);border-radius:8px;background:var(--paper)}
+.source-bar-file{display:flex;align-items:flex-start;gap:10px;min-width:0}.source-bar-file svg{flex:none;width:18px;height:18px;margin-top:2px;color:var(--accent);fill:none;stroke:currentColor;stroke-width:2}
+.source-bar-file strong{display:block;overflow-wrap:anywhere}.source-bar-label{display:block;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
+.source-bar .actions{display:flex;flex-wrap:wrap;gap:6px}
+.ai-pop-actions{margin:4px 0 8px!important}
+.panel:has(> .impact-desk-bar){overflow:visible}

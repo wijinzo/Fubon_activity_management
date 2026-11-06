@@ -46,8 +46,9 @@ Workflow: one workspace → upload files or enter records → review → confirm
 | `workspace.py` | Read-only summaries and review hints added to every activity response | B |
 | `impact_ai.py` | AI-assisted Impact drafting: source selection, masking, BM25 retrieval, OpenAI call, verification, integration, example library | B |
 | `sheet_review.py` | Workbook review: cell fill colours, name-like columns, duplicate groups, identical sheets, checklist (read-only) | B |
-| `localization.py` | English field and value labels used by the backend | B |
-| `static/app.js` | Base UI: activity list, forms, modal, labels | B |
+| `localization.py` | Backend text catalog (`en` / `zh-TW`): messages, field/value labels, request language, number/date formatting, legacy-text translation (§10 Interface language) | B |
+| `static/i18n.js` | Frontend text catalog (`en` / `zh-TW`), `t()`, number/date formatting, language of static markup (§10 Interface language) | B |
+| `static/app.js` | Base UI: activity list, forms, modal, labels, language switch | B |
 | `static/workspace.js`, `static/workspace.css` | Overview / Data / Evidence / Review / Report workspace | B |
 | `static/style.css`, `static/zh.css`, `static/index.html` | Layout, colors (`#0095b8`, `#00a29d`), CJK font fallback | B |
 | `adapters/a_excel_report.py` | `parse_excel`, `render_report`, workbook reader used by B's preview/mapping | A |
@@ -127,7 +128,7 @@ Meaning rules:
 - Unknown is `null`; genuine zero stays zero.
 - Impact needs evaluation results or notes. An evaluation method alone is not impact.
 - Suggested values `internal/external`, `before/during/after`, `questionnaire/interview/other` are display conventions, not enforced enums.
-- New built-in fields require coordination with B (form labels in `static/app.js`, `localization.py`, hints in `workspace.py`).
+- New built-in fields require coordination with B (labels in `static/i18n.js` and `localization.py`, form definitions in `static/app.js`, hints in `workspace.py`).
 
 ### Project shared fields
 
@@ -423,15 +424,27 @@ There are no routes for deleting workspaces, reprocessing a file, or background 
 
 ## 10 User interface
 
-English UI, single page, hash navigation.
+Bilingual UI (Traditional Chinese for Taiwan by default, English), single page, hash navigation.
+
+### Interface language
+
+- A switch at the bottom of the sidebar (中文 / English) changes the language immediately. The choice is kept in `localStorage` (`activity-manager-lang`; unreadable storage falls back to 中文). Switching re-renders the current page from the server and keeps unsaved text: the Impact writing desk keeps its in-memory draft, and other page inputs (by id) and unsaved project shared-field rows are restored. Dialogs make the sidebar inert, so the switch is not reachable while one is open.
+- Frontend text lives in one catalog, `static/i18n.js` (`key: [English, 中文]`, `t(key, params)`, plural `{one, other}` for English). Backend text lives in one catalog, `localization.py` (`t(key, lang, **params)`). Code uses keys, never inline strings; `tests/test_i18n_frontend.py` and `tests/test_i18n_backend.py` check completeness, placeholders and unused/missing keys.
+- The browser sends `X-Lang: zh-TW|en` with every API call; links that cannot send headers (report iframe, report download, JSON exports) add `?lang=`. The header wins over the query; default `zh-TW`. Error JSON is `{error, code}` (`code` = catalog key). Review hints, file warnings, queue/checklist texts, `records[].source_label` and the HTML report (`<html lang>`, labels, dates `YYYY/MM/DD` in 中文) follow the request language.
+- Stored data stays language-neutral where practical: `files.warning` stores catalog keys and parameters; `source.label`, `source.inferred`, suggestion notes and AI draft warnings are stored in canonical English and translated when read. Legacy stored warnings are translated when they match known messages (including several joined messages); unknown text is shown as stored. Record titles, survey content, impact source units (fingerprinted for citations) and stored survey statistics text are user/source data and are not translated. Stored questionnaire exclusion reasons remain 重複作答/無效作答/測試資料/其他 (displayed through `reason_labels`).
+- AI prompts and AI-written impact text are always Traditional Chinese, whatever the UI language.
+- Not translated: proper nouns and format names (Excel, AI, OpenAI, Groq, Whisper, BM25, RAG, OCR, KOL, SDG, PDF, JSON, CSV, HTML, URL), model and file names, internal keys, enum and DB values (only their labels), developer docs, code comments, test names.
+- Glossary (zh-TW): Stakeholders 利害關係人 · Inputs 投入 · Outputs 產出 · Impact 衝擊 · Observations 觀察紀錄 · Activity 活動 · Project 專案 · Evidence 佐證資料 · Data 資料 · Review 審核 · Report 報告 · Overview 總覽 · record 紀錄 · draft 草稿 · citation 引用 · source 來源 · confirm 確認 · pending review 待審核 · excluded 已排除 · questionnaire 問卷 · workbook view 工作表檢視 · upload 上傳 · transcript 逐字稿 · topic 主題 · integrate 整合 · example library 範例庫.
+
+### Pages
 
 | Page | Behavior |
 |---|---|
 | Activities | Start page. Search, status filter, project filter, organization, period, file/record counts, update date |
 | Projects | Project list; project page with summary cards, shared-field editor (add, reorder, rename, remove), its activities, JSON export, new activity in project |
 | Overview | All-active / confirmed-only switch, category counts, review progress, field coverage, attendance and person-hour summaries, two charts |
-| Data | Category tabs, editable cells, detail drawer, configurable columns, search/filter/sort, table or grouped view, 50 rows per page, select page, confirm / return / edit selected / exclude / delete |
-| Evidence | Uploads (Excel upload asks for the file type; evidence upload asks for the purpose, with `Other` for files that are only supporting evidence) with status and warnings; clicking a file row opens a side drawer like the Data detail drawer (file details, purpose, preparation and review status, processing warnings, questionnaire column statistics, related records, and actions: open original, Questionnaire setup, workbook view, prepared content, download, delete with a confirmation listing what is affected); media preview, linked records, human descriptions, workbook view (all rows and columns with colours, keep/exclude per row, 匿名化 per column, 待處理 checklist) and manual mapping, Questionnaire setup (worksheet, checklist with link to the workbook view, suggested type per column, rating order and positive options with a confirmation tick) |
+| Data | Category tabs (`#activity/{id}/data/{category}` selects one), editable cells, detail drawer (source file bar with open / workbook view / original row / download at the top), configurable columns, search/filter/sort, table or grouped view, 50 rows per page, select page, confirm / return / edit selected / exclude / delete |
+| Evidence | Uploads (Excel upload asks for the file type; evidence upload asks for the purpose, with `Other` for files that are only supporting evidence) with status and warnings; clicking a file row opens a side drawer like the Data detail drawer (the same source file bar at the top: open original, workbook view, download; then file details, purpose, preparation and review status, processing warnings, questionnaire column statistics, related records, and actions: open original, Questionnaire setup, workbook view, prepared content, download, delete with a confirmation listing what is affected); media preview, linked records, human descriptions, workbook view (all rows and columns with colours, keep/exclude per row, 匿名化 per column, 待處理 checklist) and manual mapping, Questionnaire setup (worksheet, checklist with link to the workbook view, suggested type per column, rating order and positive options with a confirmation tick) |
 | Review | Queues for pending, missing fields, duplicates, conflicts, media, inferred values, suggestions and missing evidence |
 | Report | Embedded report preview, HTML download, print |
 
