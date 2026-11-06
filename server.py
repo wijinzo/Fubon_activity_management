@@ -18,6 +18,7 @@ from adapters import a_excel_report, c_media, survey
 from localization import field_label
 from workspace import enrich_activity
 import impact_workflow
+import impact_ai
 import sheet_review
 
 ROOT = Path(__file__).resolve().parent
@@ -97,8 +98,12 @@ def init_db():
           file_id TEXT NOT NULL, sheet_name TEXT NOT NULL, item_key TEXT NOT NULL,
           resolution TEXT NOT NULL, updated_at TEXT NOT NULL,
           PRIMARY KEY(file_id, sheet_name, item_key));
+        CREATE TABLE IF NOT EXISTS survey_column_stats (
+          file_id TEXT NOT NULL, sheet_name TEXT NOT NULL, stats_json TEXT NOT NULL, updated_at TEXT NOT NULL,
+          PRIMARY KEY(file_id, sheet_name));
         ''')
         impact_workflow.init_db(db)
+        impact_ai.init_db(db)
         columns = {row[1] for row in db.execute("PRAGMA table_info(activities)")}
         for column in ("organization_name", "reporting_period", "project_id"):
             if column not in columns:
@@ -275,6 +280,11 @@ def get_activity(db, activity_id):
     result = dict(row)
     result["records"] = [unpack(r) for r in db.execute("SELECT * FROM records WHERE activity_id=? ORDER BY rowid", (activity_id,))]
     result["files"] = [dict(r) for r in db.execute("SELECT id, name, kind, size, status, warning, created_at FROM files WHERE activity_id=? ORDER BY rowid DESC", (activity_id,))]
+    stats = {}
+    for row in db.execute("SELECT s.* FROM survey_column_stats s JOIN files f ON f.id=s.file_id WHERE f.activity_id=? ORDER BY s.rowid", (activity_id,)):
+        stats.setdefault(row["file_id"], []).append({"sheet_name": row["sheet_name"], "columns": json.loads(row["stats_json"]), "updated_at": row["updated_at"]})
+    for file in result["files"]:
+        file["survey_stats"] = stats.get(file["id"], [])
     links = {}
     for link in db.execute("SELECT e.* FROM evidence_links e JOIN records r ON r.id=e.record_id WHERE r.activity_id=?", (activity_id,)):
         links.setdefault(link["record_id"], []).append(link["file_id"])
@@ -293,7 +303,7 @@ def get_activity(db, activity_id):
     result["project"] = dict(project) if project else None
     result["custom_fields"] = project_fields(db, result["project_id"]) if project else []
     result["field_labels"] = {f["key"]: f["label"] for f in result["custom_fields"]}
-    return enrich_activity(impact_workflow.enrich(db, result))
+    return enrich_activity(impact_ai.enrich(db, impact_workflow.enrich(db, result)))
 
 
 def record_event(db, activity_id, record_id, action):
@@ -422,6 +432,63 @@ def preview_payload(db, file):
             "reasons": list(sheet_review.EXCLUDE_REASONS)}
 
 
+def file_deletion_impact(db, file):
+    """What deleting one evidence file removes or changes. Counts only; no cell values."""
+    activity = get_activity(db, file["activity_id"])
+    imported = [r for r in activity["records"] if r["source"].get("file_id") == file["id"]]
+    imported_ids = {r["id"] for r in imported}
+    by_category = {}
+    for record in imported:
+        by_category[record["category"]] = by_category.get(record["category"], 0) + 1
+    linked = [r for r in activity["records"] if file["id"] in r["evidence_ids"] and r["id"] not in imported_ids]
+    drafts = [{"id": r["id"], "title": r["title"]} for r in activity["records"]
+              if r["id"] not in imported_ids and any(c.get("file_id") == file["id"] for c in r.get("citations", []))]
+    count = lambda table: db.execute(f"SELECT COUNT(*) FROM {table} WHERE file_id=?", (file["id"],)).fetchone()[0]
+    prepared = next((f["preparation"] for f in activity["files"] if f["id"] == file["id"]), None)
+    return {"file_id": file["id"], "file_name": file["name"], "records": len(imported), "records_by_category": by_category,
+            "evidence_links": db.execute("SELECT COUNT(*) FROM evidence_links WHERE file_id=?", (file["id"],)).fetchone()[0],
+            "linked_records": [{"id": r["id"], "title": r["title"]} for r in linked],
+            "row_decisions": count("sheet_row_decisions"), "column_settings": count("sheet_column_settings"),
+            "resolutions": count("sheet_resolutions"), "survey_statistics": count("survey_column_stats"),
+            "preparation": {"review_status": prepared["review_status"], "revision": prepared["revision"]} if prepared else None,
+            "impact_drafts": drafts}
+
+
+def delete_file(db, file):
+    """Hard delete: original, file row, preparation, imported records and workbook-review state.
+
+    Impact drafts that cited the file keep their citation snapshots; their sources disappear, so they become
+    stale and are returned to pending review (confirmation stays blocked until the citations are reviewed)."""
+    fid, aid = file["id"], file["activity_id"]
+    imported = [r["id"] for r in db.execute("SELECT id, source_json FROM records WHERE activity_id=?", (aid,))
+                if json.loads(r["source_json"]).get("file_id") == fid]
+    for start in range(0, len(imported), 500):
+        chunk = imported[start:start + 500]
+        marks = ",".join("?" for _ in chunk)
+        for table, column in (("records", "id"), ("evidence_links", "record_id"), ("review_decisions", "record_id"),
+                              ("impact_drafts", "record_id")):
+            db.execute(f"DELETE FROM {table} WHERE {column} IN ({marks})", chunk)
+    for rid in imported:
+        record_event(db, aid, rid, "deleted")
+    linked = [row["record_id"] for row in db.execute("SELECT record_id FROM evidence_links WHERE file_id=?", (fid,))]
+    db.execute("DELETE FROM evidence_links WHERE file_id=?", (fid,))
+    for rid in linked:
+        # Same effect as editing the record's evidence links: back to review, draft version advances.
+        db.execute("UPDATE records SET review_status='pending_review',updated_at=? WHERE id=?", (now(), rid))
+        record_event(db, aid, rid, "evidence_updated")
+    for table in ("sheet_row_decisions", "sheet_column_settings", "sheet_resolutions", "survey_column_stats", "file_preparations"):
+        db.execute(f"DELETE FROM {table} WHERE file_id=?", (fid,))
+    db.execute("DELETE FROM files WHERE id=?", (fid,))
+    for record in get_activity(db, aid)["records"]:
+        if record.get("citations_stale"):
+            db.execute("UPDATE records SET review_status='pending_review' WHERE id=? AND review_status='confirmed'", (record["id"],))
+    db.execute("UPDATE activities SET updated_at=? WHERE id=?", (now(), aid))
+    db.commit()  # remove the original only after the database no longer references it
+    stored = (DATA / "uploads" / file["stored_name"]).resolve()
+    if stored.parent == (DATA / "uploads").resolve():
+        stored.unlink(missing_ok=True)
+
+
 def demo_activity(db):
     existing = db.execute("SELECT id FROM activities WHERE is_demo=1 LIMIT 1").fetchone()
     if existing:
@@ -442,6 +509,10 @@ def demo_activity(db):
 
 def dispatch(method, path, body, query=None):
     query = query or {}
+    # AI drafting routes open their own connections so no write transaction is held during a model call.
+    ai_result = impact_ai.dispatch(method, path, body, sys.modules[__name__])
+    if ai_result is not None:
+        return ai_result
     with connect() as db:
         workflow_result = impact_workflow.dispatch(db, method, path, body, sys.modules[__name__])
         if workflow_result is not None:
@@ -567,12 +638,15 @@ def dispatch(method, path, body, query=None):
                     raise RequestError("Unknown file type.")
                 if file_type == "questionnaire" and ext != ".xlsx":
                     raise RequestError("Questionnaire responses must be an .xlsx workbook.")
+                if purpose == "survey" and ext == ".xlsx":
+                    # Questionnaire workbooks use the questionnaire setup flow, not an empty manual preparation.
+                    file_type = "questionnaire"
                 fid = "file_" + uuid.uuid4().hex
                 stored = fid + ext
                 target = DATA / "uploads" / stored
                 target.write_bytes(content)
                 db.execute("INSERT INTO files VALUES (?,?,?,?,?,?,?,?,?)", (fid, aid, name, ALLOWED[ext], len(content), stored, "processing", "", now()))
-                if purpose is not None:
+                if purpose is not None and not (purpose == "survey" and file_type == "questionnaire"):
                     impact_workflow.create_preparation(db, fid, purpose, now())
                 if file_type == "questionnaire":
                     # Nothing is imported until a person confirms the question types.
@@ -751,6 +825,9 @@ def dispatch(method, path, body, query=None):
                 db.execute("RELEASE survey_records")
                 raise
             db.execute("RELEASE survey_records")
+            statistics = survey.column_statistics(sheets[sheet_name], proposal, config, state["decisions"].get(sheet_name, {}))
+            db.execute("INSERT OR REPLACE INTO survey_column_stats VALUES (?,?,?,?)",
+                       (file["id"], sheet_name, json.dumps(statistics, ensure_ascii=False), now()))
             db.execute("UPDATE files SET status='needs_review',warning=? WHERE id=?", (" ".join(dict.fromkeys(warnings)), file["id"]))
             return get_activity(db, file["activity_id"])
         match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)/(preview|map)", path)
@@ -798,6 +875,15 @@ def dispatch(method, path, body, query=None):
             return get_activity(db, file["activity_id"])
         if match and method == "GET" and match[2] == "preview":
             return preview_payload(db, xlsx_file(db, match[1], "Raw table preview"))
+        match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)(?:/(deletion))?", path)
+        if match and (method == "DELETE" and not match[2] or method == "GET" and match[2]):
+            file = db.execute("SELECT * FROM files WHERE id=?", (match[1],)).fetchone()
+            if not file:
+                raise RequestError("File not found.", 404)
+            if method == "GET":
+                return file_deletion_impact(db, file)
+            delete_file(db, file)
+            return get_activity(db, file["activity_id"])
         match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)(/content)?", path)
         if match and method == "GET":
             row = db.execute("SELECT * FROM files WHERE id=?", (match[1],)).fetchone()
@@ -845,7 +931,7 @@ def application(environ, start_response):
                     extra.append(("Content-Disposition", 'attachment; filename="activity-report.html"'))
             else:
                 content, mime = json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8"
-        elif method == "GET" and path in ("/", "/app.js", "/workspace.js", "/impact.js", "/style.css", "/workspace.css", "/impact.css", "/zh.css"):
+        elif method == "GET" and path in ("/", "/app.js", "/workspace.js", "/impact.js", "/audio.js", "/style.css", "/workspace.css", "/impact.css", "/zh.css"):
             name = "index.html" if path == "/" else path[1:]
             content = (ROOT / "static" / name).read_bytes()
             mime = ("text/html" if name.endswith(".html") else "text/javascript" if name.endswith(".js") else "text/css") + "; charset=utf-8"

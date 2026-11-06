@@ -1,5 +1,24 @@
 # Activity Manager Development Guide
 
+## Evidence drawer, file deletion and source tree — 2026-11-06
+
+- Evidence: clicking a file row opens a side drawer (file details, purpose, preparation/review status,
+  processing warnings, questionnaire column statistics, related records, actions). Files can be hard
+  deleted after a confirmation that lists imported records by category, evidence links, workbook-review
+  decisions, preparation and the Impact drafts citing the file (`GET /api/files/{id}/deletion`,
+  `DELETE /api/files/{id}`). Citing drafts are kept but become stale and cannot be confirmed until reviewed.
+- The upload purpose "Supporting evidence only" is now labelled "Other" (stored value still `evidence`).
+- Purpose "Questionnaire responses" with an `.xlsx` opens Sonia's Questionnaire setup; `.csv` stays manual.
+- Questionnaire setup proposes `multiple`/`single` when answer pieces recur across respondents, with a
+  per-column separator (`,` `、` `;` `；` `/` line break; never inside parentheses) that can be changed.
+  Commas alone still never make a column multiple choice.
+- Column statistics are stored at import (`survey_column_stats`) and shown in the drawer; text lists get
+  frequent items labelled 約略統計.
+- Impact sources add one unit per open-ended answer cell, computed summaries per file/category and the
+  column statistics; every unit has `group` metadata for the writing desk's collapsible tri-state tree
+  (file › category › question › source). Fingerprints are unchanged.
+- Tests: `tests/test_evidence_integration.py`. See PROJECT_SPEC.md §7 and IMPACT_WORKFLOW_SPEC.md.
+
 ## Merge update — 2026-11-06
 
 Sonia's questionnaire setup and workbook review are integrated with Projects, shared
@@ -24,7 +43,7 @@ The system organizes one analysis scope (one workspace) into Stakeholders, Input
 
 ## 1 Start
 
-Python 3.10+ only. No packages, npm or API key. From the project root (the folder with `server.py`):
+Python 3.10+ only. No packages or npm. API keys are optional: without them everything works except AI Impact drafting (`OPENAI_API_KEY`) and audio transcription (`GROQ_API_KEY`). Put them in a git-ignored `.env` in the project root (`KEY=value` per line, `chmod 600`) or in environment variables; `env_config.py` reads them. From the project root (the folder with `server.py`):
 
 ```sh
 python server.py
@@ -127,7 +146,7 @@ File states: `needs_review`, `no_records` (Excel with nothing extracted), `saved
 1. Start with a single image. Keep the signature and return shape; descriptions go to `observations` with `source.kind = "image"`.
 2. Build a human-checked baseline from synthetic or authorized material.
 3. Keep the service client separate so tests use fake responses. Cover timeouts, service errors and malformed JSON. Never produce fake data on failure.
-4. Keep the API key in a server environment variable. The app does not load `.env`; implement that with B if needed.
+4. Read API keys through `env_config.get()` (environment variable, else the git-ignored `.env`). Never log key values or send them to the browser; expose only booleans such as `env_config.enabled()`. Audio transcription already uses this (`adapters/audio_transcribe.py`, `GROQ_API_KEY`).
 5. Agree on the service, SDK, model, budget and privacy approval first. Uploads are processed synchronously; long video needs a background design.
 
 ### A: Excel and report
@@ -141,7 +160,7 @@ File states: `needs_review`, `no_records` (Excel with nothing extracted), `saved
 
 1. Add automated tests for manual mapping, preview, evidence links, batch edit, exclusion, keep-separate, and `workspace.py` hints and summaries (none exist yet).
 2. Update upload notices and file states when C's extractor is connected.
-3. Open: deduplication on re-upload, reprocessing files, deleting workspaces or files.
+3. Open: deduplication on re-upload, reprocessing files, deleting workspaces. (File deletion is implemented.)
 
 ### Everyone: client confirmation needed
 

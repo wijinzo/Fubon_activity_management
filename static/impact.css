@@ -34,3 +34,38 @@
 .impact-editor button:focus-visible,.preparation-grid button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 @media(max-width:1000px){.impact-editor{grid-template-columns:1fr}.impact-evidence{border-top:1px solid var(--line);padding-top:20px}#impact-source-list{max-height:350px}}
 @media(max-width:700px){.impact-heading{padding:18px;align-items:flex-start;flex-direction:column}.impact-editor{padding:0 16px 16px;gap:18px}.impact-writing{padding:14px}.impact-note{padding:16px}.preparation-grid{grid-template-columns:1fr}.preparation-grid aside{position:static}.preparation-dialog{max-width:100%;padding:16px}.preparation-dialog .modal-head{top:-16px}.impact-editor .actions{flex-wrap:wrap}.impact-editor .btn,.preparation-grid .btn{min-height:44px}.impact-editor input,.impact-editor textarea,.preparation-grid input,.preparation-grid textarea,.preparation-grid select{font-size:16px}}
+.source-tree,.source-tree ul{list-style:none;margin:0;padding:0}.source-tree ul{padding-left:18px;border-left:1px solid var(--line);margin-left:13px}.source-node-row{display:flex;align-items:center;gap:6px;min-height:36px}.source-node-row .inline-check{flex:1;min-width:0;margin:0;font-weight:600}.source-node.depth-1>.source-node-row .inline-check,.source-node.depth-2>.source-node-row .inline-check{font-weight:500}.node-label{overflow-wrap:anywhere}.node-count{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}.tree-toggle{width:26px;height:26px;flex:0 0 26px;border:0;border-radius:4px;background:transparent;color:var(--muted);padding:0}.tree-toggle:hover{background:var(--accent-light);color:var(--accent)}.source-leaf .source-choice{margin:4px 0}.source-tree-count{margin:8px 0}
+.deletion-list{display:grid;gap:10px;padding-left:20px;font-size:13px}.deletion-list ul{margin:6px 0 0;padding-left:18px}.stats-table td{vertical-align:top}.stats-sheet{font-size:13px;margin:12px 0 8px}
+@media(max-width:700px){.tree-toggle{width:40px;height:40px;flex-basis:40px}.source-tree ul{padding-left:10px;margin-left:8px}}
+/* Evidence drawer: header actions wrap instead of overflowing (Download was cut off). */
+.detail-drawer .drawer-actions{flex-wrap:wrap}
+/* AI drafting (impact_ai.py): sentence view, citation chips, popovers, progress. */
+.impact-heading>.actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+.ai-draft-view{margin:18px 0 6px;padding:14px 16px;background:white;border:1px solid var(--line);border-radius:8px}
+.ai-draft-meta{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;font-size:12px;color:var(--muted)}
+.ai-sentences{font-size:15px;line-height:1.95;margin:12px 0 4px}
+.ai-sentence.flagged{background:#fff1b8;border-radius:3px;box-shadow:0 0 0 2px #fff1b8;cursor:pointer}
+.ai-sentence.flagged.error{background:#ffd9cf;box-shadow:0 0 0 2px #ffd9cf}
+.ai-sentence.flagged:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.cite-chip{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 5px;margin:0 1px 0 2px;border:1px solid var(--accent);border-radius:10px;background:var(--accent-light);color:var(--accent);font-size:11px;font-weight:600;line-height:1;vertical-align:super;cursor:pointer}
+.cite-chip:hover,.cite-chip:focus-visible{background:var(--accent);color:white;outline:none}
+.ai-popover{position:absolute;z-index:60;background:white;border:1px solid var(--line);border-radius:8px;box-shadow:0 10px 30px #16323c33;padding:14px 16px;font-size:13px;max-height:70vh;overflow:auto}
+.ai-pop-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}.ai-pop-head strong{flex:1}.ai-pop-head .close-btn{min-height:28px;width:28px;padding:0}
+.ai-pop-loc{color:var(--muted);font-size:12px;margin:4px 0;overflow-wrap:anywhere}.ai-pop-q{font-weight:600;margin:8px 0 4px}
+.ai-popover blockquote{margin:6px 0;padding:8px 10px;background:var(--paper);border-left:3px solid var(--teal);white-space:pre-wrap;overflow-wrap:anywhere}
+.ai-pop-values{white-space:pre-wrap;font-family:inherit;font-size:12px;background:var(--paper);padding:8px;border-radius:4px;max-height:220px;overflow:auto}
+.ai-pop-basis{margin:10px 0;font-size:12px}.ai-pop-basis span{display:block;color:var(--muted);margin-bottom:3px}.ai-pop-basis q{background:#eaf6f3;padding:2px 4px;border-radius:3px}
+.ai-pop-flags{margin:6px 0;padding-left:18px;color:#865400}.ai-popover .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}.ai-popover audio{margin:4px 0}
+.ai-dialog{width:760px;max-width:95vw}
+.ai-topic-list,.ai-custom{border:1px solid var(--line);border-radius:6px;padding:10px 14px;margin:12px 0}
+.ai-topic-list label{display:flex;gap:10px;align-items:flex-start;margin:8px 0;font-weight:400}.ai-topic-list small{display:block;color:var(--muted);font-size:12px}
+.ai-custom label{display:block;font-size:13px;margin:8px 0 4px}.ai-custom input{width:100%}.ai-custom .actions{display:flex;gap:10px;align-items:center;margin-top:8px}
+.ai-preview-groups{padding-left:18px;font-size:13px;line-height:1.7}.ai-preview-groups details{font-size:12px;color:var(--muted)}
+.ai-steps{list-style:none;padding:0;margin:16px 0;display:grid;gap:10px;font-size:13px}.ai-steps li{display:flex;gap:10px;align-items:flex-start}.ai-steps small{display:block;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.ai-step-dot{width:12px;height:12px;border-radius:50%;margin-top:4px;flex:0 0 12px;background:var(--line)}
+.ai-steps .running .ai-step-dot{background:var(--blue);animation:ai-pulse 1s infinite alternate}.ai-steps .done .ai-step-dot{background:var(--teal)}.ai-steps .error .ai-step-dot{background:#c0392b}.ai-steps .skipped .ai-step-dot{background:#d4a017}
+.ai-steps .error small{color:#a12a1d}
+@keyframes ai-pulse{from{opacity:.4}to{opacity:1}}
+.ai-example-list{list-style:none;padding:0;margin:12px 0;display:grid;gap:10px}.ai-example-list li{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;padding:10px 12px;background:var(--paper);border-radius:6px}.ai-example-list p{margin:4px 0;font-size:13px}
+.ai-example-form label{display:block;font-size:13px;margin:10px 0 4px}.ai-example-form input,.ai-example-form textarea{width:100%}
+@media(max-width:700px){.impact-heading>.actions{justify-content:flex-start}.ai-dialog{max-width:100%}}

@@ -1,6 +1,6 @@
 # Fieldnote — Activity Manager (local demo)
 
-Import, review and report activity data in four categories: Stakeholders, Inputs, Outputs and Impact. Python backend and plain HTML/CSS/JavaScript frontend, served by one Python process. Python 3.10+; no pip packages, npm, API key or internet required.
+Import, review and report activity data in four categories: Stakeholders, Inputs, Outputs and Impact. Python backend and plain HTML/CSS/JavaScript frontend, served by one Python process. Python 3.10+; no pip packages or npm. API keys and internet are needed only for the optional AI Impact drafting (`OPENAI_API_KEY`) and audio transcription (`GROQ_API_KEY`), read from environment variables or a git-ignored `.env`.
 
 ## Start
 

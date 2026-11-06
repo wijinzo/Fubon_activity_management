@@ -42,7 +42,8 @@ def preparation(row):
     data = json.loads(row["payload_json"])
     return {"purpose": row["purpose"], "payload": data,
             "review_status": row["review_status"], "revision": row["revision"], "updated_at": row["updated_at"],
-            "processing_status": "manual_ready" if data["text"] or data["attendance_rows"] or data["survey_rows"] else
+            "processing_status": "transcribed" if data.get("transcription") else
+            "manual_ready" if data["text"] or data["attendance_rows"] or data["survey_rows"] else
             "not_requested" if row["purpose"] in ("evidence", "excel") else "awaiting_integration",
             "index_status": "not_connected"}
 
@@ -60,16 +61,90 @@ def attendance_summary(rows):
     return counts
 
 
-def sources(activity):
-    """Return source units, not a RAG index. Only same-activity, non-Impact content."""
-    result = []
+FINGERPRINT_KEYS = ("key", "title", "text", "location", "review_status", "file_id", "purpose", "revision")
+SUMMARY_CATEGORIES = ("stakeholders", "inputs", "outputs")
 
-    def add(key, title, text, location, status, file_id, purpose, revision):
+
+def _number(value):
+    return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
+def _summary_text(category, records):
+    """Program-computed totals so numbers survive when individual records are many. Not an interpretation."""
+    def numeric(value):
+        return type(value) in (int, float)
+    lines = [f"Records: {len(records)}"]
+    if category == "inputs":
+        hours, missing = {}, 0
+        for r in records:
+            f = r["fields"]
+            if not any(f.get(k) not in (None, "") for k in ("personnel_type", "personnel_role", "personnel_count", "working_hours", "total_person_hours")):
+                continue
+            if numeric(f.get("total_person_hours")):
+                kind = f.get("personnel_type") or "type not provided"
+                hours[kind] = hours.get(kind, 0) + f["total_person_hours"]
+            else:
+                missing += 1
+        if hours:
+            lines.append("Personnel hours by type: " + "; ".join(f"{k} {_number(v)}" for k, v in hours.items())
+                         + f" (total {_number(sum(hours.values()))} person-hours)")
+        if missing:
+            lines.append(f"Personnel records without person-hours: {missing}")
+        resources = {}
+        for r in records:
+            f = r["fields"]
+            if f.get("resource_item") and numeric(f.get("resource_quantity")):
+                key = (f["resource_item"], f.get("resource_unit") or "")
+                resources[key] = resources.get(key, 0) + f["resource_quantity"]
+        if resources:
+            lines.append("Resources: " + "; ".join(f"{item} {_number(q)}{(' ' + unit) if unit else ''}" for (item, unit), q in resources.items()))
+    elif category == "outputs":
+        groups, missing = {}, 0
+        for r in records:
+            f = r["fields"]
+            if numeric(f.get("participant_count")):
+                kind = f.get("participant_group") or "group not provided"
+                groups[kind] = groups.get(kind, 0) + f["participant_count"]
+            else:
+                missing += 1
+        if groups:
+            lines.append("Participant counts by group: " + "; ".join(f"{k} {_number(v)}" for k, v in groups.items())
+                         + f" (total {_number(sum(groups.values()))} participant attendances)")
+        if missing:
+            lines.append(f"Output records without a participant count: {missing}")
+    else:
+        for key, title in (("participant_group", "Participant groups"), ("organization_name", "Organizations"), ("personnel_role", "Roles")):
+            values = {}
+            for r in records:
+                value = r["fields"].get(key)
+                if value not in (None, ""):
+                    values[str(value)] = values.get(str(value), 0) + 1
+            if values:
+                lines.append(f"{title}: " + "; ".join(f"{k} ({v})" for k, v in values.items()))
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
+def sources(activity):
+    """Return source units, not a RAG index. Only same-activity, non-Impact content.
+
+    Every unit carries group metadata (file, category, column/question) for the source tree. The fingerprint
+    covers only FINGERPRINT_KEYS, so the citation contract is unchanged by the extra metadata."""
+    from adapters import survey
+    result = []
+    files = {f["id"]: f for f in activity["files"]}
+
+    def group(file_id, category, column, column_label):
+        file = files.get(file_id)
+        return {"file_id": file_id if file else None, "file_name": file["name"] if file else None,
+                "category": category, "column": column, "column_label": column_label}
+
+    def add(key, title, text, location, status, file_id, purpose, revision, unit_group, **extra):
         if not text.strip():
             return
         item = dict(key=key, title=title, text=text, location=location, review_status=status,
                     file_id=file_id, purpose=purpose, revision=revision)
         item["fingerprint"] = hashlib.sha256(json.dumps(item, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        item.update(extra, group=unit_group)
         result.append(item)
 
     for file in activity["files"]:
@@ -77,23 +152,73 @@ def sources(activity):
         if not p:
             continue
         data = p["payload"]
-        add("file:" + file["id"], file["name"], data["text"], data["location"], p["review_status"],
-            file["id"], p["purpose"], p["revision"])
+        if data.get("transcript_segments"):
+            # Audio transcription: one unit per segment (or a few consecutive ones) instead of the whole text.
+            from adapters import audio_transcribe
+            for unit in audio_transcribe.source_units(file, p):
+                add(unit["key"], unit["title"], unit["text"], unit["location"], p["review_status"], file["id"], "audio",
+                    p["revision"], group(file["id"], "observations", "transcript", "Transcript"), start=unit["start"], end=unit["end"])
+        else:
+            add("file:" + file["id"], file["name"], data["text"], data["location"], p["review_status"],
+                file["id"], p["purpose"], p["revision"], group(file["id"], "observations", "prepared", "Prepared content"))
         for index, row in enumerate(data["survey_rows"]):
             if not row["answer"].strip():
                 continue
             add(f"survey:{file['id']}:{index}", file["name"], f"Question: {row['question']}\nAnswer: {row['answer']}",
-                row["response_ref"] or f"Response row {index + 1}", p["review_status"], file["id"], "survey", p["revision"])
+                row["response_ref"] or f"Response row {index + 1}", p["review_status"], file["id"], "survey", p["revision"],
+                group(file["id"], "observations", "question:" + row["question"][:200], row["question"][:200]))
         if data["attendance_rows"]:
             summary = attendance_summary(data["attendance_rows"])
             add("attendance:" + file["id"], file["name"], "Attendance review: " + ", ".join(f"{k}: {v}" for k, v in summary.items()),
-                "Attendance rows", p["review_status"], file["id"], "attendance", p["revision"])
-    for r in activity["records"]:
-        if r["category"] == "impact" or r["review_status"] == "excluded":
-            continue
+                "Attendance rows", p["review_status"], file["id"], "attendance", p["revision"],
+                group(file["id"], "outputs", "attendance", "Attendance review"))
+    usable = [r for r in activity["records"] if r["category"] != "impact" and r["review_status"] != "excluded"]
+    for r in usable:
         text = "\n".join(f"{activity.get('field_labels', {}).get(k, k)}: {v}" for k, v in r["fields"].items() if v not in (None, ""))
-        add("record:" + r["id"], r["title"], text, r["source"].get("label", "Activity record"),
-            r["review_status"], r["source"].get("file_id"), "record", r["updated_at"])
+        source, file_id = r["source"], r["source"].get("file_id")
+        question = source.get("survey", {}).get("question")
+        if question:
+            unit_group = group(file_id, r["category"], f"{source.get('sheet_name')}:{source['survey'].get('column')}", question[:200])
+        elif source.get("sheet_name"):
+            unit_group = group(file_id, r["category"], "sheet:" + source["sheet_name"], source["sheet_name"])
+        else:
+            unit_group = group(file_id, r["category"], "records", "Records")
+        add("record:" + r["id"], r["title"], text, source.get("label", "Activity record"),
+            r["review_status"], file_id, "record", r["updated_at"], unit_group)
+        file_name = files.get(file_id, {}).get("name", "Questionnaire")
+        for response in source.get("responses") or []:
+            if not isinstance(response, dict) or not str(response.get("text", "")).strip():
+                continue
+            add(f"response:{file_id}:{source.get('sheet_name')}:{response.get('cell')}",
+                f"{response.get('respondent_id')} — {(question or r['title'])[:80]}",
+                f"Question: {question or r['title']}\nAnswer: {response['text']}",
+                f"{file_name} › {source.get('sheet_name')} › {response.get('cell')}",
+                r["review_status"], file_id, "survey", r["updated_at"], unit_group,
+                respondent_id=response.get("respondent_id"))
+    # Program-computed summaries per file and category.
+    buckets = {}
+    for r in usable:
+        if r["category"] in SUMMARY_CATEGORIES:
+            buckets.setdefault((r["source"].get("file_id") if r["source"].get("file_id") in files else None, r["category"]), []).append(r)
+    for (file_id, category), records in buckets.items():
+        text = _summary_text(category, records)
+        status = "confirmed" if all(r["review_status"] == "confirmed" for r in records) else "pending_review"
+        place = files[file_id]["name"] if file_id else "Activity records"
+        add(f"summary:{file_id or 'activity'}:{category}", f"Program summary — {category}", text, f"{place} › {category} (computed)",
+            status, file_id, "summary", f"{len(records)}:{max(r['updated_at'] for r in records)}",
+            group(file_id, category, "summary", "Program summary (computed)"))
+    # Column statistics stored with each questionnaire import.
+    for file in activity["files"]:
+        for sheet in file.get("survey_stats") or []:
+            records = [r for r in usable if r["source"].get("file_id") == file["id"] and r["source"].get("sheet_name") == sheet["sheet_name"]]
+            status = "confirmed" if records and all(r["review_status"] == "confirmed" for r in records) else "pending_review"
+            for item in sheet["columns"]:
+                if item.get("identity") or not item.get("answered") or item.get("type") in ("metadata", "excluded"):
+                    continue
+                add(f"stats:{file['id']}:{sheet['sheet_name']}:{item['column']}", f"{item['header'][:80]} — statistics",
+                    f"{item['header']}\n{survey.statistics_text(item)}",
+                    f"{file['name']} › {sheet['sheet_name']} › column {item['letter']} (computed)", status, file["id"], "statistics",
+                    sheet["updated_at"], group(file["id"], "observations", f"{sheet['sheet_name']}:{item['column']}", item["header"][:200]))
     return result
 
 
@@ -121,7 +246,8 @@ def enrich(db, activity):
 
 def validate_payload(body, purpose, api):
     payload = body.get("payload")
-    if not isinstance(payload, dict) or set(payload) - {"text", "location", "attendance_rows", "survey_rows"}:
+    if not isinstance(payload, dict) or set(payload) - {"text", "location", "attendance_rows", "survey_rows",
+                                                        "transcript_segments", "transcription"}:
         raise api.RequestError("Provide a valid preparation payload.")
     result = {"text": api.clean_text(payload.get("text", ""), "Prepared text", 50000),
               "location": api.clean_text(payload.get("location", ""), "Source location", 300),
@@ -141,6 +267,10 @@ def validate_payload(body, purpose, api):
             else:
                 result[key].append({k: api.clean_text(row.get(k, ""), k, limit, True if k == "question" else False)
                                     for k, limit in (("question", 2000), ("answer", 10000), ("response_ref", 160))})
+    from adapters import audio_transcribe
+    segments = audio_transcribe.validate_segments(payload.get("transcript_segments"), purpose, api)
+    if segments:  # Transcript text is derived from the edited segments; provenance is kept by the server.
+        result.update(text=audio_transcribe.joined_text(segments), transcript_segments=segments)
     if len(json.dumps(result, ensure_ascii=False)) > 500000:
         raise api.RequestError("Preparation is too large; split the source into smaller files.")
     return result
@@ -154,6 +284,11 @@ def dispatch(db, method, path, body, api):
         if not file:
             raise api.RequestError("File not found.", 404)
         existing = db.execute("SELECT * FROM file_preparations WHERE file_id=?", (fid,)).fetchone()
+        if action == "process" and method == "POST":
+            from adapters import audio_transcribe
+            handled = audio_transcribe.process(db, file, existing, body, api)
+            if handled is not None:
+                return handled
         if action in ("process", "index") and method == "POST":
             return {"available": False, "status": "not_connected", "message":
                     "Automatic processing is not connected. Add or review content manually." if action == "process" else
@@ -166,6 +301,10 @@ def dispatch(db, method, path, body, api):
                 raise api.RequestError("This source changed. Reopen it before saving.", 409)
             purpose = validate_purpose(body.get("purpose"), api.Path(file["name"]).suffix.lower(), api)
             data = validate_payload(body, purpose, api)
+            if data.get("transcript_segments") and existing:
+                previous = json.loads(existing["payload_json"]).get("transcription")
+                if previous:
+                    data["transcription"] = previous
             status = body.get("review_status", "pending_review")
             if status not in ("pending_review", "confirmed"):
                 raise api.RequestError("Unknown preparation review state.")

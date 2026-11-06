@@ -34,7 +34,19 @@ NONE_ANSWER = re.compile(r"^(沒有|没有|無|否|no\b|none\b)", re.IGNORECASE)
 SESSION = re.compile(r"\[\s*(.+?)\s*(?:[─—–]|\s-\s)\s*(.+?)\s*\]")
 ORGANIZATION_KEYWORDS = ("團隊", "協會", "影展", "基金會", "學校", "大學", "公司", "中心")
 PROGRAM = re.compile(r"「(.+?)」")
-OPTION_SPLIT = re.compile(r",\s*(?![^()（）]*[)）])")
+OPTION_SPLIT = re.compile(r",\s*(?![^()（）]*[)）])")  # legacy comma rule; see split_outside_parentheses
+SEPARATORS = (",", "、", ";", "；", "/", "\n")
+SEPARATOR_NAMES = {",": "comma (,)", "、": "enumeration comma (、)", ";": "semicolon (;)", "；": "full-width semicolon (；)",
+                   "/": "slash (/)", "\n": "line break"}
+OPEN_PARENS, CLOSE_PARENS = "(（[［【「", ")）]］】」"
+# Choice detection by repetition: answers (or their pieces) must recur across respondents.
+REPETITION_MIN_ANSWERS = 5
+REPETITION_SHARE = 0.75
+REPETITION_MAX_OPTIONS = 30
+REPETITION_GAIN = 0.1
+LIST_ITEM_MAX_LENGTH = 30
+LIST_SPLIT_SHARE = 0.3
+LIST_TOP_ITEMS = 10
 TIME = re.compile(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:\s*(上午|下午)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?)?")
 MAX_SCALE = 20
 MAX_PROPOSED_OPTIONS = 30
@@ -100,14 +112,75 @@ def _numeric_scale(answers):
     return None
 
 
-def split_options(answer, multiple):
+def split_outside_parentheses(answer, separator):
+    """Split on separator, never inside (), （）, [], 【】 or 「」. Pieces are stripped and de-duplicated."""
+    pieces, current, depth = [], [], 0
+    for char in answer:
+        if char in OPEN_PARENS:
+            depth += 1
+        elif char in CLOSE_PARENS and depth:
+            depth -= 1
+        if char == separator and not depth:
+            pieces.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    pieces.append("".join(current))
+    return list(dict.fromkeys(piece.strip() for piece in pieces if piece.strip()))
+
+
+def split_options(answer, multiple, separator=","):
     if not multiple:
         return [answer]
-    return list(dict.fromkeys(option.strip() for option in OPTION_SPLIT.split(answer) if option.strip()))
+    return split_outside_parentheses(answer, separator or ",")
+
+
+def _recurrence(answers, separator):
+    """Measure how much the pieces of answers recur across respondents.
+
+    separator None measures whole answers. Returns share of piece occurrences that belong to a piece given by
+    two or more respondents, the number of such recurring pieces, all distinct pieces and how many answers split."""
+    split = [split_outside_parentheses(answer, separator) if separator else [answer] for answer in answers]
+    counts = Counter(piece for pieces in split for piece in pieces)
+    occurrences = sum(counts.values()) or 1
+    recurring = {piece: count for piece, count in counts.items() if count >= 2}
+    return {"separator": separator, "share": sum(recurring.values()) / occurrences, "recurring": len(recurring),
+            "distinct": len(counts), "split_answers": sum(len(pieces) > 1 for pieces in split),
+            "mean_length": sum(len(piece) * count for piece, count in counts.items()) / occurrences, "counts": counts}
+
+
+def best_separator(answers):
+    """The separator whose pieces recur most (ties: fewer distinct pieces, then SEPARATORS order), or None."""
+    candidates = [_recurrence(answers, separator) for separator in SEPARATORS]
+    candidates = [c for c in candidates if c["split_answers"]]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda c: (round(c["share"], 6), -c["distinct"]))
+
+
+def repetition_choice(answers):
+    """Return (type, separator, reason) when answers recur across respondents, else None.
+
+    Commas alone never make a column multiple choice: the split pieces must recur across many respondents, and the
+    split must explain the answers better than the whole answers do."""
+    if len(answers) < REPETITION_MIN_ANSWERS:
+        return None
+    whole = _recurrence(answers, None)
+    best = best_separator(answers)
+    if (best and best["share"] >= REPETITION_SHARE and best["recurring"] <= REPETITION_MAX_OPTIONS
+            and (best["share"] - whole["share"] >= REPETITION_GAIN or whole["distinct"] > best["distinct"])):
+        return "multiple", best["separator"], (
+            f"Answers split by {SEPARATOR_NAMES[best['separator']]} give {best['recurring']} options that recur across "
+            f"respondents ({best['share'] * 100:.0f}% of selections); the header does not need to say 複選")
+    if whole["share"] >= REPETITION_SHARE and whole["recurring"] <= REPETITION_MAX_OPTIONS:
+        return "single", None, (f"{whole['recurring']} answers recur across respondents "
+                                f"({whole['share'] * 100:.0f}% of answers)")
+    return None
 
 
 def _propose_type(header, answers):
-    """Return (type, scale, positive, reason). Commas in answers never make a question multiple choice."""
+    """Return (type, scale, positive, reason). Commas in answers never make a question multiple choice;
+    recurrence of the split pieces across respondents does (see repetition_choice)."""
     compact = [_compact_text(answer) for answer in answers]
     if is_timestamp(header):
         return "metadata", [], [], "Submission timestamp"
@@ -123,6 +196,9 @@ def _propose_type(header, answers):
         return "rating", list(scale), list(scale[:2]), "Small whole numbers; confirm the order and positive values"
     if any(keyword in header.lower() for keyword in MULTIPLE_HEADER_KEYWORDS):
         return "multiple", [], [], "The question says multiple answers are allowed (複選)"
+    repeated = repetition_choice(answers)
+    if repeated:
+        return repeated[0], [], [], repeated[2]
     distinct = len(set(compact))
     if distinct <= 12 and distinct <= len(answers) / 2:
         return "single", [], [], "Few distinct answers"
@@ -161,7 +237,9 @@ def propose_sheet(sheet_rows, identity_columns=()):
         else:
             kind, scale, positive, reason = _propose_type(header, answers)
         multiple = kind == "multiple"
-        counts = Counter(option for answer in answers for option in split_options(answer, multiple))
+        detected = best_separator(answers) if answers and not identity else None
+        separator = detected["separator"] if detected else ","
+        counts = Counter(option for answer in answers for option in split_options(answer, multiple, separator))
         if identity:
             options = []  # never echo names back to the screen
         elif kind == "text":
@@ -172,12 +250,15 @@ def propose_sheet(sheet_rows, identity_columns=()):
             "column": column, "letter": column_letter(column), "header": header, "type": kind,
             "answered": len(answers), "distinct": len(counts), "options": options,
             "scale": scale, "positive": positive, "reason": reason, "identity": identity,
+            "separator": separator, "separator_name": SEPARATOR_NAMES[separator],
         })
     return {"header_row": row_number, "responses": len(data), "columns": columns}
 
 
 def validate_config(proposal, config):
-    """Return {column: {"type", "scale", "positive"}}; raise SurveyConfigError with a readable message."""
+    """Return {column: {"type", "scale", "positive", "separator"}}; raise SurveyConfigError with a readable message.
+
+    separator applies to multiple choice; when omitted the proposal's detected separator is used."""
     if not isinstance(config, dict) or not isinstance(config.get("columns"), list):
         raise SurveyConfigError("Send the question types as a list of columns.")
     headers = {column["column"]: column for column in proposal["columns"]}
@@ -193,7 +274,12 @@ def validate_config(proposal, config):
             raise SurveyConfigError(f"Choose a question type for “{header}”.")
         if headers[item["column"]].get("identity") and kind not in ("metadata", "excluded"):
             raise SurveyConfigError(f"“{header}” identifies respondents; set it to Metadata or Excluded.")
-        entry = {"type": kind, "scale": [], "positive": []}
+        entry = {"type": kind, "scale": [], "positive": [], "separator": None}
+        if kind == "multiple":
+            separator = item.get("separator", headers[item["column"]].get("separator", ","))
+            if separator not in SEPARATORS:
+                raise SurveyConfigError(f"Choose a valid answer separator for multiple-choice question “{header}”.")
+            entry["separator"] = separator
         if kind == "rating":
             scale, positive = item.get("scale"), item.get("positive")
             if (not isinstance(scale, list) or not 2 <= len(scale) <= MAX_SCALE
@@ -207,7 +293,7 @@ def validate_config(proposal, config):
             entry["positive"] = [_compact_text(v) for v in positive]
         chosen[item["column"]] = entry
     for column in headers:
-        chosen.setdefault(column, {"type": "excluded", "scale": [], "positive": []})
+        chosen.setdefault(column, {"type": "excluded", "scale": [], "positive": [], "separator": None})
     return chosen
 
 
@@ -236,10 +322,10 @@ def _percent(count, total):
     return f"{count / total * 100:.1f}%"
 
 
-def option_counts(answers, multiple):
+def option_counts(answers, multiple, separator=","):
     """Respondents per option. In multiple choice, options chosen by only one respondent are grouped
     as 其他 and 其他 counts distinct respondents, so no percentage can exceed 100%."""
-    chosen = [split_options(answer, multiple) for answer in answers]
+    chosen = [split_options(answer, multiple, separator) for answer in answers]
     counts = Counter(option for options in chosen for option in options)
     if not multiple or len(answers) < 2:
         return counts
@@ -393,8 +479,8 @@ def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings, 
 
         if kind in ("single", "multiple"):
             multiple = kind == "multiple"
-            counts = option_counts(answers, multiple)
-            extra = {}
+            counts = option_counts(answers, multiple, config[column].get("separator") or ",")
+            extra = {"choice": {"separator": config[column].get("separator")}} if multiple else {}
             if intention:
                 extra["suggestion"] = {
                     "proposed_category": "impact",
@@ -441,3 +527,77 @@ def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings, 
             records.append(record("observations", label, {"content_description": description},
                                   column, "open_text", answered, {**extra, "responses": chunk}))
     return records
+
+
+def _text_statistics(answers):
+    """Answered count and average length; for short separated items (name/title lists) the most frequent items.
+
+    The item counts are labelled 約略統計: splitting free text is approximate and spelling variants are not merged."""
+    stats = {"answered": len(answers), "average_length": round(sum(len(a) for a in answers) / len(answers), 1)}
+    best = best_separator(answers)
+    if best and best["split_answers"] / len(answers) >= LIST_SPLIT_SHARE and best["mean_length"] <= LIST_ITEM_MAX_LENGTH:
+        items = [(value, count) for value, count in best["counts"].most_common()
+                 if count >= 2 and not NONE_ANSWER.match(value)][:LIST_TOP_ITEMS]
+        if items:
+            stats["list_items"] = {"label": "約略統計", "approximate": True, "separator": best["separator"],
+                                   "separator_name": SEPARATOR_NAMES[best["separator"]],
+                                   "items": [{"value": value[:120], "count": count} for value, count in items]}
+    return stats
+
+
+def column_statistics(sheet_rows, proposal, config, excluded_rows=None):
+    """Program-computed statistics for every column of one confirmed sheet, stored with the import.
+
+    Identity columns report only how many cells were filled; their values are never returned."""
+    found = _header_row(sheet_rows)
+    if not found:
+        return []
+    index, _, headers = found
+    excluded_rows = excluded_rows or {}
+    kept = [row for row_number, row in _data_rows(sheet_rows, index, headers) if row_number not in excluded_rows]
+    identity = {c["column"] for c in proposal["columns"] if c.get("identity")}
+    result = []
+    for column in sorted(headers):
+        entry = config.get(column, {"type": "excluded"})
+        kind = entry["type"]
+        answers = [a for a in (_text(row.get(column)) for row in kept) if a]
+        item = {"column": column, "letter": column_letter(column), "header": headers[column], "type": kind,
+                "responses": len(kept), "answered": len(answers), "identity": column in identity}
+        if column in identity or not answers or kind in ("metadata", "excluded"):
+            result.append(item)
+            continue
+        if kind == "rating":
+            counts = Counter(_compact_text(answer) for answer in answers)
+            positive = sum(counts[level] for level in entry["positive"])
+            item["distribution"] = [{"value": level, "count": counts[level]} for level in entry["scale"]]
+            item["invalid"] = sum(count for level, count in counts.items() if level not in entry["scale"])
+            item["positive"] = {"options": entry["positive"], "count": positive, "share": round(positive / len(answers), 3)}
+        elif kind in ("single", "multiple"):
+            multiple = kind == "multiple"
+            counts = option_counts(answers, multiple, entry.get("separator") or ",")
+            item["options"] = [{"value": value[:120], "count": count} for value, count in counts.most_common(MAX_PROPOSED_OPTIONS)]
+            if multiple:
+                item["separator"] = entry.get("separator") or ","
+                item["separator_name"] = SEPARATOR_NAMES[item["separator"]]
+        else:
+            item.update(_text_statistics(answers))
+        result.append(item)
+    return result
+
+
+def statistics_text(item):
+    """One readable line per column statistic (used as an Impact source unit)."""
+    n = item["answered"]
+    if item.get("distribution") is not None:
+        parts = "；".join(f"{d['value']} {d['count']}（{_percent(d['count'], n)}）" for d in item["distribution"] if d["count"])
+        positive = item["positive"]
+        return (f"評分分布：{parts}" + (f"；無效 {item['invalid']}" if item["invalid"] else "")
+                + f"。正向（{'＋'.join(positive['options'])}）{_percent(positive['count'], n)}（n={n}）")
+    if item.get("options") is not None:
+        return "選項統計：" + _counts_text(Counter({o["value"]: o["count"] for o in item["options"]}), n, item["type"] == "multiple")
+    if item.get("average_length") is not None:
+        text = f"文字回覆 {n} 則（共 {item['responses']} 份），平均 {item['average_length']} 字"
+        if item.get("list_items"):
+            text += "；常見項目（約略統計）：" + "、".join(f"{i['value']} {i['count']}" for i in item["list_items"]["items"])
+        return text
+    return f"已填答 {n} 則（共 {item['responses']} 份）"
