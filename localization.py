@@ -98,6 +98,8 @@ MESSAGES = {
     "err.invalid_source": _m("Invalid source format.", "來源格式無效。"),
     "err.activity_not_found": _m("Activity not found.", "找不到活動。"),
     "err.record_not_found": _m("Record not found.", "找不到紀錄。"),
+    "slide.err.invalid": _m("Unknown slide cell or invalid text.", "簡報表的欄位或文字不正確。"),
+    "slide.err.too_long": _m("This cell is too long (max 6000 characters).", "這一格太長了（最多 6000 字）。"),
     "err.record_integrated": _m("This draft was integrated into a final impact and is kept for traceability. Delete the final impact first.", "這則草稿已整合進最終衝擊，為了可追溯而保留。請先刪除最終衝擊。"),
     "err.file_not_found": _m("File not found.", "找不到檔案。"),
     "err.citations_stale": _m("Evidence changed. Reopen the Impact workspace and refresh its citations before confirming.",

@@ -20,6 +20,7 @@ from localization import Msg, as_msg, field_label, t
 from workspace import enrich_activity
 import impact_workflow
 import impact_ai
+import slide_report
 import sheet_review
 
 ROOT = Path(__file__).resolve().parent
@@ -111,6 +112,7 @@ def init_db():
         ''')
         impact_workflow.init_db(db)
         impact_ai.init_db(db)
+        slide_report.init_db(db)
         columns = {row[1] for row in db.execute("PRAGMA table_info(activities)")}
         for column in ("organization_name", "reporting_period", "project_id"):
             if column not in columns:
@@ -536,6 +538,9 @@ def dispatch(method, path, body, query=None):
         workflow_result = impact_workflow.dispatch(db, method, path, body, sys.modules[__name__])
         if workflow_result is not None:
             return workflow_result
+        slide_result = slide_report.dispatch(db, method, path, body, query, sys.modules[__name__])
+        if slide_result is not None:
+            return slide_result
         if path == "/api/activities" and method == "GET":
             rows = activity_rows(db, query.get("project_id"))
             for row in rows:

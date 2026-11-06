@@ -151,8 +151,58 @@ function evidencePanel() {
   const files=activity.files.filter(f=>f.name.toLowerCase().includes(evidenceQuery.toLowerCase()));
   return `<section class="panel"><div class="data-toolbar"><div class="search">${icon('search')}<input id="evidence-query" type="search" placeholder="${t('ws.search_files')}" aria-label="${t('ws.search_evidence_files')}" value="${esc(evidenceQuery)}"></div><button class="btn" data-action="upload-excel">${icon('file')} ${t('ws.upload_excel')}</button><button class="btn primary" data-action="upload-media">${icon('upload')} ${t('ws.upload_evidence')}</button></div><div class="table-scroll"><table class="dense-table"><thead><tr><th>${t('ws.file')}</th><th>${t('common.status')}</th><th>${t('ws.records')}</th><th>${t('ws.uploaded')}</th><th>${t('common.actions')}</th></tr></thead><tbody>${files.map(f=>{const rows=activity.records.filter(r=>r.source.file_id===f.id||r.evidence_ids.includes(f.id));return `<tr data-evidence-file="${f.id}" tabindex="0" aria-label="${t('ws.open_details_for',{name:esc(f.name)})}"><td><div class="file-title">${icon(f.kind==='excel'?'file':f.kind==='media'?'image':'folder')}<div><strong>${esc(f.name)}</strong><span class="subtext">${esc(label(f.kind))} · ${(f.size/1024).toFixed(1)} KB</span></div></div>${f.warning?`<details class="file-details"><summary>${t('ws.processing_details')}</summary><p>${esc(f.warning)}</p></details>`:''}</td><td>${badge(f.status)}</td><td>${rows.length}</td><td>${esc(fmtDate(f.created_at))}</td><td><div class="actions">${f.name.toLowerCase().endsWith('.xlsx')?`<button class="btn small ${f.status==='needs_setup'?'primary':''}" data-work="survey" data-id="${f.id}">${t('ws.questionnaire_setup')}</button><button class="btn small" data-work="raw" data-id="${f.id}">${t('ws.raw_data_mapping')}</button>`:''}<button class="btn small" data-work="evidence-detail" data-id="${f.id}">${t('common.open')}</button><a class="btn small" href="/api/files/${f.id}" aria-label="${t('ws.download_name',{name:esc(f.name)})}">${icon('download')}</a></div></td></tr>`;}).join('')}</tbody></table></div>${files.length?'':empty(t('ws.no_source_files'),t('ws.no_source_files_text'))}</section>`;
 }
+// Slide table: the client's one-slide summary (four cells), generated from confirmed records and editable.
+// Edits are saved per cell; "Reset" goes back to the generated text. "＿" marks values that are still missing.
+let slideData=null,slideTimers={};
+function slideCellHtml(key){
+  const c=slideData.cells[key];
+  return `<td><textarea data-slide-cell="${key}" class="${c.missing?'missing':''}" aria-label="${esc(slideData.headings[key])}" spellcheck="false">${esc(c.text)}</textarea><div class="slide-cell-foot" data-slide-foot="${key}">${c.edited?`<span class="badge outline">${t('slide.edited')}</span><button type="button" class="text-link" data-slide-reset="${key}">${t('slide.reset')}</button>`:`<span class="muted small">${t('slide.generated')}</span>`}</div></td>`;
+}
+function slidePanelHtml(){
+  if(!slideData)return `<p class="muted">${t('common.loading')}</p>`;
+  const missing=slideData.order.filter(k=>slideData.cells[k].missing).map(k=>slideData.headings[k]);
+  return `${missing.length?`<p class="slide-warning">${t('slide.missing',{cells:esc(missing.join('、'))})}</p>`:''}<div class="table-scroll"><table class="slide-table"><colgroup><col style="width:19%"><col style="width:22%"><col style="width:27%"><col style="width:32%"></colgroup><thead><tr>${slideData.order.map(k=>`<th>${esc(slideData.headings[k])}</th>`).join('')}</tr></thead><tbody><tr>${slideData.order.map(slideCellHtml).join('')}</tr></tbody></table></div>`;
+}
+function slideFit(area){area.style.height='auto';area.style.height=area.scrollHeight+4+'px';}
+function paintSlide(){
+  const box=$('#slide-body');if(!box)return;box.innerHTML=slidePanelHtml();
+  box.querySelectorAll('[data-slide-cell]').forEach(area=>{slideFit(area);area.oninput=()=>{slideFit(area);area.classList.toggle('missing',area.value.includes('＿'));clearTimeout(slideTimers[area.dataset.slideCell]);slideTimers[area.dataset.slideCell]=setTimeout(()=>saveSlideCell(area.dataset.slideCell,area.value),700);};area.onblur=()=>{if(slideTimers[area.dataset.slideCell]){clearTimeout(slideTimers[area.dataset.slideCell]);delete slideTimers[area.dataset.slideCell];saveSlideCell(area.dataset.slideCell,area.value);}};});
+}
+async function loadSlide(){try{slideData=await api(`/activities/${activity.id}/slide`);}catch(error){$('#slide-body').innerHTML=`<p class="form-error">${esc(error.message)}</p>`;return;}paintSlide();}
+async function saveSlideCell(key,text){
+  delete slideTimers[key];
+  try{
+    slideData=await api(`/activities/${activity.id}/slide`,'PATCH',{cell:key,text});
+    const foot=document.querySelector(`[data-slide-foot="${key}"]`);
+    if(foot){const c=slideData.cells[key];foot.innerHTML=c.edited?`<span class="badge outline">${t('slide.edited')}</span><button type="button" class="text-link" data-slide-reset="${key}">${t('slide.reset')}</button>`:`<span class="muted small">${t('slide.generated')}</span>`;}
+    const warn=$('.slide-warning'),missing=slideData.order.filter(k=>slideData.cells[k].missing).map(k=>slideData.headings[k]);
+    if(warn&&!missing.length)warn.remove();else if(warn)warn.textContent=t('slide.missing',{cells:missing.join('、')});
+  }catch(error){toast(error.message);}
+}
+// The copied table carries inline styles so PowerPoint / Word keep the client's colours.
+function slideClipboardHtml(){
+  const cell=k=>esc(slideData.cells[k].text).replace(/\n/g,'<br>');
+  const td='vertical-align:top;padding:6px 8px;border:1px solid #cfe9bd;background:#eef7e8;font-size:12pt;';
+  return `<table style="border-collapse:collapse;width:100%"><tr>${slideData.order.map(k=>`<th style="background:#7ccf3a;color:#ffffff;font-size:14pt;padding:4px;border:1px solid #cfe9bd">${esc(slideData.headings[k])}</th>`).join('')}</tr><tr>${slideData.order.map(k=>`<td style="${td}">${cell(k)}</td>`).join('')}</tr></table>`;
+}
+async function copySlide(){
+  if(Object.keys(slideTimers).length)await Promise.all(Object.keys(slideTimers).map(k=>saveSlideCell(k,document.querySelector(`[data-slide-cell="${k}"]`).value)));
+  if(slideData.order.some(k=>slideData.cells[k].missing)&&!confirm(t('slide.missing_confirm')))return;
+  const htmlText=slideClipboardHtml(),plain=slideData.order.map(k=>`${slideData.headings[k]}\n${slideData.cells[k].text}`).join('\n\n');
+  try{await navigator.clipboard.write([new ClipboardItem({'text/html':new Blob([htmlText],{type:'text/html'}),'text/plain':new Blob([plain],{type:'text/plain'})})]);}
+  catch{const box=document.createElement('div');box.innerHTML=htmlText;box.style.position='fixed';box.style.left='-9999px';document.body.appendChild(box);const range=document.createRange();range.selectNodeContents(box);const sel=getSelection();sel.removeAllRanges();sel.addRange(range);document.execCommand('copy');sel.removeAllRanges();box.remove();}
+  toast(t('slide.copied'));
+}
+document.addEventListener('click',async e=>{
+  const reset=e.target.closest('[data-slide-reset]');
+  if(reset){const key=reset.dataset.slideReset;clearTimeout(slideTimers[key]);delete slideTimers[key];slideData=await api(`/activities/${activity.id}/slide`,'PATCH',{cell:key,text:null});paintSlide();return;}
+  if(e.target.closest('[data-slide="copy"]')){copySlide();return;}
+  const download=e.target.closest('[data-slide="download"]');
+  if(download&&slideData?.order.some(k=>slideData.cells[k].missing)&&!confirm(t('slide.missing_confirm')))e.preventDefault();
+});
 function reportPanel() {
-  return `<div class="report-tools"><span class="muted">${t('ws.report_summary',{confirmed:activity.summary.confirmed_count,pending:activity.summary.pending_count})}</span><div class="actions"><a class="btn" href="${withLang(`/api/activities/${activity.id}/export`)}">${icon('download')} JSON</a><button class="btn" data-work="print">${t('ws.print_pdf')}</button><a class="btn primary" href="${withLang(`/api/activities/${activity.id}/report?download=1`)}">${icon('download')} ${t('ws.download_html')}</a></div></div><iframe class="report-frame" title="${t('ws.report_frame_title')}" src="${withLang(`/api/activities/${activity.id}/report`)}" sandbox="allow-same-origin allow-modals"></iframe>`;
+  slideData=null;setTimeout(loadSlide);
+  return `<section class="panel slide-panel"><div class="section-head slide-head"><div><h2>${t('slide.title')}</h2><p class="muted">${t('slide.help')}</p></div><div class="actions"><a class="btn" data-slide="download" href="/api/activities/${activity.id}/slide?download=1">${icon('download')} ${t('slide.download')}</a><button type="button" class="btn primary" data-slide="copy">${t('slide.copy')}</button></div></div><div id="slide-body"><p class="muted">${t('common.loading')}</p></div></section><h2 class="report-appendix-title">${t('slide.appendix')}</h2><div class="report-tools"><span class="muted">${t('ws.report_summary',{confirmed:activity.summary.confirmed_count,pending:activity.summary.pending_count})}</span><div class="actions"><a class="btn" href="${withLang(`/api/activities/${activity.id}/export`)}">${icon('download')} JSON</a><button class="btn" data-work="print">${t('ws.print_pdf')}</button><a class="btn primary" href="${withLang(`/api/activities/${activity.id}/report?download=1`)}">${icon('download')} ${t('ws.download_html')}</a></div></div><iframe class="report-frame" title="${t('ws.report_frame_title')}" src="${withLang(`/api/activities/${activity.id}/report`)}" sandbox="allow-same-origin allow-modals"></iframe>`;
 }
 renderWorkspace = function() {
   rememberExpandedGroups();

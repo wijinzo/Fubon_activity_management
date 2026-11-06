@@ -86,3 +86,14 @@ dialog.survey-dialog #modal-content>.survey-form{flex:1 1 auto;min-height:0;disp
 .survey-detail .rating-editor label,.survey-detail .rating-confirm{display:inline-flex!important;align-items:center;gap:6px;margin:0;font-weight:400}
 .survey-detail input[type=checkbox]{width:auto;min-height:0;margin:0;flex:none}
 .survey-detail .rating-confirm{margin-top:12px;font-weight:700}
+/* Slide table (client format): green header, light green cells, editable text. */
+.slide-panel{padding:18px 20px;margin-bottom:22px}.slide-head{align-items:flex-start}.slide-head h2{margin:0 0 4px}.slide-head p{margin:0}
+.slide-table{width:100%;min-width:900px;border-collapse:collapse;table-layout:fixed;background:#eef7e8}
+.slide-table th{background:#7ccf3a;color:#fff;font-size:18px;letter-spacing:2px;padding:6px;border:1px solid #cfe9bd}
+.slide-table td{vertical-align:top;padding:0;border:1px solid #cfe9bd}
+.slide-table textarea{display:block;width:100%;box-sizing:border-box;min-height:220px;border:0;resize:vertical;background:transparent;padding:10px 12px;font:15px/1.6 inherit;font-family:inherit;color:inherit;overflow:hidden}
+.slide-table textarea:focus{outline:2px solid var(--accent);outline-offset:-2px;background:#fff}
+.slide-table textarea.missing{box-shadow:inset 3px 0 #e8a300}
+.slide-cell-foot{display:flex;gap:8px;align-items:center;justify-content:flex-end;padding:4px 10px 8px;font-size:12px}
+.slide-warning{margin:0 0 10px;padding:8px 12px;border:1px solid #f0d27a;background:#fffbea;border-radius:8px;font-size:13px}
+.report-appendix-title{margin:8px 0 10px;font-size:16px;color:var(--muted)}

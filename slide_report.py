@@ -1,0 +1,229 @@
+"""Slide table: the client's one-slide summary of an activity (利害關係人 / 投入 / 產出 / 衝擊).
+
+Each of the four cells starts as text generated from the activity's confirmed records; a person can edit any
+cell (the edit is stored and wins until it is reset). Text is Traditional Chinese like the client's slides and
+the AI-written impacts, whatever the UI language. Missing values are written as "＿" so they are easy to spot.
+
+Routes:
+  GET  /api/activities/{id}/slide              → {"cells": {cell: {text, generated, edited, missing}}, "order": [...]}
+  PATCH /api/activities/{id}/slide             body {"cell": ..., "text": str | null}  (null = back to generated)
+  GET  /api/activities/{id}/slide?download=1   → standalone HTML of the slide table
+"""
+import html
+import json
+import re
+from collections import Counter
+
+CELLS = ("stakeholders", "inputs", "outputs", "impact")
+HEADINGS = {"stakeholders": "利害關係人", "inputs": "投入", "outputs": "產出", "impact": "衝擊"}
+BLANK = "＿"
+MAX_TEXT = 6000
+_LECTURER_TITLE = re.compile(r" - 講師 - (.+?)(?: \(\d{4}-\d{2}-\d{2}\))?$")
+_POSITIVE = re.compile(r"正向[^0-9]*([\d.]+%)（n=(\d+)）")
+_MARKER = re.compile(r"\s*\[\d+\]")
+
+
+def init_db(db):
+    db.execute("CREATE TABLE IF NOT EXISTS slide_edits (activity_id TEXT NOT NULL, cell TEXT NOT NULL, "
+               "text TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(activity_id, cell))")
+
+
+def _text(value):
+    return str(value).strip() if value is not None and str(value).strip() else ""
+
+
+def _num(value):
+    return f"{value:g}" if isinstance(value, (int, float)) else None
+
+
+def _sum(values):
+    numbers = [v for v in values if isinstance(v, (int, float))]
+    return sum(numbers) if numbers else None
+
+
+def _confirmed(activity, category):
+    return [r for r in activity["records"] if r["category"] == category and r["review_status"] == "confirmed"]
+
+
+def _responses(activity):
+    counts = [r["source"]["survey"]["responses"] for r in activity["records"]
+              if r["review_status"] == "confirmed" and isinstance((r.get("source") or {}).get("survey"), dict)
+              and isinstance(r["source"]["survey"].get("responses"), int)]
+    return max(counts) if counts else None
+
+
+def _lecturer_name(record):
+    match = _LECTURER_TITLE.search(record.get("title") or "")
+    return match.group(1).strip() if match else None
+
+
+def stakeholders(activity):
+    records = _confirmed(activity, "stakeholders")
+    groups = [g for g in dict.fromkeys(_text(r["fields"].get("participant_group")) for r in records) if g]
+    lecturers = [n for n in dict.fromkeys(_lecturer_name(r) for r in records) if n]
+    organizations = [o for o in dict.fromkeys(_text(r["fields"].get("organization_name")) for r in records) if o]
+    others = [x for x in dict.fromkeys(_text(r["fields"].get("personnel_role")) for r in records
+                                       if not _lecturer_name(r)) if x]
+    parts = []
+    if groups:
+        responses = _responses(activity)
+        if responses:  # "活動參加者（問卷填答者）" → "活動參加者（問卷填答 92 人）"
+            groups = [re.sub(r"（[^）]*問卷[^）]*）$", "", g) for g in groups]
+        parts.append("、".join(dict.fromkeys(groups)) + (f"（問卷填答 {responses} 人）" if responses else ""))
+    if lecturers:
+        parts.append("講師\n" + "、".join(lecturers))
+    if others:
+        parts.append("工作人員\n" + "、".join(others))
+    if organizations:
+        parts.append("合作單位\n" + "、".join(organizations))
+    return "\n\n".join(f"{i}.{p}" for i, p in enumerate(parts, 1)) or f"1.{BLANK}"
+
+
+def inputs(activity):
+    records = _confirmed(activity, "inputs")
+    people = {"internal": [], "external": [], "lecturer": []}
+    resources = []
+    for record in records:
+        fields = record["fields"]
+        if fields.get("resource_item") is not None:
+            quantity, unit = _num(fields.get("resource_quantity")), _text(fields.get("resource_unit"))
+            resources.append(_text(fields["resource_item"]) + (f" {quantity}{unit}" if quantity else ""))
+        elif "講師" in _text(fields.get("personnel_role")):
+            people["lecturer"].append(record)
+        elif fields.get("personnel_type") == "internal":
+            people["internal"].append(record)
+        else:
+            people["external"].append(record)
+
+    def count(group):
+        if group and all((r.get("source") or {}).get("people_keys") for r in group):
+            return str(len({k for r in group for k in r["source"]["people_keys"]}))
+        total = _sum(r["fields"].get("personnel_count") for r in group)
+        return _num(total) or BLANK
+
+    def hours(group):
+        return _num(_sum(r["fields"].get("total_person_hours") for r in group)) or BLANK
+    lines = []
+    letters = iter("abcdefgh")
+    if people["internal"]:
+        roles = "、".join(x for x in dict.fromkeys(_text(r["fields"].get("personnel_role")) for r in people["internal"]) if x)
+        lines.append(f"{next(letters)}.內部人力{count(people['internal'])}人{f'（{roles}）' if roles else ''}，總時數合計{hours(people['internal'])}小時")
+    if people["external"]:
+        lines.append(f"{next(letters)}.外部工作人員、志工{count(people['external'])}人，共計{hours(people['external'])}小時")
+    if people["lecturer"]:
+        teams = [r for r in people["lecturer"] if "團隊" in _text(r["fields"].get("personnel_role"))]
+        single = [r for r in people["lecturer"] if r not in teams]
+        if single:
+            lines.append(f"{next(letters)}.外部講師{count(single)}人，共計{hours(single)}小時")
+        if teams:
+            lines.append(f"{next(letters)}.講師團隊{count(teams)}人，共計{hours(teams)}小時")
+    text = "1.人力投入：\n" + ("\n".join(lines) if lines else BLANK)
+    text += "\n\n2.非財務性資源：" + ("、".join(resources) if resources else BLANK)
+    return text
+
+
+def outputs(activity):
+    records = _confirmed(activity, "outputs")
+    series = {}
+    for record in records:
+        name = _text((record.get("source") or {}).get("activity_name")) or _text(record.get("title"))
+        series.setdefault(name, []).append(record)
+    parts = []
+    for name, group in series.items():
+        sessions = []
+        for record in group:
+            from_columns = ((record.get("source") or {}).get("survey") or {}).get("from_columns") or []
+            title = _text(record.get("title"))
+            listed = title.split("活動產出 - ", 1)[1].rsplit(" (", 1)[0] if "活動產出 - " in title else ""
+            if listed:
+                sessions += [s for s in listed.split("、") if s]
+            elif from_columns:
+                sessions += [str(c.get("column_letter")) for c in from_columns]
+        dates = {(r.get("source") or {}).get("activity_date") for r in group} - {None}
+        count = len(dict.fromkeys(sessions)) or len(dates) or len(group)
+        attendances = _num(_sum(r["fields"].get("participant_count") for r in group)) or BLANK
+        hours = _num(_sum(r["fields"].get("activity_duration_hours") for r in group))
+        detail = ("、".join(dict.fromkeys(sessions)) + "，") if sessions else ""
+        parts.append(f"{name}\n- {detail}辦理{count}場，共{attendances}人次參與" + (f"，共計{hours}小時" if hours else "") + "。")
+    ratings = [r for r in _confirmed(activity, "impact") if (((r.get("source") or {}).get("survey") or {}).get("rule") == "rating_distribution")]
+    for record in ratings:
+        match = _POSITIVE.search(_text(record["fields"].get("quantitative_results")))
+        if match:
+            question = _text(record["source"]["survey"].get("question"))
+            topic = re.search(r"\[(.+?)\]", question)
+            label = topic.group(1).split("─")[0] if topic else question
+            parts.append(f"- 課後問卷（{label}）：{match.group(1)}正向回饋（n={match.group(2)}）。")
+    if not parts:
+        return f"1.{BLANK}"
+    numbered, out = 0, []
+    for part in parts:
+        if part.startswith("- "):
+            out.append(part)
+        else:
+            numbered += 1
+            out.append(f"{numbered}.{part}")
+    return "\n".join(out)
+
+
+def impact(activity):
+    records = [r for r in _confirmed(activity, "impact") if (r.get("source") or {}).get("kind") == "manual"]
+    finals = [r for r in records if (r.get("ai_draft") or {}).get("kind") == "final"]
+    chosen = finals or records
+    parts = []
+    for i, record in enumerate(chosen, 1):
+        body = _MARKER.sub("", _text(record["fields"].get("evaluation_notes"))).strip()
+        parts.append(f"{i}.{_text(record['title'])}\n{body or BLANK}")
+    return "\n\n".join(parts) or f"1.{BLANK}"
+
+
+GENERATORS = {"stakeholders": stakeholders, "inputs": inputs, "outputs": outputs, "impact": impact}
+
+
+def cells(db, activity):
+    edits = {row["cell"]: row["text"] for row in db.execute("SELECT cell, text FROM slide_edits WHERE activity_id=?", (activity["id"],))}
+    out = {}
+    for cell in CELLS:
+        generated = GENERATORS[cell](activity)
+        text = edits.get(cell, generated)
+        out[cell] = {"text": text, "generated": generated, "edited": cell in edits, "missing": BLANK in text}
+    return out
+
+
+def render_html(activity, cell_map):
+    """Standalone slide table (client colours). Plain text, escaped; line breaks kept."""
+    rows = "".join(f"<td>{html.escape(cell_map[c]['text'])}</td>" for c in CELLS)
+    heads = "".join(f"<th>{HEADINGS[c]}</th>" for c in CELLS)
+    title = html.escape(activity.get("activity_name") or "")
+    return f"""<!doctype html><html lang="zh-Hant-TW"><head><meta charset="utf-8"><title>{title}</title><style>
+body{{margin:24px;font:16px/1.55 "Noto Sans TC","Microsoft JhengHei",sans-serif;color:#1b1b1b}}
+h1{{font-size:24px;margin:0 0 12px}}table{{width:100%;border-collapse:collapse;table-layout:fixed;background:#eef7e8}}
+th{{background:#7ccf3a;color:#fff;font-size:19px;padding:6px;border:1px solid #cfe9bd;letter-spacing:2px}}
+td{{vertical-align:top;padding:8px 10px;border:1px solid #cfe9bd;white-space:pre-wrap}}
+col.c1{{width:19%}}col.c2{{width:22%}}col.c3{{width:27%}}col.c4{{width:32%}}
+@media print{{@page{{size:A4 landscape;margin:12mm}}}}</style></head><body><h1>{title}</h1>
+<table><colgroup><col class="c1"><col class="c2"><col class="c3"><col class="c4"></colgroup><tr>{heads}</tr><tr>{rows}</tr></table></body></html>"""
+
+
+def dispatch(db, method, path, body, query, api):
+    match = re.fullmatch(r"/api/activities/(act_[a-f0-9]+)/slide", path)
+    if not match:
+        return None
+    activity = api.get_activity(db, match[1])
+    if method == "GET":
+        cell_map = cells(db, activity)
+        if query.get("download"):
+            return (render_html(activity, cell_map).encode(), "text/html; charset=utf-8",
+                    [("Content-Disposition", 'attachment; filename="slide.html"')])
+        return {"cells": cell_map, "order": list(CELLS), "headings": HEADINGS}
+    if method == "PATCH":
+        cell, text = body.get("cell"), body.get("text")
+        if cell not in CELLS or not (text is None or isinstance(text, str)):
+            raise api.RequestError("slide.err.invalid")
+        if isinstance(text, str) and len(text) > MAX_TEXT:
+            raise api.RequestError("slide.err.too_long")
+        if text is None:
+            db.execute("DELETE FROM slide_edits WHERE activity_id=? AND cell=?", (activity["id"], cell))
+        else:
+            db.execute("INSERT OR REPLACE INTO slide_edits VALUES (?,?,?,?)", (activity["id"], cell, text, api.now()))
+        return {"cells": cells(db, activity), "order": list(CELLS), "headings": HEADINGS}
+    raise api.RequestError("err.method_not_supported", 405)

@@ -354,6 +354,19 @@ All three routes return the refreshed preview payload. Question types, rating sc
 
 ## 8 Report and export
 
+**Slide table** (`slide_report.py`, Report tab, top): the client's one-slide summary of one activity — one table, four
+cells 利害關係人 / 投入 / 產出 / 衝擊 with numbered plain text, in Traditional Chinese whatever the UI language.
+Each cell is generated from confirmed records only: stakeholders (participant groups with the questionnaire
+response count, lecturers by name from `… - 講師 - <name>` titles, other roles, organizations); inputs (人力投入
+a/b/c: internal, other external, lecturers / lecturer teams with people and hours; 非財務性資源 from resource
+items); outputs (per activity series: sessions, attendances, hours; one line per confirmed rating result with its
+positive share and n); impact (confirmed final impacts, or confirmed desk/AI drafts when there is no final, with
+citation markers removed). Missing values are written as `＿` and listed above the table. A person can edit any
+cell; edits are stored in `slide_edits(activity_id, cell, text, updated_at)` and win until "Reset to generated
+text". `GET /api/activities/{id}/slide` → cells with `text`, `generated`, `edited`, `missing`; `PATCH` body
+`{cell, text|null}`; `?download=1` returns a standalone escaped HTML table. "Copy table" puts an inline-styled
+HTML table on the clipboard for PowerPoint/Word. The detailed report below is the appendix.
+
 `render_report` (A) receives the full activity and its records and returns one HTML document:
 
 - Header with activity name, project, date, organization and reporting period; synthetic samples are labelled.
