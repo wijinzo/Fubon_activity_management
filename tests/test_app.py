@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import server
+from localization import use_lang
 
 
 class AppTests(unittest.TestCase):
@@ -214,12 +215,15 @@ class AppTests(unittest.TestCase):
         self.assertEqual(len(outputs), 3)
         self.assertEqual(outputs[0]["source"]["activity_date"], "2026-03-22")
         self.assertEqual(outputs[0]["fields"]["participant_count"], 24)
-        self.assertEqual(result["warnings"], [
+        with use_lang("en"):  # warnings are Msg objects; compare their English text
+            english = [str(server.localization.t(w.key, "en", **w.params)) for w in result["warnings"]]
+        self.assertEqual([w.key for w in result["warnings"]], ["excel.warn.outputs_without_inputs", "excel.warn.names_count"])
+        self.assertEqual(english, [
             "1 output activities have no input rows in this workbook (e.g. Other workshop). Exclude them if they are outside this report's scope.",
             "At row 2, 人數 is 2 but 投入人員 lists 3 names.",
         ])
         confirmed = [{**r, "review_status": "confirmed"} for r in result["records"] if r["source"]["activity_name"] != "Other workshop"]
-        report = server.a_excel_report.render_report({"activity_name": "Camp", "is_demo": 0}, confirmed)
+        report = server.a_excel_report.render_report({"activity_name": "Camp", "is_demo": 0}, confirmed, lang="en")
         self.assertIn("Internal personnel (內部人力): 3 people (inferred: distinct names in 投入人員) · 2 person-times (人次) · 10 person-hours", report)
         self.assertIn("Other external personnel (外部工作人員、志工等): 4 person-times (人次) · 32 person-hours", report)
         self.assertIn("External lecturers (外部講師): 1 people (inferred: distinct names in 投入人員) · 2 person-times (人次) · 5 person-hours", report)
@@ -236,7 +240,8 @@ class AppTests(unittest.TestCase):
             result = server.a_excel_report.parse_excel("Response.xlsx", {"activity_id": "act_test", "file_id": "file_test", "file_name": "Response.xlsx"})
         self.assertEqual(result["records"], [])
         self.assertEqual(result["survey_sheets"], ["工作表1"])
-        self.assertTrue(any("Questionnaire setup" in w for w in result["warnings"]))
+        self.assertTrue(any("問卷設定" in w for w in result["warnings"]))  # default zh-TW outside a request
+        self.assertIn("excel.warn.survey_sheets", [w.key for w in result["warnings"]])
         self.assertTrue(any("表單回覆 1" in w for w in result["warnings"]))
 
     def test_report_has_four_columns_and_excludes_pending_records(self):
@@ -250,6 +255,7 @@ class AppTests(unittest.TestCase):
                 {"category": "observations", "title": "Hidden observation", "fields": {"content_description": "Text"},
                  "source": {}, "review_status": "confirmed"},
             ],
+            lang="en",
         )
         self.assertEqual(report.count('<section class="column '), 4)
         self.assertIn("Stakeholders (利害關係人)", report)
@@ -280,11 +286,14 @@ class AppTests(unittest.TestCase):
         page = self.call("/")["body"].decode()
         script = self.call("/app.js")["body"].decode()
         css = self.call("/style.css")["body"].decode()
-        self.assertIn('lang="en"', page)
+        catalog = self.call("/i18n.js")["body"].decode()
+        self.assertIn('lang="zh-Hant-TW"', page)
+        self.assertIn('data-lang="en"', page)
         self.assertIn("#0095b8", css)
         self.assertIn("#00a29d", css)
-        self.assertIn("Preview report", script)
-        self.assertIn("Upload media", script)
+        self.assertIn("t('app.preview_report')", script)
+        self.assertIn("'app.preview_report': ['Preview report',", catalog)
+        self.assertIn("'X-Lang'", script)
         self.assertIn('id="sidebar-toggle"', page)
         self.assertIn("activity-manager-sidebar-collapsed", script)
         self.assertIn("data-activity-id", script)
@@ -301,7 +310,12 @@ class AppTests(unittest.TestCase):
         sample = self.call("/api/demo", "POST")["json"]
         self.assertEqual(sample["is_demo"], 1)
         self.assertEqual(self.call("/api/demo", "POST")["json"]["id"], sample["id"])
-        report = self.call(f"/api/activities/{sample['id']}/report")["body"].decode()
+        report = self.call(f"/api/activities/{sample['id']}/report")["body"].decode()  # default zh-TW
+        self.assertIn("模擬示範資料", report)
+        self.assertIn("尚未提供評估佐證資料", report)
+        self.assertIn('lang="zh-Hant-TW"', report)
+        self.assertIn("利害關係人", report)
+        report = self.call(f"/api/activities/{sample['id']}/report?lang=en")["body"].decode()
         self.assertIn("Synthetic sample data", report)
         self.assertIn("No evaluation evidence provided", report)
         self.assertIn('lang="en"', report)

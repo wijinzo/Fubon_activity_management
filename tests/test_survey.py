@@ -15,6 +15,7 @@ import zipfile
 import server
 from adapters import a_excel_report, ai_impact, survey
 from workspace import enrich_activity
+from localization import use_lang
 
 
 def make_xlsx(path, sheets):
@@ -107,10 +108,10 @@ class SurveyUnitTests(unittest.TestCase):
         for change, message in (({"confirmed": False}, "Confirm"), ({"positive": ["不存在"]}, "positive"),
                                 ({"scale": ["非常有收穫"]}, "distinct options")):
             broken = {"columns": [{**c, **change} if c is rating else c for c in config["columns"]]}
-            with self.assertRaisesRegex(survey.SurveyConfigError, message):
+            with use_lang("en"), self.assertRaisesRegex(survey.SurveyConfigError, message):
                 survey.validate_config(proposal, broken)
         identity = {"columns": [{**c, "type": "text"} if c["column"] == 1 else c for c in config["columns"]]}
-        with self.assertRaisesRegex(survey.SurveyConfigError, "identifies respondents"):
+        with use_lang("en"), self.assertRaisesRegex(survey.SurveyConfigError, "identifies respondents"):
             survey.validate_config(proposal, identity)
 
     def test_user_positive_choice_drives_positive_share(self):
@@ -137,7 +138,8 @@ class SurveyUnitTests(unittest.TestCase):
         self.assertTrue(percents and max(percents) <= 100)
 
     def test_open_answers_keep_provenance_without_identity(self):
-        _, records, warnings = self.build()
+        with use_lang("en"):
+            _, records, warnings = self.build()
         comments = next(r for r in records if r["source"].get("survey", {}).get("question") == "想和我們說的話")
         responses = comments["source"]["responses"]
         self.assertEqual([r["respondent_id"] for r in responses], ["R002", "R003"])
@@ -169,17 +171,27 @@ class SurveyUnitTests(unittest.TestCase):
         kinds = {i["kind"] for r in enrich_activity(activity)["records"] for i in r["issues"]}
         self.assertTrue({"inferred", "suggestion"} <= kinds)
 
+    def test_inferred_records_keep_the_columns_they_came_from(self):
+        _, records, _ = self.build()
+        speaker = next(r for r in records if r["category"] == "inputs")
+        output = next(r for r in records if r["category"] == "outputs")
+        self.assertEqual([c["column_letter"] for c in speaker["source"]["survey"]["from_columns"]], ["C"])
+        self.assertEqual(speaker["source"]["survey"]["from_columns"][0]["question"], HEADER[2])
+        self.assertEqual([c["column"] for c in output["source"]["survey"]["from_columns"]], [2])
+
     def test_session_hours_are_not_double_counted(self):
         def output(name, day, hours, group, count):
             return {"title": name, "fields": {"activity_duration_hours": hours, "participant_count": count, "participant_group": group},
                     "source": {"activity_name": name, "activity_date": day}}
         shared = [output("Workshop", "2026-05-01", 2, "Students", 20), output("Workshop", "2026-05-01", 2, "Teachers", 5)]
-        line = a_excel_report._column_summary("outputs", shared)[0]
+        with use_lang("en"):
+            line = a_excel_report._column_summary("outputs", shared)[0]
         self.assertIn("25 attendances · 2 hours", line)
         self.assertIn("counted once", line)
         differing = [output("Camp", "2026-05-02", 2, "Students", 20), output("Camp", "2026-05-02", 3, "Teachers", 5),
                      output("Camp", "2026-05-03", 4, "Students", 20)]
-        line = a_excel_report._column_summary("outputs", differing)[0]
+        with use_lang("en"):
+            line = a_excel_report._column_summary("outputs", differing)[0]
         self.assertIn("4 hours", line)
         self.assertIn("⚠ hours not totaled for 1", line)
         undated = [output("Talk", None, 2, "Students", 20), output("Talk", None, 2, "Teachers", 5)]
@@ -243,7 +255,8 @@ class QuestionnaireUploadTests(unittest.TestCase):
         result, _ = self.upload([HEADER] + ROWS)
         file = result["json"]["files"][0]
         self.assertEqual(file["status"], "needs_setup")
-        self.assertIn("Questionnaire setup", file["warning"])
+        self.assertIn("問卷設定", file["warning"])  # default zh-TW
+        self.assertEqual([i["code"] for i in file["warning_items"]], ["excel.warn.survey_sheets"])
         self.assertEqual(result["json"]["records"], [])
 
     def test_questionnaire_type_requires_xlsx(self):

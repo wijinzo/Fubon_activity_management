@@ -1,12 +1,15 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const LABELS = {"stakeholders":"Stakeholders","inputs":"Inputs","outputs":"Outputs","impact":"Impact","observations":"Observations","personnel_type":"Personnel type","personnel_role":"Role","participant_group":"Participant group","organization_name":"Organization / school","contribution_stage":"Contribution stage","personnel_count":"Personnel count","working_hours":"Working hours","total_person_hours":"Total person-hours","resource_item":"Resource item","resource_quantity":"Resource quantity","resource_unit":"Unit","participant_count":"Participant attendances","activity_duration_hours":"Activity duration (hours)","evaluation_method":"Evaluation method","quantitative_results":"Quantitative results","evaluation_notes":"Evaluation notes","evidence_reference":"Evidence reference","content_description":"Description / transcript","activity_name":"Activity name","project_name":"Project name","activity_date":"Activity date","notes":"Notes","title":"Record title"};
-const VALUE_LABELS = {"internal":"Internal","external":"External","before":"Before","during":"During","after":"After","questionnaire":"Questionnaire","interview":"Interview","other":"Other"};
-const label = s => LABELS[s] || activity?.field_labels?.[s] || s.replaceAll('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
+// Compatibility objects: labels now come from the catalog (label.* keys in i18n.js).
+const LABELS = {};
+const VALUE_LABELS = {};
+const label = s => hasMessage('label.'+s) ? t('label.'+s) : activity?.field_labels?.[s] || s.replaceAll('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
 const sampleText = value => value;
-const displayValue = (key, value, demo=false) => ['personnel_type','contribution_stage','evaluation_method'].includes(key) ? (VALUE_LABELS[value] || value) : sampleText(value,demo);
-const sourceText = value => ({"Excel 已存於本機。A 的轉換功能尚未串接，尚未擷取資料。":"Excel saved locally. The parser is not connected; no data was extracted.","素材已存於本機。C 的辨識功能尚未串接，未呼叫 AI 服務。":"Media saved locally. The extractor is not connected; no AI service was called.","接口處理失敗。原始檔已保留，未匯入不完整的紀錄。":"Processing failed. The original file is saved; no partial records were imported.","模擬示範資料":"Synthetic sample data","手動輸入":"Manual entry","Synthetic demo fixture":"Synthetic sample data"}[value] || value);
+const displayValue = (key, value, demo=false) => ['personnel_type','contribution_stage','evaluation_method'].includes(key) && hasMessage('label.'+value) ? label(value) : sampleText(value,demo);
+// The server translates source labels and file warnings (X-Lang); kept so callers do not change.
+const sourceText = value => value;
+const recordSourceLabel = record => record.source_label || record.source?.label;
 const paths = {
   plus:'M12 5v14M5 12h14', arrow:'M5 12h14m-5-5 5 5-5 5', back:'M19 12H5m5-5-5 5 5 5',
   file:'M14 2H5v20h14V7l-5-5Zm0 0v5h5M8 12h8M8 16h8', folder:'M3 7V4h6l2 3h10v13H3V7Z',
@@ -17,13 +20,14 @@ const paths = {
 };
 const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name] || paths.file}"/></svg>`;
 const main = $('#main');
+applyStaticI18n();
 $('.skip').addEventListener('click', e => {e.preventDefault(); main.focus(); main.scrollIntoView({block:'start'});});
 const sidebarToggle = $('#sidebar-toggle');
 function setSidebarCollapsed(collapsed,remember=true) {
   document.body.classList.toggle('sidebar-collapsed',collapsed);
   sidebarToggle.setAttribute('aria-expanded',String(!collapsed));
-  sidebarToggle.setAttribute('aria-label',collapsed?'Expand sidebar':'Collapse sidebar');
-  sidebarToggle.title=collapsed?'Expand sidebar':'Collapse sidebar';
+  sidebarToggle.setAttribute('aria-label',collapsed?t('shell.expand'):t('shell.collapse'));
+  sidebarToggle.title=collapsed?t('shell.expand'):t('shell.collapse');
   if(remember)try{localStorage.setItem('activity-manager-sidebar-collapsed',String(collapsed));}catch{}
 }
 let initialSidebarCollapsed=false;
@@ -49,90 +53,92 @@ const categoryFields = category => ({...definitions[category].fields, ...Object.
 
 async function api(path, method='GET', body) {
   let response;
-  try { response = await fetch('/api' + path, {method, headers: body !== undefined ? {'Content-Type':'application/json'} : {}, body: body !== undefined ? JSON.stringify(body) : undefined}); } catch { throw new Error('Cannot connect to the local server. Check that Python is running.'); }
+  try { response = await fetch('/api' + path, {method, headers: body !== undefined ? {'Content-Type':'application/json', 'X-Lang':uiLang} : {'X-Lang':uiLang}, body: body !== undefined ? JSON.stringify(body) : undefined}); } catch { throw new Error(t('common.error_connect')); }
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'Could not complete the action. Please try again.');
+  if (!response.ok) throw new Error(result.error || t('common.error_generic'));
   return result;
 }
 function toast(text) { clearTimeout(toastTimer); $('#toast').textContent=text; $('#toast').hidden=false; toastTimer=setTimeout(()=>$('#toast').hidden=true,5500); }
-function badge(status) { const dict={pending_review:['Pending review','amber'],confirmed:['Confirmed','green'],awaiting_adapter:['Saved · Not connected','amber'],needs_review:['Extracted · Review needed','amber'],error:['Processing failed','red']};const [text,cls]=dict[status]||[label(status),''];return `<span class="badge ${cls}">${text}</span>`; }
-function openModal(title,content) { $('#modal-content').innerHTML=`<div class="modal-head"><h2 id="modal-title">${esc(title)}</h2><button class="close-btn" data-action="close-modal" aria-label="Close dialog">×</button></div>${content}`;if(!modal.open)modal.showModal(); }
-const actionsFooter = text => `<p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button class="btn" type="button" data-action="close-modal">Cancel</button><button class="btn primary" type="submit">${text}</button></div>`;
+function badge(status) { const classes={pending_review:'amber',confirmed:'green',awaiting_adapter:'amber',needs_review:'amber',error:'red'};const text=label(status),cls=classes[status]||'';return `<span class="badge ${cls}">${text}</span>`; }
+function openModal(title,content) { $('#modal-content').innerHTML=`<div class="modal-head"><h2 id="modal-title">${esc(title)}</h2><button class="close-btn" data-action="close-modal" aria-label="${esc(t('common.close_dialog'))}">×</button></div>${content}`;if(!modal.open)modal.showModal(); }
+const actionsFooter = text => `<p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button class="btn" type="button" data-action="close-modal">${t('common.cancel')}</button><button class="btn primary" type="submit">${text}</button></div>`;
 const field = (key,value='',type='text',required=false) => `<div class="form-field"><label for="f-${esc(key)}">${label(key)}${required?' *':''}</label>${type==='long'?`<textarea id="f-${key}" name="${key}">${esc(value)}</textarea>`:`<input id="f-${key}" name="${key}" type="${type==='integer'||type==='number'?'number':type}" ${type==='integer'?'step="1" min="0"':type==='number'?'step="any" min="0"':''} ${required?'required':''} value="${esc(value)}" ${type==='text'?'maxlength="500"':''}>`}</div>`;
 function setButtonBusy(button,busy) { button.disabled=busy;button.classList.toggle('is-loading',busy);if(busy)button.setAttribute('aria-busy','true');else button.removeAttribute('aria-busy'); }
 async function formSubmit(form,callback) { const btn=form.querySelector('[type=submit]');setButtonBusy(btn,true);$('#form-error').textContent='';try {await callback(new FormData(form));} catch(e){$('#form-error').textContent=e.message;} finally {setButtonBusy(btn,false);} }
 
 function activityForm(edit=false) {
   const a = edit ? activity : {};
-  openModal(edit?'Activity details':'New activity',`<form id="activity-form">${field('activity_name',sampleText(a.activity_name,a.is_demo),'text',true)}<div class="form-grid">${field('project_name',sampleText(a.project_name,a.is_demo))}${field('activity_date',a.activity_date,'date')}</div>${field('notes',a.notes,'long')}${actionsFooter(edit?'Save changes':'Create activity')}</form>`);
-  $('#activity-form').addEventListener('submit',e=>{e.preventDefault();formSubmit(e.target,async fd=>{const values=Object.fromEntries(fd);if(edit)for(const k of ['activity_name','project_name'])if(values[k]===sampleText(a[k],a.is_demo))values[k]=a[k];const result=await api(edit?`/activities/${a.id}`:'/activities',edit?'PATCH':'POST',values);modal.close();activity=result;if(edit){renderWorkspace();}else{location.hash=`activity/${result.id}`;}toast(edit?'Activity saved.':'Activity created.');});});
+  openModal(edit?t('app.activity_details'):t('app.new_activity'),`<form id="activity-form">${field('activity_name',sampleText(a.activity_name,a.is_demo),'text',true)}<div class="form-grid">${field('project_name',sampleText(a.project_name,a.is_demo))}${field('activity_date',a.activity_date,'date')}</div>${field('notes',a.notes,'long')}${actionsFooter(edit?t('common.save_changes'):t('app.create_activity'))}</form>`);
+  $('#activity-form').addEventListener('submit',e=>{e.preventDefault();formSubmit(e.target,async fd=>{const values=Object.fromEntries(fd);if(edit)for(const k of ['activity_name','project_name'])if(values[k]===sampleText(a[k],a.is_demo))values[k]=a[k];const result=await api(edit?`/activities/${a.id}`:'/activities',edit?'PATCH':'POST',values);modal.close();activity=result;if(edit){renderWorkspace();}else{location.hash=`activity/${result.id}`;}toast(edit?t('app.activity_saved'):t('app.activity_created'));});});
 }
 
 function renderList() {
-  $('#breadcrumb').textContent='Activities';
+  $('#breadcrumb').textContent=t('shell.activities');
   const pending=activities.reduce((s,a)=>s+a.pending_count,0);
-  main.innerHTML=`<div class="page-heading"><div><h1>Activities</h1><p>Activities: ${activities.length}<span class="meta-divider">／</span>${pending} pending review</p></div><button class="btn primary" data-action="new">${icon('plus')} New activity</button></div>
-  <section><div class="list-toolbar"><div class="search">${icon('search')}<input id="activity-search" type="search" aria-label="Search activities" placeholder="Search activities or projects"></div><button class="btn text" data-action="demo">Open sample</button></div><div class="panel" id="activity-list"></div></section>`;
+  main.innerHTML=`<div class="page-heading"><div><h1>${t('shell.activities')}</h1><p>${t('app.activities_count',{n:activities.length})}<span class="meta-divider">／</span>${t('app.pending_review_count',{n:pending})}</p></div><button class="btn primary" data-action="new">${icon('plus')} ${t('app.new_activity')}</button></div>
+  <section><div class="list-toolbar"><div class="search">${icon('search')}<input id="activity-search" type="search" aria-label="${esc(t('app.search_aria'))}" placeholder="${esc(t('app.search_placeholder'))}"></div><button class="btn text" data-action="demo">${t('app.open_sample')}</button></div><div class="panel" id="activity-list"></div></section>`;
   listRows('');$('#activity-search').addEventListener('input',e=>listRows(e.target.value));
 }
 
 function listRows(query) {
   const rows=activities.filter(a=>(sampleText(a.activity_name,a.is_demo)+' '+sampleText(a.project_name,a.is_demo)+' '+a.activity_name+' '+a.project_name).toLowerCase().includes(query.toLowerCase()));
-  $('#activity-list').innerHTML=rows.length?`<div class="table-scroll"><table><thead><tr><th>Activity</th><th>Date</th><th>Records</th><th>Review status</th></tr></thead><tbody>${rows.map(a=>`<tr class="activity-row" role="link" tabindex="0" data-activity-id="${a.id}" aria-label="Open ${esc(sampleText(a.activity_name,a.is_demo))}"><td><span class="activity-title">${esc(sampleText(a.activity_name,a.is_demo))}</span><span class="subtext">${esc(sampleText(a.project_name,a.is_demo)||'No project')} ${a.is_demo?'<span class="badge outline">Sample</span>':''}</span></td><td>${esc(a.activity_date||'Not provided')}</td><td>${a.record_count}</td><td>${a.pending_count?`<span class="badge amber">${a.pending_count} pending review</span>`:`<span class="badge">${a.record_count?'Reviewed':'Draft'}</span>`}</td></tr>`).join('')}</tbody></table></div>`:`<div class="empty-state"><div class="empty-symbol">${icon('folder')}</div><h3>${query?'No matching activities':'No activities yet'}</h3><p>${query?'Try a different activity or project name.':'Create an activity to start adding records.'}</p>${query?'':'<button class="btn primary" data-action="new">New activity</button>'}</div>`;
+  $('#activity-list').innerHTML=rows.length?`<div class="table-scroll"><table><thead><tr><th>${t('app.col_activity')}</th><th>${t('app.col_date')}</th><th>${t('app.col_records')}</th><th>${t('app.col_review_status')}</th></tr></thead><tbody>${rows.map(a=>`<tr class="activity-row" role="link" tabindex="0" data-activity-id="${a.id}" aria-label="${esc(t('app.open_named',{name:sampleText(a.activity_name,a.is_demo)}))}"><td><span class="activity-title">${esc(sampleText(a.activity_name,a.is_demo))}</span><span class="subtext">${esc(sampleText(a.project_name,a.is_demo)||t('app.no_project'))} ${a.is_demo?`<span class="badge outline">${t('common.sample')}</span>`:''}</span></td><td>${esc(a.activity_date||t('common.not_provided'))}</td><td>${a.record_count}</td><td>${a.pending_count?`<span class="badge amber">${t('app.pending_review_count',{n:a.pending_count})}</span>`:`<span class="badge">${a.record_count?t('common.reviewed'):t('common.draft')}</span>`}</td></tr>`).join('')}</tbody></table></div>`:`<div class="empty-state"><div class="empty-symbol">${icon('folder')}</div><h3>${query?t('app.no_matching'):t('app.no_activities')}</h3><p>${query?t('app.try_different'):t('app.create_hint')}</p>${query?'':`<button class="btn primary" data-action="new">${t('app.new_activity')}</button>`}</div>`;
 }
 
 function renderRecord(r) {
   const visible=Object.entries(r.fields).filter(([,v])=>v!==null&&v!=='');
-  return `<article class="record"><div class="record-top"><h3>${esc(sampleText(r.title,activity.is_demo))}</h3>${badge(r.review_status)}</div><div class="fields-grid">${(visible.length?visible:Object.entries(r.fields)).map(([k,v])=>`<div><span class="field-label">${label(k)}</span><span class="field-value ${v===null?'null-value':''}">${v===null?'Not provided':esc(displayValue(k,v,activity.is_demo))}</span></div>`).join('')}</div><div class="record-foot"><button class="source-link" data-action="source" data-id="${r.id}">↗ ${esc(sourceText(r.source.label)||'View source')}</button><div class="actions"><button class="btn small" data-action="edit-record" data-id="${r.id}">${icon('edit')} Edit</button><button class="btn small danger-text" data-action="delete-record" data-id="${r.id}">${icon('trash')} Delete</button>${r.review_status==='confirmed'?`<button class="btn small" data-action="reopen" data-id="${r.id}">${icon('review')} Undo confirm</button>`:`<button class="btn small soft" data-action="confirm" data-id="${r.id}">${icon('check')} Confirm</button>`}</div></div></article>`;
+  return `<article class="record"><div class="record-top"><h3>${esc(sampleText(r.title,activity.is_demo))}</h3>${badge(r.review_status)}</div><div class="fields-grid">${(visible.length?visible:Object.entries(r.fields)).map(([k,v])=>`<div><span class="field-label">${label(k)}</span><span class="field-value ${v===null?'null-value':''}">${v===null?t('common.not_provided'):esc(displayValue(k,v,activity.is_demo))}</span></div>`).join('')}</div><div class="record-foot"><button class="source-link" data-action="source" data-id="${r.id}">↗ ${esc(sourceText(recordSourceLabel(r))||t('app.view_source'))}</button><div class="actions"><button class="btn small" data-action="edit-record" data-id="${r.id}">${icon('edit')} ${t('common.edit')}</button><button class="btn small danger-text" data-action="delete-record" data-id="${r.id}">${icon('trash')} ${t('common.delete')}</button>${r.review_status==='confirmed'?`<button class="btn small" data-action="reopen" data-id="${r.id}">${icon('review')} ${t('app.undo_confirm')}</button>`:`<button class="btn small soft" data-action="confirm" data-id="${r.id}">${icon('check')} ${t('common.confirm')}</button>`}</div></div></article>`;
 }
 
 const present = value => value!==null && value!==undefined && value!=='';
 const unique = values => [...new Set(values.filter(present).map(String))];
 const total = (records,key) => records.reduce((sum,record)=>sum+(Number(record.fields[key])||0),0);
-const recordActivity = record => record.source?.activity_name || 'Unlabeled activity';
+const recordActivity = record => record.source?.activity_name || t('app.unlabeled_activity');
 function groupKey(record) {
   const fields=record.fields;
-  if(record.category==='stakeholders')return fields.participant_group||'Unclassified stakeholder';
-  if(record.category==='inputs')return [recordActivity(record),fields.contribution_stage||'Unspecified stage',fields.personnel_type||'Resource input'].join('|||');
-  if(record.category==='outputs')return recordActivity(record);
-  return [recordActivity(record),fields.evaluation_method||'Unspecified method'].join('|||');
+  // Internal grouping key: independent of the UI language.
+  const activityKey=record.source?.activity_name||'';
+  if(record.category==='stakeholders')return fields.participant_group||'';
+  if(record.category==='inputs')return [activityKey,fields.contribution_stage||'',fields.personnel_type||''].join('|||');
+  if(record.category==='outputs')return activityKey;
+  return [activityKey,fields.evaluation_method||''].join('|||');
 }
 function groupTitle(record) {
   const fields=record.fields;
-  if(record.category==='stakeholders')return fields.participant_group||'Unclassified stakeholder';
-  if(record.category==='inputs')return [recordActivity(record),displayValue('contribution_stage',fields.contribution_stage)||'Unspecified stage',displayValue('personnel_type',fields.personnel_type)||'Resource input'].join(' · ');
+  if(record.category==='stakeholders')return fields.participant_group||t('app.unclassified_stakeholder');
+  if(record.category==='inputs')return [recordActivity(record),displayValue('contribution_stage',fields.contribution_stage)||t('app.unspecified_stage'),displayValue('personnel_type',fields.personnel_type)||t('app.resource_input')].join(' · ');
   if(record.category==='outputs')return recordActivity(record);
-  return [recordActivity(record),displayValue('evaluation_method',fields.evaluation_method)||'Unspecified method'].join(' · ');
+  return [recordActivity(record),displayValue('evaluation_method',fields.evaluation_method)||t('app.unspecified_method')].join(' · ');
 }
 function groupDescription(category,records) {
   const organizations=unique(records.map(r=>r.fields.organization_name));
-  if(category==='stakeholders')return `${organizations.length} organization${organizations.length===1?'':'s'}${organizations.length?` · ${organizations.join(', ')}`:''}`;
+  if(category==='stakeholders')return `${t('app.n_organizations',{n:organizations.length})}${organizations.length?` · ${listJoin(organizations)}`:''}`;
   if(category==='inputs'){
     const people=total(records,'personnel_count'), hours=total(records,'total_person_hours');
     const resources=unique(records.map(r=>r.fields.resource_item));
     const parts=[];
-    if(people)parts.push(`${people} personnel`);
-    if(hours)parts.push(`${hours} person-hours`);
-    if(resources.length)parts.push(`${resources.length} resource item${resources.length===1?'':'s'}`);
-    return parts.join(' · ')||`${records.length} source records`;
+    if(people)parts.push(t('app.n_personnel',{n:people}));
+    if(hours)parts.push(t('app.n_person_hours',{n:hours}));
+    if(resources.length)parts.push(t('app.n_resource_items',{n:resources.length}));
+    return parts.join(' · ')||t('app.n_source_records',{n:records.length});
   }
   if(category==='outputs'){
     const attendance=total(records,'participant_count'), hours=total(records,'activity_duration_hours');
-    const parts=[`${records.length} output record${records.length===1?'':'s'}`];
-    if(organizations.length)parts.push(`${organizations.length} organization${organizations.length===1?'':'s'}`);
-    if(attendance)parts.push(`${attendance} participant attendances`);
-    if(hours)parts.push(`${hours} recorded hours`);
+    const parts=[t('app.n_output_records',{n:records.length})];
+    if(organizations.length)parts.push(t('app.n_organizations',{n:organizations.length}));
+    if(attendance)parts.push(t('app.n_attendances',{n:attendance}));
+    if(hours)parts.push(t('app.n_recorded_hours',{n:hours}));
     return parts.join(' · ');
   }
-  return `${records.length} evidence record${records.length===1?'':'s'}`;
+  return t('app.n_evidence_records',{n:records.length});
 }
 function compactFields(record) {
   const visible=Object.entries(record.fields).filter(([,value])=>present(value));
-  return visible.length?visible.map(([key,value])=>`<span><b>${esc(label(key))}:</b> ${esc(displayValue(key,value,activity.is_demo))}</span>`).join(''):'<span class="muted">No fields provided</span>';
+  return visible.length?visible.map(([key,value])=>`<span><b>${esc(label(key))}${t('app.label_colon')}</b> ${esc(displayValue(key,value,activity.is_demo))}</span>`).join(''):`<span class="muted">${t('app.no_fields')}</span>`;
 }
 function renderRecordRow(record) {
   const pending=record.review_status!=='confirmed';
-  return `<tr><td class="select-cell"><input class="record-select" type="checkbox" data-select-record data-id="${record.id}" aria-label="Select ${esc(sampleText(record.title,activity.is_demo))}" ${selectedRecordIds.has(record.id)?'checked':''}></td><td><strong>${esc(sampleText(record.title,activity.is_demo))}</strong><div class="compact-fields">${compactFields(record)}</div><button class="source-link" data-action="source" data-id="${record.id}">↗ ${esc(sourceText(record.source.label)||'View source')}</button></td><td>${badge(record.review_status)}</td><td><div class="row-actions"><button class="btn small" data-action="edit-record" data-id="${record.id}">${icon('edit')} Edit</button><button class="btn small danger-text" data-action="delete-record" data-id="${record.id}">${icon('trash')} Delete</button>${pending?`<button class="btn small soft" data-action="confirm" data-id="${record.id}">${icon('check')} Confirm</button>`:`<button class="btn small" data-action="reopen" data-id="${record.id}">${icon('review')} Undo confirm</button>`}</div></td></tr>`;
+  return `<tr><td class="select-cell"><input class="record-select" type="checkbox" data-select-record data-id="${record.id}" aria-label="${esc(t('app.select_named',{name:sampleText(record.title,activity.is_demo)}))}" ${selectedRecordIds.has(record.id)?'checked':''}></td><td><strong>${esc(sampleText(record.title,activity.is_demo))}</strong><div class="compact-fields">${compactFields(record)}</div><button class="source-link" data-action="source" data-id="${record.id}">↗ ${esc(sourceText(recordSourceLabel(record))||t('app.view_source'))}</button></td><td>${badge(record.review_status)}</td><td><div class="row-actions"><button class="btn small" data-action="edit-record" data-id="${record.id}">${icon('edit')} ${t('common.edit')}</button><button class="btn small danger-text" data-action="delete-record" data-id="${record.id}">${icon('trash')} ${t('common.delete')}</button>${pending?`<button class="btn small soft" data-action="confirm" data-id="${record.id}">${icon('check')} ${t('common.confirm')}</button>`:`<button class="btn small" data-action="reopen" data-id="${record.id}">${icon('review')} ${t('app.undo_confirm')}</button>`}</div></td></tr>`;
 }
 function groupStateKey(records) {
   return [activity.id,currentCategory,groupKey(records[0])].join(':::');
@@ -149,7 +155,7 @@ function renderGroup(records) {
   const forceOpen=groupsToOpen.delete(stateKey);
   if(!pending)expandedGroupKeys.delete(stateKey);
   if(forceOpen)expandedGroupKeys.add(stateKey);
-  return `<details class="record-group" data-group-key="${esc(stateKey)}" ${pending&&(forceOpen||expandedGroupKeys.has(stateKey))?'open':''}><summary><span><strong>${esc(groupTitle(records[0]))}</strong><small>${esc(groupDescription(currentCategory,records))}</small></span><span class="group-meta">${records.length} record${records.length===1?'':'s'}${pending?` · ${pending} pending`:' · Confirmed'}</span></summary><div class="group-table table-scroll"><table><thead><tr><th class="select-heading">Select</th><th>Details</th><th>Status</th><th>Actions</th></tr></thead><tbody>${records.map(renderRecordRow).join('')}</tbody></table></div></details>`;
+  return `<details class="record-group" data-group-key="${esc(stateKey)}" ${pending&&(forceOpen||expandedGroupKeys.has(stateKey))?'open':''}><summary><span><strong>${esc(groupTitle(records[0]))}</strong><small>${esc(groupDescription(currentCategory,records))}</small></span><span class="group-meta">${t('app.n_records',{n:records.length})}${pending?t('app.n_pending',{n:pending}):t('app.all_confirmed')}</span></summary><div class="group-table table-scroll"><table><thead><tr><th class="select-heading">${t('common.select')}</th><th>${t('common.details')}</th><th>${t('common.status')}</th><th>${t('common.actions')}</th></tr></thead><tbody>${records.map(renderRecordRow).join('')}</tbody></table></div></details>`;
 }
 function categoryPanel() {
   const records=activity.records.filter(r=>r.category===currentCategory);
@@ -159,7 +165,7 @@ function categoryPanel() {
   const selectedConfirmed=records.filter(r=>r.review_status==='confirmed'&&selectedRecordIds.has(r.id)).length;
   const groups=new Map();
   for(const record of records){const key=groupKey(record);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(record);}
-  return `<div class="section-head"><span class="muted record-count">${records.length} records · ${groups.size} groups</span><button class="btn small" data-action="add-record">${icon('plus')} Add record</button></div>${records.length?`<div class="batch-toolbar"><label class="select-all"><input type="checkbox" data-select-all aria-label="Select all records"> <span>Select all</span></label><span class="selection-count" aria-live="polite">${selected} selected</span><button class="btn small soft" data-action="confirm-selected" ${selectedPending?'':'disabled'}>${icon('check')} Confirm selected</button><button class="btn small" data-action="reopen-selected" ${selectedConfirmed?'':'disabled'}>${icon('review')} Return to review</button><button class="btn small danger-text" data-action="delete-selected" ${selected?'':'disabled'}>${icon('trash')} Delete selected</button></div>`:''}<div class="record-groups">${records.length?[...groups.values()].map(renderGroup).join(''):`<div class="empty-state"><div class="empty-symbol">${icon('file')}</div><h3>No ${label(currentCategory).toLowerCase()} records</h3>${currentCategory==='impact'?'<p>No evaluation results provided</p>':''}</div>`}</div>`;
+  return `<div class="section-head"><span class="muted record-count">${t('app.records_groups',{n:records.length,groups:groups.size})}</span><button class="btn small" data-action="add-record">${icon('plus')} ${t('app.add_record')}</button></div>${records.length?`<div class="batch-toolbar"><label class="select-all"><input type="checkbox" data-select-all aria-label="${esc(t('app.select_all_aria'))}"> <span>${t('app.select_all')}</span></label><span class="selection-count" aria-live="polite">${t('app.n_selected',{n:selected})}</span><button class="btn small soft" data-action="confirm-selected" ${selectedPending?'':'disabled'}>${icon('check')} ${t('app.confirm_selected')}</button><button class="btn small" data-action="reopen-selected" ${selectedConfirmed?'':'disabled'}>${icon('review')} ${t('common.return_to_review')}</button><button class="btn small danger-text" data-action="delete-selected" ${selected?'':'disabled'}>${icon('trash')} ${t('app.delete_selected')}</button></div>`:''}<div class="record-groups">${records.length?[...groups.values()].map(renderGroup).join(''):`<div class="empty-state"><div class="empty-symbol">${icon('file')}</div><h3>${t('app.no_category_records',{category:label(currentCategory).toLowerCase()})}</h3>${currentCategory==='impact'?`<p>${t('app.no_eval_results')}</p>`:''}</div>`}</div>`;
 }
 
 function categoryRecords() {
@@ -177,7 +183,7 @@ function syncSelectionControls() {
   const all=main.querySelector('[data-select-all]');
   if(all){all.checked=records.length>0&&selected.length===records.length;all.indeterminate=selected.length>0&&selected.length<records.length;}
   const count=main.querySelector('.selection-count');
-  if(count)count.textContent=`${selected.length} selected`;
+  if(count)count.textContent=t('app.n_selected',{n:selected.length});
   const confirm=main.querySelector('[data-action="confirm-selected"]');
   if(confirm)confirm.disabled=selectedPending.length===0;
   const reopen=main.querySelector('[data-action="reopen-selected"]');
@@ -190,11 +196,11 @@ function renderWorkspace() {
   rememberExpandedGroups();
   const validIds=new Set(activity.records.map(record=>record.id));
   for(const id of selectedRecordIds)if(!validIds.has(id))selectedRecordIds.delete(id);
-  $('#breadcrumb').textContent='Activities / Details';
-  main.innerHTML=`<a class="back-link" href="#activities">${icon('back')} Activities</a><div class="page-heading"><div><div class="title-line"><h1>${esc(sampleText(activity.activity_name,activity.is_demo))}</h1>${activity.is_demo?'<span class="badge outline">Sample data</span>':''}</div><p>${esc(sampleText(activity.project_name,activity.is_demo)||'No project')} <span class="meta-divider">／</span> ${esc(activity.activity_date||'No date')}</p></div><div class="actions"><button class="btn" data-action="edit-activity">${icon('edit')} Edit</button><a class="btn primary" href="#report/${activity.id}">Preview report ${icon('arrow')}</a></div></div>
-  <div class="workspace-grid"><div class="workspace-main"><section class="panel"><div class="tabs" role="tablist" aria-label="Report categories">${['stakeholders','inputs','outputs','impact'].map(c=>`<button class="tab ${currentCategory===c?'selected':''}" role="tab" id="tab-${c}" aria-controls="category-panel" aria-selected="${currentCategory===c}" tabindex="${currentCategory===c?0:-1}" data-action="tab" data-category="${c}">${label(c)} <span class="count">${activity.records.filter(r=>r.category===c).length}</span></button>`).join('')}</div><div class="record-area" id="category-panel" role="tabpanel" aria-labelledby="tab-${currentCategory}">${categoryPanel()}</div></section>
-  <details class="observation-section panel"><summary>Observations & transcripts <span class="count">${activity.records.filter(r=>r.category==='observations').length}</span></summary><div class="observation-body"><div class="section-head"><span></span><button class="btn small" data-action="add-observation">${icon('plus')} Add record</button></div><div class="records">${activity.records.filter(r=>r.category==='observations').map(renderRecord).join('')||'<p class="muted helper">No observations yet</p>'}</div></div></details></div>
-  <aside class="workspace-side"><section class="panel side-panel"><div class="section-head"><h2>Source files</h2><span class="count">${activity.files.length}</span></div><button class="upload-btn" data-action="upload-excel">${icon('file')}<span>Upload Excel</span>${icon('plus')}</button><button class="upload-btn" data-action="upload-media">${icon('image')}<span>Upload media</span>${icon('plus')}</button>${activity.files.map(f=>`<div class="file-item"><strong>${esc(f.name)}</strong><div class="file-meta"><span>${(f.size/1024).toFixed(1)} KB</span><a href="/api/files/${f.id}" aria-label="Download ${esc(f.name)}">Download</a></div>${badge(f.status)}${f.warning?`<details class="file-details"><summary>Processing details</summary><p>${esc(sourceText(f.warning))}</p></details>`:''}</div>`).join('')}</section></aside></div>`;
+  $('#breadcrumb').textContent=t('app.crumb_details');
+  main.innerHTML=`<a class="back-link" href="#activities">${icon('back')} ${t('shell.activities')}</a><div class="page-heading"><div><div class="title-line"><h1>${esc(sampleText(activity.activity_name,activity.is_demo))}</h1>${activity.is_demo?`<span class="badge outline">${t('common.sample_data')}</span>`:''}</div><p>${esc(sampleText(activity.project_name,activity.is_demo)||t('app.no_project'))} <span class="meta-divider">／</span> ${esc(activity.activity_date||t('app.no_date'))}</p></div><div class="actions"><button class="btn" data-action="edit-activity">${icon('edit')} ${t('common.edit')}</button><a class="btn primary" href="#report/${activity.id}">${t('app.preview_report')} ${icon('arrow')}</a></div></div>
+  <div class="workspace-grid"><div class="workspace-main"><section class="panel"><div class="tabs" role="tablist" aria-label="${esc(t('app.report_categories'))}">${['stakeholders','inputs','outputs','impact'].map(c=>`<button class="tab ${currentCategory===c?'selected':''}" role="tab" id="tab-${c}" aria-controls="category-panel" aria-selected="${currentCategory===c}" tabindex="${currentCategory===c?0:-1}" data-action="tab" data-category="${c}">${label(c)} <span class="count">${activity.records.filter(r=>r.category===c).length}</span></button>`).join('')}</div><div class="record-area" id="category-panel" role="tabpanel" aria-labelledby="tab-${currentCategory}">${categoryPanel()}</div></section>
+  <details class="observation-section panel"><summary>${esc(t('app.observations_transcripts'))} <span class="count">${activity.records.filter(r=>r.category==='observations').length}</span></summary><div class="observation-body"><div class="section-head"><span></span><button class="btn small" data-action="add-observation">${icon('plus')} ${t('app.add_record')}</button></div><div class="records">${activity.records.filter(r=>r.category==='observations').map(renderRecord).join('')||`<p class="muted helper">${t('app.no_observations')}</p>`}</div></div></details></div>
+  <aside class="workspace-side"><section class="panel side-panel"><div class="section-head"><h2>${t('app.source_files')}</h2><span class="count">${activity.files.length}</span></div><button class="upload-btn" data-action="upload-excel">${icon('file')}<span>${t('app.upload_excel')}</span>${icon('plus')}</button><button class="upload-btn" data-action="upload-media">${icon('image')}<span>${t('app.upload_media')}</span>${icon('plus')}</button>${activity.files.map(f=>`<div class="file-item"><strong>${esc(f.name)}</strong><div class="file-meta"><span>${(f.size/1024).toFixed(1)} KB</span><a href="/api/files/${f.id}" aria-label="${esc(t('app.download_named',{name:f.name}))}">${t('common.download')}</a></div>${badge(f.status)}${f.warning?`<details class="file-details"><summary>${t('app.processing_details')}</summary><p>${esc(sourceText(f.warning))}</p></details>`:''}</div>`).join('')}</section></aside></div>`;
   main.querySelector('[role=tablist]').addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const cats=['stakeholders','inputs','outputs','impact'];let i=cats.indexOf(currentCategory);i=e.key==='Home'?0:e.key==='End'?3:(i+(e.key==='ArrowRight'?1:3))%4;selectedRecordIds.clear();currentCategory=cats[i];renderWorkspace();$('#tab-'+currentCategory).focus();});
   syncSelectionControls();
 }
@@ -204,31 +210,31 @@ function recordForm(record=null,category=currentCategory) {
   const types={...categoryFields(category)};
   if(record)for(const [k,v] of Object.entries(record.fields))if(!types[k])types[k]=typeof v==='number'?'number':'text';
   const keys=record?Object.keys(record.fields):Object.keys(types);
-  openModal(record?'Edit record':`Add ${label(category).toLowerCase()} record`,`<p class="helper">Changes require another review.</p><form id="record-form">${field('title',sampleText(record?.title,activity.is_demo),'text',true)}<div class="form-grid">${keys.map(k=>field(k,displayValue(k,record?.fields[k],activity.is_demo),types[k])).join('')}</div>${actionsFooter('Save record')}</form>`);
-  $('#record-form').addEventListener('submit',e=>{e.preventDefault();formSubmit(e.target,async fd=>{const fields={};for(const k of keys){const value=fd.get(k).trim();fields[k]=record&&value===String(displayValue(k,record.fields[k],activity.is_demo)??'')?record.fields[k]:value===''?null:['number','integer'].includes(types[k])?Number(value):value;}const title=record&&fd.get('title')===sampleText(record.title,activity.is_demo)?record.title:fd.get('title');const body={category,title,fields};if(!record)body.source={kind:'manual',label:'Manual entry'};activity=await api(record?`/records/${record.id}`:`/activities/${activity.id}/records`,record?'PATCH':'POST',body);modal.close();renderWorkspace();toast('Record saved. Ready for review.');});});
+  openModal(record?t('app.edit_record'):t('app.add_category_record',{category:label(category).toLowerCase()}),`<p class="helper">${t('app.changes_require_review')}</p><form id="record-form">${field('title',sampleText(record?.title,activity.is_demo),'text',true)}<div class="form-grid">${keys.map(k=>field(k,displayValue(k,record?.fields[k],activity.is_demo),types[k])).join('')}</div>${actionsFooter(t('app.save_record'))}</form>`);
+  $('#record-form').addEventListener('submit',e=>{e.preventDefault();formSubmit(e.target,async fd=>{const fields={};for(const k of keys){const value=fd.get(k).trim();fields[k]=record&&value===String(displayValue(k,record.fields[k],activity.is_demo)??'')?record.fields[k]:value===''?null:['number','integer'].includes(types[k])?Number(value):value;}const title=record&&fd.get('title')===sampleText(record.title,activity.is_demo)?record.title:fd.get('title');const body={category,title,fields};if(!record)body.source={kind:'manual',label:'Manual entry'};activity=await api(record?`/records/${record.id}`:`/activities/${activity.id}/records`,record?'PATCH':'POST',body);modal.close();renderWorkspace();toast(t('app.record_saved'));});});
 }
 
 function deleteRecord(record) {
-  openModal('Delete record',`<p>This permanently removes <strong>${esc(sampleText(record.title,activity.is_demo))}</strong> from this analysis. The original uploaded file will remain available.</p><form id="delete-form"><p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button class="btn" type="button" data-action="close-modal">Cancel</button><button class="btn danger" type="submit">Delete record</button></div></form>`);
-  $('#delete-form').addEventListener('submit',e=>{e.preventDefault();formSubmit(e.target,async()=>{activity=await api(`/records/${record.id}`,'DELETE');modal.close();renderWorkspace();toast('Record deleted.');});});
+  openModal(t('app.delete_record'),`<p>${t('app.delete_record_body',{name:esc(sampleText(record.title,activity.is_demo))})}</p><form id="delete-form"><p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button class="btn" type="button" data-action="close-modal">${t('common.cancel')}</button><button class="btn danger" type="submit">${t('app.delete_record')}</button></div></form>`);
+  $('#delete-form').addEventListener('submit',e=>{e.preventDefault();formSubmit(e.target,async()=>{activity=await api(`/records/${record.id}`,'DELETE');modal.close();renderWorkspace();toast(t('app.record_deleted'));});});
 }
 
 function deleteSelectedRecords(records) {
-  openModal('Delete selected records',`<p>This permanently removes <strong>${records.length} selected record${records.length===1?'':'s'}</strong> from this analysis. Original uploaded files will remain available.</p><form id="delete-selected-form"><p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button class="btn" type="button" data-action="close-modal">Cancel</button><button class="btn danger" type="submit">Delete ${records.length} record${records.length===1?'':'s'}</button></div></form>`);
-  $('#delete-selected-form').addEventListener('submit',e=>{e.preventDefault();formSubmit(e.target,async()=>{const ids=records.map(record=>record.id);activity=await api(`/activities/${activity.id}/delete-records`,'POST',{record_ids:ids});ids.forEach(id=>selectedRecordIds.delete(id));modal.close();renderWorkspace();toast(`${ids.length} records deleted.`);});});
+  openModal(t('app.delete_selected_title'),`<p>${t('app.delete_selected_body',{n:records.length})}</p><form id="delete-selected-form"><p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button class="btn" type="button" data-action="close-modal">${t('common.cancel')}</button><button class="btn danger" type="submit">${t('app.delete_n_records',{n:records.length})}</button></div></form>`);
+  $('#delete-selected-form').addEventListener('submit',e=>{e.preventDefault();formSubmit(e.target,async()=>{const ids=records.map(record=>record.id);activity=await api(`/activities/${activity.id}/delete-records`,'POST',{record_ids:ids});ids.forEach(id=>selectedRecordIds.delete(id));modal.close();renderWorkspace();toast(t('app.n_records_deleted',{n:ids.length}));});});
 }
 
 function uploadForm(kind) {
   const accept=kind==='excel'?'.xlsx,.xls':'.png,.jpg,.jpeg,.webp,.mp3,.wav,.m4a,.mp4,.mov';
-  const notice=kind==='excel'?'The entire workbook will be imported into this analysis. Review extracted records before confirming them.':'The file will be saved locally. Media extraction is not connected yet.';
-  openModal(kind==='excel'?'Upload Excel':'Upload media',`<p class="helper upload-notice">${notice}</p><form id="upload-form"><div class="form-field"><label for="upload-file">Choose file</label><input id="upload-file" type="file" accept="${accept}" required><p class="helper">Maximum 12 MB per file</p></div>${actionsFooter('Upload file')}</form>`);
-  $('#upload-form').addEventListener('submit',e=>{e.preventDefault();formSubmit(e.target,async()=>{const f=$('#upload-file').files[0];if(!f)throw new Error('Choose a file first.');if(f.size>12*1024*1024)throw new Error('Maximum file size is 12 MB.');const content=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=()=>reject(new Error('Could not read this file.'));reader.readAsDataURL(f);});activity=await api(`/activities/${activity.id}/files`,'POST',{name:f.name,content});modal.close();renderWorkspace();toast('File saved.');});});
+  const notice=kind==='excel'?t('app.upload_excel_notice'):t('app.upload_media_notice');
+  openModal(kind==='excel'?t('app.upload_excel'):t('app.upload_media'),`<p class="helper upload-notice">${notice}</p><form id="upload-form"><div class="form-field"><label for="upload-file">${t('app.choose_file')}</label><input id="upload-file" type="file" accept="${accept}" required><p class="helper">${t('app.max_size_hint')}</p></div>${actionsFooter(t('app.upload_file'))}</form>`);
+  $('#upload-form').addEventListener('submit',e=>{e.preventDefault();formSubmit(e.target,async()=>{const f=$('#upload-file').files[0];if(!f)throw new Error(t('app.choose_file_first'));if(f.size>12*1024*1024)throw new Error(t('app.max_size_error'));const content=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=()=>reject(new Error(t('app.read_error')));reader.readAsDataURL(f);});activity=await api(`/activities/${activity.id}/files`,'POST',{name:f.name,content});modal.close();renderWorkspace();toast(t('app.file_saved'));});});
 }
 
 function renderReport() {
   const confirmed=activity.records.filter(r=>r.review_status==='confirmed'&&r.category!=='observations').length;
-  $('#breadcrumb').textContent='Activities / Report';
-  main.innerHTML=`<a class="back-link" href="#activity/${activity.id}">${icon('back')} Back to activity</a><div class="page-heading"><div><h1>Report preview</h1><p>Confirmed records: ${confirmed}</p></div><div class="actions"><a class="btn" href="/api/activities/${activity.id}/export">Download JSON</a><a class="btn primary" href="/api/activities/${activity.id}/report?download=1">${icon('download')} Download report</a></div></div><iframe class="report-frame" title="Activity report" src="/api/activities/${activity.id}/report" sandbox="allow-same-origin"></iframe>`;
+  $('#breadcrumb').textContent=t('app.crumb_report');
+  main.innerHTML=`<a class="back-link" href="#activity/${activity.id}">${icon('back')} ${t('app.back_to_activity')}</a><div class="page-heading"><div><h1>${t('app.report_preview')}</h1><p>${t('app.confirmed_records',{n:confirmed})}</p></div><div class="actions"><a class="btn" href="${esc(withLang(`/api/activities/${activity.id}/export`))}">${t('app.download_json')}</a><a class="btn primary" href="${esc(withLang(`/api/activities/${activity.id}/report?download=1`))}">${icon('download')} ${t('app.download_report')}</a></div></div><iframe class="report-frame" title="${esc(t('app.activity_report'))}" src="${esc(withLang(`/api/activities/${activity.id}/report`))}" sandbox="allow-same-origin"></iframe>`;
 }
 
 async function route() {
@@ -236,13 +242,13 @@ async function route() {
   const [view,id]=location.hash.replace('#','').split('/');
   const section=['projects','project'].includes(view)?'#projects':'#activities';
   document.querySelectorAll('.nav-link').forEach(link=>link.classList.toggle('active',link.getAttribute('href')===section));
-  main.innerHTML='<div class="loading-state">Loading…</div>';
+  main.innerHTML=`<div class="loading-state">${t('common.loading')}</div>`;
   try {
     if(view==='projects'){const data=await api('/projects');if(generation!==routeGeneration)return;activity=null;renderProjects(data);}
     else if(view==='project'&&id){const data=await api(`/projects/${encodeURIComponent(id)}`);if(generation!==routeGeneration)return;activity=null;renderProject(data);}
     else if(['activity','report'].includes(view)&&id){const data=await api(`/activities/${encodeURIComponent(id)}`);if(generation!==routeGeneration)return;activity=data;view==='report'?renderReport():renderWorkspace();}
     else {const data=await api('/activities');if(generation!==routeGeneration)return;activities=data;activity=null;renderList();}
-  }catch(e){main.innerHTML=`<div class="empty-state"><h1>Could not open this page.</h1><p>${esc(e.message)}</p><a class="btn" href="#activities">Back to activities</a></div>`;}
+  }catch(e){main.innerHTML=`<div class="empty-state"><h1>${t('common.page_error')}</h1><p>${esc(e.message)}</p><a class="btn" href="#activities">${t('common.back_to_activities')}</a></div>`;}
 }
 
 document.addEventListener('click',async e=>{
@@ -262,12 +268,12 @@ document.addEventListener('click',async e=>{
     if(action==='add-observation')recordForm(null,'observations');
     if(action==='edit-record')recordForm(activity.records.find(r=>r.id===button.dataset.id));
     if(action==='delete-record')deleteRecord(activity.records.find(r=>r.id===button.dataset.id));
-    if(action==='confirm'){setButtonBusy(button,true);activity=await api(`/records/${button.dataset.id}/confirm`,'POST',{});selectedRecordIds.delete(button.dataset.id);renderWorkspace();toast('Record confirmed.');}
-    if(action==='reopen'){const record=activity.records.find(r=>r.id===button.dataset.id);groupsToOpen.add(groupStateKey([record]));setButtonBusy(button,true);activity=await api(`/records/${button.dataset.id}/reopen`,'POST',{});selectedRecordIds.delete(button.dataset.id);renderWorkspace();toast('Record returned to review.');}
-    if(action==='confirm-selected'){const current=categoryRecords();const ids=current.filter(record=>record.review_status!=='confirmed'&&selectedRecordIds.has(record.id)).map(record=>record.id);if(!ids.length)return;setButtonBusy(button,true);activity=await api(`/activities/${activity.id}/confirm`,'POST',{record_ids:ids});current.forEach(record=>selectedRecordIds.delete(record.id));renderWorkspace();toast(`${ids.length} records confirmed.`);}
-    if(action==='reopen-selected'){const current=categoryRecords();const records=current.filter(record=>record.review_status==='confirmed'&&selectedRecordIds.has(record.id));const ids=records.map(record=>record.id);if(!ids.length)return;records.forEach(record=>groupsToOpen.add(groupStateKey([record])));setButtonBusy(button,true);activity=await api(`/activities/${activity.id}/reopen`,'POST',{record_ids:ids});current.forEach(record=>selectedRecordIds.delete(record.id));renderWorkspace();toast(`${ids.length} records returned to review.`);}
+    if(action==='confirm'){setButtonBusy(button,true);activity=await api(`/records/${button.dataset.id}/confirm`,'POST',{});selectedRecordIds.delete(button.dataset.id);renderWorkspace();toast(t('app.record_confirmed'));}
+    if(action==='reopen'){const record=activity.records.find(r=>r.id===button.dataset.id);groupsToOpen.add(groupStateKey([record]));setButtonBusy(button,true);activity=await api(`/records/${button.dataset.id}/reopen`,'POST',{});selectedRecordIds.delete(button.dataset.id);renderWorkspace();toast(t('app.record_reopened'));}
+    if(action==='confirm-selected'){const current=categoryRecords();const ids=current.filter(record=>record.review_status!=='confirmed'&&selectedRecordIds.has(record.id)).map(record=>record.id);if(!ids.length)return;setButtonBusy(button,true);activity=await api(`/activities/${activity.id}/confirm`,'POST',{record_ids:ids});current.forEach(record=>selectedRecordIds.delete(record.id));renderWorkspace();toast(t('app.n_records_confirmed',{n:ids.length}));}
+    if(action==='reopen-selected'){const current=categoryRecords();const records=current.filter(record=>record.review_status==='confirmed'&&selectedRecordIds.has(record.id));const ids=records.map(record=>record.id);if(!ids.length)return;records.forEach(record=>groupsToOpen.add(groupStateKey([record])));setButtonBusy(button,true);activity=await api(`/activities/${activity.id}/reopen`,'POST',{record_ids:ids});current.forEach(record=>selectedRecordIds.delete(record.id));renderWorkspace();toast(t('app.n_records_reopened',{n:ids.length}));}
     if(action==='delete-selected'){const records=categoryRecords().filter(record=>selectedRecordIds.has(record.id));if(records.length)deleteSelectedRecords(records);}
-    if(action==='source'){const record=activity.records.find(r=>r.id===button.dataset.id);openModal('Source',`<p class="muted">${esc(sampleText(record.title,activity.is_demo))}</p><p>Source: ${esc(sourceText(record.source.label)||"Not provided")}</p><details class="source-details"><summary>Source fields</summary><pre class="code">${esc(JSON.stringify(record.source,null,2))}</pre></details>${record.source.file_id?`<a class="btn" href="/api/files/${esc(record.source.file_id)}">Download original</a>`:''}<div class="modal-actions"><button class="btn" data-action="close-modal">Close</button></div>`);}
+    if(action==='source'){const record=activity.records.find(r=>r.id===button.dataset.id);openModal(t('common.source'),`<p class="muted">${esc(sampleText(record.title,activity.is_demo))}</p><p>${esc(t('app.source_line',{source:sourceText(recordSourceLabel(record))||t('common.not_provided')}))}</p><details class="source-details"><summary>${t('app.source_fields')}</summary><pre class="code">${esc(JSON.stringify(record.source,null,2))}</pre></details>${record.source.file_id?`<a class="btn" href="/api/files/${esc(record.source.file_id)}">${t('common.download_original')}</a>`:''}<div class="modal-actions"><button class="btn" data-action="close-modal">${t('common.close')}</button></div>`);}
     if(action==='upload-excel')uploadForm('excel');
     if(action==='upload-media')uploadForm('media');
   }catch(error){toast(error.message);setButtonBusy(button,false);}
@@ -284,3 +290,27 @@ document.addEventListener('change',e=>{
 });
 window.addEventListener('hashchange',route);
 // workspace.js starts routing after registering the current workspace views.
+
+// Language switch: re-render the current page in the new language without losing unsaved text.
+async function setLang(lang) {
+  if(!UI_LANGS.includes(lang)||lang===uiLang)return;
+  uiLang=lang;
+  try{localStorage.setItem(LANG_STORAGE_KEY,lang);}catch{}
+  applyStaticI18n();
+  setSidebarCollapsed(document.body.classList.contains('sidebar-collapsed'),false);
+  const hash=location.hash;
+  const values=[...main.querySelectorAll('input[id],textarea[id],select[id]')].filter(el=>el.type!=='file').map(el=>({id:el.id,value:el.value,checked:el.checked,checkable:['checkbox','radio'].includes(el.type)}));
+  const fieldRows=$('#project-field-rows')?[...main.querySelectorAll('#project-field-rows [data-field-row]')].map(row=>{const value=name=>row.querySelector(`[name=${name}]`)?.value;return {key:row.dataset.key||'',category:value('category'),label:value('label'),field_type:value('field_type')};}):null;
+  await route();
+  if(location.hash===hash){
+    for(const saved of values){
+      const el=document.getElementById(saved.id);
+      if(!el||!main.contains(el))continue;
+      if(saved.checkable)el.checked=saved.checked;else el.value=saved.value;
+    }
+    const rows=$('#project-field-rows');
+    if(fieldRows&&rows&&typeof projectFieldRow==='function')rows.innerHTML=fieldRows.map(projectFieldRow).join('');
+  }
+  window.dispatchEvent(new CustomEvent('langchange'));
+}
+document.addEventListener('click',e=>{const button=e.target.closest('[data-lang]');if(button){e.preventDefault();setLang(button.dataset.lang);}});

@@ -10,7 +10,7 @@ import re
 from zipfile import ZipFile
 import xml.etree.ElementTree as ET
 
-from localization import SOURCE_LABELS, display_text, field_label
+from localization import display_text, field_label, format_date, get_lang, html_lang, localize_text, normalize_lang, t, use_lang
 
 
 _MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -178,13 +178,13 @@ def _number(value, warnings, label, integer=False):
     try:
         number = float(value.replace(",", "") if isinstance(value, str) else value)
     except (TypeError, ValueError):
-        warnings.append(f"A non-numeric value in {label} was left blank.")
+        warnings.append(t("excel.warn.non_numeric", label=label))
         return None
     if not math.isfinite(number) or number < 0:
-        warnings.append(f"An invalid or negative value in {label} was left blank.")
+        warnings.append(t("excel.warn.negative", label=label))
         return None
     if integer and not number.is_integer():
-        warnings.append(f"A non-integer value in {label} was left blank.")
+        warnings.append(t("excel.warn.non_integer", label=label))
         return None
     return int(number) if number.is_integer() else number
 
@@ -350,15 +350,15 @@ def _missing_template_warnings(sheet_name, sheet_rows):
         names = {_normalized_header(_text(value)) for value in cells.values() if _text(value)}
         candidates = []
         if names & {"人力類別", "人員名稱", "工時"}:
-            candidates.append(("personnel input", _REQUIRED_HEADERS["personnel"]))
+            candidates.append(("excel.template.personnel", _REQUIRED_HEADERS["personnel"]))
         if names & _REQUIRED_HEADERS["outputs"]:
-            candidates.append(("activity output", _REQUIRED_HEADERS["outputs"]))
+            candidates.append(("excel.template.outputs", _REQUIRED_HEADERS["outputs"]))
         if any(name.startswith("製造資本") for name in names) and "數量" not in names:
-            candidates.append(("capital input", {"數量"}))
+            candidates.append(("excel.template.capital", {"數量"}))
         for template, required in candidates:
             missing = sorted(required - names)
             if missing:
-                warnings.append(f"Worksheet {sheet_name}: missing template columns for {template}: {', '.join(missing)}. Check the original data and column mapping before confirming records.")
+                warnings.append(t("excel.warn.missing_template_columns", sheet=sheet_name, template=t(template), columns=", ".join(missing)))
     return list(dict.fromkeys(warnings))
 
 
@@ -382,7 +382,7 @@ def _add_custom_fields(records, rows, sheet_matches, file_id):
                     continue
                 name = _text(row.get("活動名稱")) or "Unlabeled activity"
                 activity_date = _excel_date(row.get("活動日期"))
-                owner = _record(category, f"{name} - {field_label(category)}" + (f" ({activity_date})" if activity_date else ""),
+                owner = _record(category, f"{name} - {field_label(category, 'en')}" + (f" ({activity_date})" if activity_date else ""),
                                 {}, file_id, sheet_name, row_number, name, activity_date)
                 records.append(owner)
                 owners[(sheet_name, row_number, category)] = owner
@@ -406,9 +406,7 @@ def parse_excel(file_path, context):
     file_path = Path(file_path)
     file_name = context.get("file_name") or file_path.name
     if Path(str(file_name)).suffix.lower() == ".xls":
-        return {"records": [], "warnings": [
-            "Legacy .xls files are not supported; save this workbook as .xlsx and upload it again."
-        ]}
+        return {"records": [], "warnings": [t("excel.warn.legacy_xls")]}
 
     file_id = _text(context.get("file_id"))
     if not file_id:
@@ -448,9 +446,9 @@ def parse_excel(file_path, context):
         extra = sorted({_text(original_headers[column]) for column, header in headers.items() if header not in known and header not in matched
                         and not (kind == "resources" and header.startswith("製造資本"))})
         if extra:
-            warnings.append(f"Worksheet {sheet_name}: additional unmapped columns: {', '.join(extra)}. Original values are retained. Configure custom fields or use manual mapping, then review the import.")
+            warnings.append(t("excel.warn.unmapped_columns", sheet=sheet_name, columns=", ".join(extra)))
         if kind == "custom":
-            warnings.append(f"Worksheet {sheet_name}: default template not recognized; only matching project custom fields were imported. Check the original data and column mapping.")
+            warnings.append(t("excel.warn.custom_only", sheet=sheet_name))
         rows, has_unheaded = _mapped_sheet_rows(sheet_rows, headers, header_index)
         has_unheaded_values = has_unheaded_values or has_unheaded
         all_rows.extend(
@@ -467,26 +465,14 @@ def parse_excel(file_path, context):
     ]
     skipped_sheets = [name for name in skipped_sheets if name not in survey_copies]
     if survey_copies:
-        warnings.append(
-            "These worksheets repeat columns of a survey response sheet and were not imported again: "
-            + ", ".join(survey_copies) + "."
-        )
+        warnings.append(t("excel.warn.survey_copies", sheets=", ".join(survey_copies)))
     if surveys:
         # Question types and rating scales must be confirmed by a person (Questionnaire setup).
-        warnings.append(
-            "These worksheets look like questionnaire responses and were not imported: "
-            + ", ".join(name for name, _ in surveys)
-            + ". Open Questionnaire setup to confirm the question types."
-        )
+        warnings.append(t("excel.warn.survey_sheets", sheets=", ".join(name for name, _ in surveys)))
     if skipped_sheets:
-        warnings.append(
-            "These worksheets were not imported because no supported data-table header was found: "
-            + ", ".join(skipped_sheets) + "."
-        )
+        warnings.append(t("excel.warn.skipped_sheets", sheets=", ".join(skipped_sheets)))
     if has_unheaded_values:
-        warnings.append(
-            "Some populated cells have no column header and were not mapped."
-        )
+        warnings.append(t("excel.warn.unheaded_cells"))
 
     # Output rows for activities that have no input rows usually belong to another report scope.
     kinds = {kind for _, kind, _, _ in selected_rows}
@@ -497,10 +483,7 @@ def parse_excel(file_path, context):
             if kind == "outputs" and _activity_series(row.get("活動名稱")) not in input_series
         ))
         if other:
-            warnings.append(
-                f"{len(other)} output activities have no input rows in this workbook (e.g. {', '.join(map(str, other[:3]))}). "
-                "Exclude them if they are outside this report's scope."
-            )
+            warnings.append(t("excel.warn.outputs_without_inputs", count=len(other), examples=", ".join(map(str, other[:3]))))
 
     person_scope = _text(context.get("activity_id")) or file_id
     lecturers = set()
@@ -517,13 +500,13 @@ def parse_excel(file_path, context):
         if kind == "personnel":
             role = _text(row.get("人員名稱"))
             personnel_count = _number(
-                row.get("人數"), warnings, f"人數 at row {row_number}", integer=True
+                row.get("人數"), warnings, t("excel.label_at_row", header="人數", row=row_number), integer=True
             )
             working_hours = _number(
-                row.get("工時"), warnings, f"工時 at row {row_number}"
+                row.get("工時"), warnings, t("excel.label_at_row", header="工時", row=row_number)
             )
             reported_total = _number(
-                row.get("小計"), warnings, f"小計 at row {row_number}"
+                row.get("小計"), warnings, t("excel.label_at_row", header="小計", row=row_number)
             )
             calculated_total = (
                 personnel_count * working_hours
@@ -534,16 +517,12 @@ def parse_excel(file_path, context):
                 reported_total is not None and calculated_total is not None
                 and not math.isclose(reported_total, calculated_total)
             ):
-                warnings.append(
-                    f"Reported subtotal at row {row_number} differs from personnel count × working hours; the calculated value was used."
-                )
+                warnings.append(t("excel.warn.subtotal_differs", row=row_number))
             people = _text(row.get("投入人員")) or ""
             # Only check plain name lists; text such as "4 photographers" is a description.
             listed = [] if re.search(r"\d", people) else [name for name in re.split(r"\s*[、,，;；/]\s*", people) if name]
             if listed and personnel_count is not None and len(listed) != personnel_count:
-                warnings.append(
-                    f"At row {row_number}, 人數 is {personnel_count} but 投入人員 lists {len(listed)} names."
-                )
+                warnings.append(t("excel.warn.names_count", row=row_number, count=personnel_count, listed=len(listed)))
             fields = {
                 "contribution_stage": _stage(row.get("投入區間")),
                 "personnel_type": _personnel_type(row.get("人力類別")),
@@ -574,7 +553,7 @@ def parse_excel(file_path, context):
                         }, file_id, sheet_name, row_number, row_activity_name, activity_date,
                     ))
                     records[-1]["source"]["inferred"] = {
-                        "title": "Lecturer name taken from the 投入人員 list of a 講師 row; check the full name.",
+                        "title": str(t("excel.inferred.lecturer", "en")),  # stored neutral; translated on display
                     }
         elif kind == "resources":
             resource = next(
@@ -586,7 +565,7 @@ def parse_excel(file_path, context):
                 "contribution_stage": _stage(row.get("投入區間")),
                 "resource_item": resource,
                 "resource_quantity": _number(
-                    row.get("數量"), warnings, f"數量 at row {row_number}"
+                    row.get("數量"), warnings, t("excel.label_at_row", header="數量", row=row_number)
                 ),
                 "notes": _text(row.get("備註")),
             }
@@ -600,10 +579,10 @@ def parse_excel(file_path, context):
             organization = _text(row.get("所屬單位/學校"))
             participant_count = _number(
                 row.get("參與人數"), warnings,
-                f"參與人數 at row {row_number}", integer=True
+                t("excel.label_at_row", header="參與人數", row=row_number), integer=True
             )
             duration = _number(
-                row.get("活動時數"), warnings, f"活動時數 at row {row_number}"
+                row.get("活動時數"), warnings, t("excel.label_at_row", header="活動時數", row=row_number)
             )
             if participant_group or organization:
                 stakeholder_fields = {
@@ -649,18 +628,16 @@ def parse_excel(file_path, context):
 
     _add_custom_fields(records, selected_rows, sheet_matches, file_id)
     if not selected_rows and not surveys:
-        warnings.append("No supported worksheet headers and data rows were found.")
+        warnings.append(t("excel.warn.no_data"))
     if methods_without_results:
-        warnings.append(
-            "Evaluation methods without recorded results or notes were not treated as impact."
-        )
+        warnings.append(t("excel.warn.methods_without_results"))
     warnings = list(dict.fromkeys(warnings))
     raw_rows = {name: dict(rows) for name, rows in workbook_sheets.items()}
     carried = {(sheet_name, row_number) for sheet_name, _, row_number, row in selected_rows if row.get(_CARRIED_NAME)}
     for record in records:
         source = record["source"]
         if (source.get("sheet_name"), source.get("row_number")) in carried:
-            source.setdefault("inferred", {})["activity_name"] = "Blank 活動名稱 filled from the row above."
+            source.setdefault("inferred", {})["activity_name"] = str(t("excel.inferred.carried_name", "en"))
         if "row_number" in source:
             raw = raw_rows.get(source["sheet_name"], {}).get(source["row_number"], {})
             hidden = name_columns.get(source["sheet_name"], set())
@@ -698,9 +675,9 @@ def _session_hours(group):
             uncertain.append(f"{name}{f' {day}' if day else ''}")
     notes = []
     if shared:
-        notes.append(f"{shared} session(s) shared by several groups counted once")
+        notes.append(t("report.sum.shared_sessions", count=shared))
     if uncertain:
-        notes.append(f"⚠ hours not totaled for {len(uncertain)} possible shared session(s): {'、'.join(uncertain[:3])} — check whether they are one session")
+        notes.append(t("report.sum.uncertain_sessions", count=len(uncertain), names="、".join(uncertain[:3])))
     return (total if counted else None), notes
 
 
@@ -712,46 +689,47 @@ def _column_summary(category, entries):
         organizations = [o for o in dict.fromkeys(_text(r["fields"].get("organization_name")) for r in entries) if o]
         roles = Counter(_text(r["fields"].get("personnel_role")) for r in entries if _text(r["fields"].get("personnel_role")))
         if groups:
-            lines.append(f"Participant groups: {'、'.join(groups)}")
+            lines.append(t("report.sum.participant_groups", value="、".join(groups)))
         if roles:
-            lines.append("Personnel: " + "、".join(f"{role} × {count}" for role, count in roles.items()))
+            lines.append(t("report.sum.personnel", value="、".join(f"{role} × {count}" for role, count in roles.items())))
         if organizations:
-            lines.append(f"Organizations: {'、'.join(organizations)}")
+            lines.append(t("report.sum.organizations", value="、".join(organizations)))
     elif category == "inputs":
         groups = {}
         for record in entries:
             fields = record["fields"]
             role = _text(fields.get("personnel_role")) or ""
             if fields.get("resource_item") is not None:
-                key = f"Resource: {fields['resource_item']}" + (f" ({fields['resource_unit']})" if fields.get("resource_unit") else "")
+                key = ("resource", t("report.sum.resource_unit", item=fields["resource_item"], unit=fields["resource_unit"])
+                       if fields.get("resource_unit") else t("report.sum.resource", item=fields["resource_item"]))
             elif fields.get("personnel_type") == "internal":
-                key = "Internal personnel (內部人力)"
+                key = ("personnel", t("report.sum.internal"))
             elif _LECTURER_ROLE in role:
-                key = "External lecturers (外部講師)"
+                key = ("personnel", t("report.sum.lecturers"))
             elif fields.get("personnel_type") == "external":
-                key = "Other external personnel (外部工作人員、志工等)"
+                key = ("personnel", t("report.sum.other_external"))
             else:
-                key = "Unclassified personnel (未分類人力)"
+                key = ("personnel", t("report.sum.unclassified"))
             groups.setdefault(key, []).append(record)
-        for key, group in groups.items():
-            if key.startswith("Resource: "):
+        for (kind, key), group in groups.items():
+            if kind == "resource":
                 quantity = _sum_numbers(r["fields"].get("resource_quantity") for r in group)
                 lines.append(f"{key}: {quantity:g}" if quantity is not None else key)
                 continue
             parts = []
             if all(r.get("source", {}).get("people_keys") for r in group):
                 count = len({k for r in group for k in r["source"]["people_keys"]})
-                parts.append(f"{count} people (inferred: distinct names in 投入人員)")
+                parts.append(t("report.sum.people", count=count))
             person_times = _sum_numbers(r["fields"].get("personnel_count") for r in group)
             if person_times is not None:
-                parts.append(f"{person_times:g} person-times (人次)")
+                parts.append(t("report.sum.person_times", count=f"{person_times:g}"))
             hours = _sum_numbers(r["fields"].get("total_person_hours") for r in group)
             if hours is not None:
-                parts.append(f"{hours:g} person-hours")
+                parts.append(t("report.sum.person_hours", count=f"{hours:g}"))
             roles = [x for x in dict.fromkeys(_text(r["fields"].get("personnel_role")) for r in group) if x]
             if roles:
-                parts.append(f"roles: {'、'.join(roles)}")
-            lines.append(f"{key}: " + " · ".join(parts or ["no numeric data"]))
+                parts.append(t("report.sum.roles", value="、".join(roles)))
+            lines.append(f"{key}: " + " · ".join(parts or [t("report.sum.no_numeric")]))
     elif category == "outputs":
         series = {}
         for record in entries:
@@ -759,27 +737,30 @@ def _column_summary(category, entries):
             series.setdefault(name, []).append(record)
         for name, group in series.items():
             dates = {r.get("source", {}).get("activity_date") for r in group} - {None}
-            parts = [f"{len(dates)} dates"] if len(dates) > 1 else []
+            parts = [t("report.sum.dates", count=len(dates))] if len(dates) > 1 else []
             attendances = _sum_numbers(r["fields"].get("participant_count") for r in group)
             hours, notes = _session_hours(group)
             if attendances is not None:
-                parts.append(f"{attendances:g} attendances")
+                parts.append(t("report.sum.attendances", count=f"{attendances:g}"))
             if hours is not None:
-                parts.append(f"{hours:g} hours")
+                parts.append(t("report.sum.hours", count=f"{hours:g}"))
             names = {r.get("source", {}).get("activity_name") or r.get("title", "") for r in group}
-            label = f"{name} (inferred grouping of {len(names)} activity names)" if len(names) > 1 else name
-            lines.append(f"{label}: " + " · ".join(parts + notes or ["no numeric data"]))
+            label = t("report.sum.grouping", name=name, count=len(names)) if len(names) > 1 else name
+            lines.append(f"{label}: " + " · ".join(parts + notes or [t("report.sum.no_numeric")]))
     return lines
 
 
-def render_report(activity, records):
-    """Return a self-contained four-column report with confirmed records only."""
-    categories = (
-        ("stakeholders", "Stakeholders (利害關係人)"),
-        ("inputs", "Inputs (投入)"),
-        ("outputs", "Outputs (產出)"),
-        ("impact", "Impact (衝擊)"),
-    )
+def render_report(activity, records, lang=None):
+    """Return a self-contained four-column report with confirmed records only.
+
+    lang: "zh-TW" or "en"; default is the current request language (localization.get_lang())."""
+    lang = normalize_lang(lang) if lang else get_lang()
+    with use_lang(lang):
+        return _render_report(activity, records, lang)
+
+
+def _render_report(activity, records, lang):
+    categories = tuple((category, t("report.col." + category)) for category in ("stakeholders", "inputs", "outputs", "impact"))
     confirmed = [
         record for record in records
         if record.get("review_status") == "confirmed"
@@ -793,34 +774,32 @@ def render_report(activity, records):
         for record in entries:
             fields = record.get("fields") or {}
             labels = {**record.get("source", {}).get("custom_field_labels", {}), **(activity.get("field_labels") or {})}
+            colon = "：" if get_lang() == "zh-TW" else ": "
             field_items = "".join(
-                f"<li><span>{escape(str(labels.get(key) or ('Unconfigured custom field' if str(key).startswith('custom_') else field_label(str(key)))))}</span>: "
+                f"<li><span>{escape(str(labels.get(key) or (t('label.unconfigured_custom_field') if str(key).startswith('custom_') else field_label(str(key)))))}</span>{colon}"
                 f"{escape(display_text(value, activity.get('is_demo', False), key))}</li>"
                 for key, value in fields.items()
             )
             source = record.get("source") or {}
-            source_label = source.get("label", "Manual entry")
-            source_text = SOURCE_LABELS.get(str(source_label), str(source_label))
+            source_text = localize_text(str(source.get("label") or t("source.manual")))
             evidence = [file for file in activity.get("files", []) if file["id"] in record.get("evidence_ids", [])]
             evidence_html = "".join(f'<li>{escape(file["name"])}</li>' for file in evidence)
-            evidence_html = f'<p class="source">Supporting evidence:</p><ul class="fields">{evidence_html}</ul>' if evidence else ""
+            evidence_html = f'<p class="source">{escape(t("report.supporting_evidence"))}</p><ul class="fields">{evidence_html}</ul>' if evidence else ""
             calculation = ""
             if category == "inputs" and all(type(fields.get(key)) in (int, float) for key in ("personnel_count", "working_hours")):
                 people, hours = fields["personnel_count"], fields["working_hours"]
-                calculation = f'<p class="source">Calculation: {people:g} people × {hours:g} hours = {people * hours:g} person-hours. Recorded total: {escape(display_text(fields.get("total_person_hours")))}.</p>'
+                calculation = '<p class="source">' + escape(t("report.calculation", people=f"{people:g}", hours=f"{hours:g}", total=f"{people * hours:g}",
+                                                                     recorded=display_text(fields.get("total_person_hours")))) + '</p>'
             items.append(
                 f'<li class="record"><h3>{escape(display_text(record.get("title"), activity.get("is_demo", False)))}</h3>'
                 f'<ul class="fields">{field_items}</ul>'
-                f'<p class="source">Source: {escape(source_text)}</p>{calculation}{evidence_html}</li>'
+                f'<p class="source">{escape(t("report.source", source=source_text))}</p>{calculation}{evidence_html}</li>'
             )
-        empty = (
-            "No evaluation evidence provided; impact cannot yet be assessed."
-            if category == "impact" else "No confirmed records."
-        )
+        empty = t("report.empty_impact") if category == "impact" else t("report.empty")
         body = "".join(items) or f'<li class="empty">{escape(empty)}</li>'
         summary_lines = _column_summary(category, entries)
         column_summary = (
-            '<div class="column-summary"><h3>Summary</h3><ul>'
+            f'<div class="column-summary"><h3>{escape(t("report.summary"))}</h3><ul>'
             + "".join(f"<li>{escape(line)}</li>" for line in summary_lines)
             + "</ul></div>"
         ) if summary_lines else ""
@@ -835,26 +814,27 @@ def render_report(activity, records):
     project_name = escape(display_text(
         activity.get("project_name"), activity.get("is_demo", False)
     ))
-    activity_date = escape(display_text(activity.get("activity_date")))
+    activity_date = escape(format_date(display_text(activity.get("activity_date"))))
     demo = (
-        '<span class="notice">Synthetic sample data</span>'
+        f'<span class="notice">{escape(t("source.sample"))}</span>'
         if activity.get("is_demo") else ""
     )
     def sum_measure(category, key):
         values = [r.get("fields", {}).get(key) for r in confirmed if r["category"] == category]
         values = [v for v in values if type(v) in (int, float)]
-        return f"{sum(values):g}" if values else "null"
+        total = sum(values)
+        return (f"{total:,}" if float(total).is_integer() and abs(total) >= 1000 else f"{total:g}") if values else t("common.null")
     summary_html = (
-        f'<div class="summary"><div><span>Participant attendances</span><strong>{sum_measure("outputs", "participant_count")}</strong></div>'
-        f'<div><span>Personnel hours</span><strong>{sum_measure("inputs", "total_person_hours")}</strong></div>'
-        f'<div><span>Confirmed records</span><strong>{len(confirmed)}</strong></div>'
-        f'<div><span>Pending review</span><strong>{pending}</strong></div></div>'
+        f'<div class="summary"><div><span>{escape(t("report.participant_attendances"))}</span><strong>{sum_measure("outputs", "participant_count")}</strong></div>'
+        f'<div><span>{escape(t("report.personnel_hours"))}</span><strong>{sum_measure("inputs", "total_person_hours")}</strong></div>'
+        f'<div><span>{escape(t("report.confirmed_records"))}</span><strong>{len(confirmed):,}</strong></div>'
+        f'<div><span>{escape(t("report.pending_review"))}</span><strong>{pending:,}</strong></div></div>'
     )
     source_ids = {r.get("source", {}).get("file_id") for r in confirmed}
     source_ids.update(fid for r in confirmed for fid in r.get("evidence_ids", []))
     source_names = [file["name"] for file in activity.get("files", []) if file["id"] in source_ids]
-    sources_html = "<h2>Source files</h2><ul>" + "".join(f"<li>{escape(name)}</li>" for name in source_names) + "</ul>" if source_names else ""
-    limitations = "Confirmed records only. Participant counts represent recorded attendances, not unique people. Missing values are not zero. Record counts are not session counts. Personnel headcounts in column summaries count distinct listed names and are shown only when every record in the group lists names."
+    sources_html = f"<h2>{escape(t('report.source_files'))}</h2><ul>" + "".join(f"<li>{escape(name)}</li>" for name in source_names) + "</ul>" if source_names else ""
+    limitations = escape(t("report.limitations"))
     def chart(category, group_key, value_key, title):
         groups = {}
         for record in confirmed:
@@ -866,11 +846,11 @@ def render_report(activity, records):
             groups[group] = groups.get(group, 0) + value
         maximum = max([1, *groups.values()])
         rows = "".join(f'<div class="bar-row"><span>{escape(str(key))}</span><div class="track"><div style="width:{100 * value / maximum:g}%"></div></div><strong>{value:g}</strong></div>' for key, value in sorted(groups.items(), key=lambda item: item[1], reverse=True)[:8])
-        return f'<section class="chart"><h2>{title}</h2>{rows or "<p>No confirmed numeric data provided.</p>"}</section>'
-    charts_html = '<div class="charts">' + chart("outputs", "organization_name", "participant_count", "Participant attendances by organization") + chart("inputs", "personnel_type", "total_person_hours", "Personnel hours by type") + '</div>'
+        return f'<section class="chart"><h2>{escape(title)}</h2>{rows or "<p>" + escape(t("report.chart_empty")) + "</p>"}</section>'
+    charts_html = '<div class="charts">' + chart("outputs", "organization_name", "participant_count", t("report.chart_attendances")) + chart("inputs", "personnel_type", "total_person_hours", t("report.chart_hours")) + '</div>'
     return f'''<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{activity_name} - Activity report</title><style>
+<html lang="{html_lang(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{escape(t("report.title", name=display_text(activity.get("activity_name"), activity.get("is_demo", False))))}</title><style>
 :root{{--blue:#0095b8;--teal:#00a29d;--ink:#173640;--muted:#536970;--line:#d4e2e5;--paper:#fff;--page:#eef5f6}}
 *{{box-sizing:border-box}}body{{margin:0;background:var(--page);color:var(--ink);font:15px/1.55 "Microsoft JhengHei","Segoe UI",sans-serif}}
 main{{max-width:1480px;margin:24px auto;padding:28px;background:var(--paper)}}
@@ -892,10 +872,10 @@ h1{{margin:8px 0 14px;font-size:26px;line-height:1.25;overflow-wrap:anywhere}}
 .empty{{padding:8px;color:var(--muted);font-style:italic}}footer{{margin-top:18px;padding-top:12px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}}
 @media(max-width:700px){{main{{margin:0;padding:18px}}}}
 @media print{{body{{background:#fff}}main{{max-width:none;margin:0;padding:0}}.grid-scroll{{overflow:visible}}.grid{{min-width:0;grid-template-columns:repeat(4,minmax(0,1fr))}}.column h2{{print-color-adjust:exact;-webkit-print-color-adjust:exact}}.record{{break-inside:avoid}}@page{{size:A4 landscape;margin:10mm}}}}
-</style></head><body><main><div class="eyebrow">Activity report</div><h1>{activity_name}</h1>{demo}
-<div class="meta"><span>Project: {project_name}</span><span>Date: {activity_date}</span><span>Organization: {escape(activity.get("organization_name") or "null")}</span><span>Reporting period: {escape(activity.get("reporting_period") or "null")}</span></div>
+</style></head><body><main><div class="eyebrow">{escape(t("report.eyebrow"))}</div><h1>{activity_name}</h1>{demo}
+<div class="meta"><span>{t("report.meta_project", value=project_name)}</span><span>{t("report.meta_date", value=activity_date)}</span><span>{t("report.meta_organization", value=escape(activity.get("organization_name") or t("common.null")))}</span><span>{t("report.meta_period", value=escape(activity.get("reporting_period") or t("common.null")))}</span></div>
 {summary_html}
 {charts_html}
 <div class="grid-scroll"><div class="grid">{''.join(sections)}</div></div>
-<section class="limitations"><h2>Data limitations</h2><p>{limitations}</p>{sources_html}</section>
-<footer>Confirmed records only. Pending review: {pending}.</footer></main></body></html>'''
+<section class="limitations"><h2>{escape(t("report.limitations_title"))}</h2><p>{limitations}</p>{sources_html}</section>
+<footer>{escape(t("report.footer", pending=f"{pending:,}"))}</footer></main></body></html>'''

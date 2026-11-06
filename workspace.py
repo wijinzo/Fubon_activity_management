@@ -2,6 +2,8 @@
 import json
 import math
 
+from localization import field_label, localize_text, t
+
 REPORT_CATEGORIES = ("stakeholders", "inputs", "outputs", "impact")
 
 
@@ -33,29 +35,31 @@ def enrich_activity(activity):
                                     record["source"].get("activity_date")], sort_keys=True, ensure_ascii=False)
             signatures.setdefault(signature, []).append(record["id"])
     duplicate_ids = {rid for ids in signatures.values() if len(ids) > 1 for rid in ids}
+    custom_labels = activity.get("field_labels") or {}
     for record in records:
         fields = record["fields"]
         issues = []
         for key in suggested_fields(record):
             if not present(fields.get(key)):
-                issues.append({"kind": "missing", "field": key, "message": f"Not provided: {key}"})
+                issues.append({"kind": "missing", "field": key, "message": t("issue.missing", field=custom_labels.get(key) or field_label(key))})
         if record["id"] in duplicate_ids:
-            issues.append({"kind": "duplicate", "message": "Possible duplicate. Compare sources before merging or excluding."})
+            issues.append({"kind": "duplicate", "message": t("issue.duplicate")})
         if record["category"] == "impact" and not record.get("evidence_ids") and not present(fields.get("evidence_reference")):
-            issues.append({"kind": "evidence", "message": "No supporting evidence linked."})
+            issues.append({"kind": "evidence", "message": t("issue.evidence")})
         if record["source"].get("kind") in ("image", "video", "audio"):
-            issues.append({"kind": "ai", "message": "Extracted media content requires human review."})
+            issues.append({"kind": "ai", "message": t("issue.ai")})
         # Importer inferences and keyword suggestions stay visible apart from the facts they accompany.
         inferred = record["source"].get("inferred")
         if isinstance(inferred, dict) and inferred:
-            issues.append({"kind": "inferred", "message": "Inferred by the importer, check: "
-                           + " ".join(f"{key}: {note}" for key, note in inferred.items())})
+            # Notes are stored by the importers (catalog text in either language); translate known ones.
+            issues.append({"kind": "inferred", "message": t("issue.inferred", details=" ".join(
+                f"{custom_labels.get(key) or field_label(key)}: {localize_text(str(note))}" for key, note in inferred.items()))})
         suggestion = record["source"].get("suggestion")
         if isinstance(suggestion, dict):
-            issues.append({"kind": "suggestion", "message": "Suggestion only, not a result: " + str(suggestion.get("note", ""))})
+            issues.append({"kind": "suggestion", "message": t("issue.suggestion", note=localize_text(str(suggestion.get("note", ""))))})
         factors = [fields.get(key) for key in ("personnel_count", "working_hours", "total_person_hours")]
         if all(type(value) in (int, float) for value in factors) and not math.isclose(factors[0] * factors[1], factors[2]):
-            issues.append({"kind": "conflict", "message": "Recorded person-hours differ from people × hours. Review the source."})
+            issues.append({"kind": "conflict", "message": t("issue.conflict")})
         record["issues"] = [issue for issue in issues if issue["kind"] not in record.get("dismissed_issue_kinds", [])]
     active = [r for r in records if r["review_status"] != "excluded"]
     confirmed = [r for r in active if r["review_status"] == "confirmed" and r["category"] in REPORT_CATEGORIES]
@@ -72,7 +76,7 @@ def enrich_activity(activity):
         "missing_field_count": sum(i["kind"] == "missing" for r in active for i in r["issues"]),
         "attention_count": sum(bool(r["issues"]) for r in active),
         "field_coverage": round(100 * populated / expected) if expected else None,
-        "field_coverage_basis": "Suggested fields populated; provisional presentation rules, not client-required completeness.",
+        "field_coverage_basis": t("summary.coverage_basis"),
         "participant_attendances": metric("outputs", "participant_count"),
         "personnel_hours": metric("inputs", "total_person_hours"),
         "recorded_participant_attendances": metric("outputs", "participant_count", active),

@@ -156,6 +156,26 @@ class ReviewFlowTests(unittest.TestCase):
         self.assertEqual(rating["source"]["survey"]["excluded_rows"], [{"row_number": 4, "reason": "重複作答", "note": "earlier"}])
         self.assertNotIn("Beta Test", self.db_dump())
 
+    def test_ignore_resolves_any_item_and_can_be_undone(self):
+        fid = self.upload({"R": [HEADER] + ROWS}, {"R": {4: 1}})
+        sheet = self.call(f"/api/files/{fid}/survey")["json"]["sheets"][0]
+        self.assertEqual(sheet["blocking"], 2)
+        for item in [i for i in sheet["checklist"] if i["kind"] == "duplicate"]:
+            view = self.call(f"/api/files/{fid}/resolutions", "POST", {"sheet_name": "R", "key": item["key"], "value": True, "resolution": "ignored"})["json"]
+        ignored = [i for i in view["checklist"] if i["kind"] == "duplicate"]
+        self.assertTrue(all(i["ignored"] and i["resolved"] and i["marked"] for i in ignored))
+        self.assertEqual(self.call(f"/api/files/{fid}/survey")["json"]["sheets"][0]["blocking"], 0)
+        # Ignored duplicates keep every row (no auto-dedupe).
+        activity = self.call(f"/api/files/{fid}/survey", "POST", self.config(sheet))["json"]
+        rating = next(r for r in activity["records"] if r["category"] == "impact")
+        self.assertEqual(rating["source"]["survey"]["responses"], len(ROWS))
+        # Undo brings the item back as blocking.
+        self.call(f"/api/files/{fid}/resolutions", "POST", {"sheet_name": "R", "key": ignored[0]["key"], "value": False})
+        self.assertEqual(self.call(f"/api/files/{fid}/survey")["json"]["sheets"][0]["blocking"], 1)
+        # Without "ignored", a name-column item still cannot be resolved through this endpoint.
+        bad = self.call(f"/api/files/{fid}/resolutions", "POST", {"sheet_name": "R", "key": "name:1", "value": True})
+        self.assertTrue(bad["status"].startswith("400"))
+
     def test_restore_brings_row_back_and_original_file_unchanged(self):
         fid = self.upload({"R": [HEADER] + ROWS})
         stored = next(server.DATA.glob("uploads/*.xlsx")).read_bytes()

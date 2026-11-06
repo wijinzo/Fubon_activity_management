@@ -26,25 +26,29 @@ Workflow: one workspace → upload files or enter records → review → confirm
 | Raw `.xlsx` preview and manual row/column mapping | Current, owned by B |
 | Workbook view with cell colours, per-row exclusions, column anonymization and 待處理 checklist before questionnaire import | Current, owned by B (`sheet_review.py`) |
 | HTML report with summaries and charts; JSON export | Current |
-| Image, audio and video extraction | Placeholder owned by C |
+| Image, audio and video extraction | Placeholder owned by C (legacy upload dispatch) |
+| Audio transcription in Evidence preparation (Groq Whisper, needs `GROQ_API_KEY`) | Current, see §7 Audio transcription |
 | Document (`.pdf`, `.docx`, `.txt`, `.csv`) extraction | Not implemented; saved as evidence only |
-| SROI valuation, causal analysis, RAG, MCP | Out of scope |
+| AI-assisted Impact drafting per topic and integration into final impacts (OpenAI, needs `OPENAI_API_KEY`) | Current, see IMPACT_WORKFLOW_SPEC.md *AI-assisted Impact drafting and integration* |
+| SROI valuation, causal analysis, MCP | Out of scope |
 | Login, public hosting, multi-user service, background jobs, server-side PDF/Word | Open decision |
 
 ## 2 Runtime and files
 
-- Python 3.10+, standard library only (WSGI + SQLite). No pip or npm dependencies. No API key.
+- Python 3.10+, standard library only (WSGI + SQLite). No pip or npm dependencies. API keys are optional (`OPENAI_API_KEY` for AI Impact drafting, `GROQ_API_KEY` for audio transcription), read by `env_config.py`.
 - `python server.py [--port N]`; default `http://127.0.0.1:8765`. The server binds to loopback only.
-- Data defaults to `data/`; set `FIELDNOTE_DATA_DIR` to use another directory. No `.env` loading.
+- Data defaults to `data/`; set `FIELDNOTE_DATA_DIR` to use another directory. `env_config.py` reads environment variables first, then a git-ignored `.env` (or `FIELDNOTE_ENV_FILE`).
 - Restart Python after backend changes; startup applies additive database upgrades. Refresh the browser after frontend changes.
 
 | File | Purpose | Owner |
 |---|---|---|
 | `server.py` | HTTP routing, validation, persistence, upload dispatch, mapping API | B |
 | `workspace.py` | Read-only summaries and review hints added to every activity response | B |
+| `impact_ai.py` | AI-assisted Impact drafting: source selection, masking, BM25 retrieval, OpenAI call, verification, integration, example library | B |
 | `sheet_review.py` | Workbook review: cell fill colours, name-like columns, duplicate groups, identical sheets, checklist (read-only) | B |
-| `localization.py` | English field and value labels used by the backend | B |
-| `static/app.js` | Base UI: activity list, forms, modal, labels | B |
+| `localization.py` | Backend text catalog (`en` / `zh-TW`): messages, field/value labels, request language, number/date formatting, legacy-text translation (§10 Interface language) | B |
+| `static/i18n.js` | Frontend text catalog (`en` / `zh-TW`), `t()`, number/date formatting, language of static markup (§10 Interface language) | B |
+| `static/app.js` | Base UI: activity list, forms, modal, labels, language switch | B |
 | `static/workspace.js`, `static/workspace.css` | Overview / Data / Evidence / Review / Report workspace | B |
 | `static/style.css`, `static/zh.css`, `static/index.html` | Layout, colors (`#0095b8`, `#00a29d`), CJK font fallback | B |
 | `adapters/a_excel_report.py` | `parse_excel`, `render_report`, workbook reader used by B's preview/mapping | A |
@@ -69,15 +73,16 @@ One workspace is one analysis scope. A workbook may contain several source activ
 | `project_fields` | `id, project_id, category, key, label, field_type, position` (unique `project_id, key`) |
 | `sheet_row_decisions` | `file_id, sheet_name, row_number, decision` (`excluded`), `reason` (`重複作答`/`無效作答`/`測試資料`/`其他`), `note, updated_at`. Restoring deletes the row |
 | `sheet_column_settings` | `file_id, sheet_name, column_index, setting` (`anonymize` or `not_name`), `updated_at` |
-| `sheet_resolutions` | `file_id, sheet_name, item_key, resolution` (`not_same_person` for a duplicate group, `acknowledged` for coloured rows and identical sheets; identical sheets use sheet `""`), `updated_at` |
+| `sheet_resolutions` | `file_id, sheet_name, item_key, resolution` (`not_same_person` for a duplicate group, `acknowledged` for coloured rows and identical sheets, `ignored` for any item the person chose to ignore — a duplicate group keeps all rows, a name-like column stays masked; identical sheets use sheet `""`), `updated_at` |
+| `survey_column_stats` | `file_id, sheet_name, stats_json, updated_at` (primary key `file_id, sheet_name`): program-computed column statistics stored when a questionnaire sheet is imported; replaced on re-import |
 
-The three `sheet_*` tables store decisions only, never cell values; they are created with `CREATE TABLE IF NOT EXISTS` on startup, so existing databases are upgraded in place. There is no user concept, so decisions carry a timestamp but not a person.
+The three `sheet_*` tables store decisions only, never cell values (`survey_column_stats` stores aggregate counts and frequent items, never identity-column values); they are created with `CREATE TABLE IF NOT EXISTS` on startup, so existing databases are upgraded in place. There is no user concept, so decisions carry a timestamp but not a person.
 
 IDs use `act_`, `rec_`, `file_` and `prj_` prefixes and are generated by B. `organization_name`, `reporting_period` and `project_id` are added to `activities` by `ALTER TABLE` on startup if missing.
 
 A project groups many activities and holds settings they share (currently the shared fields in §4). An activity belongs to at most one project (`project_id`, `""` = none). Existing free-text `project_name` values were not migrated: an activity without `project_id` keeps its text. When `project_id` is set, `project_name` always mirrors the project name, including after a rename. The project is also the intended scope boundary for future AI writing help (read only that project's activities); no AI is implemented.
 
-Activity response (`GET /api/activities/{id}`) contains the activity columns, `records`, `files` (without `stored_name`), `summary`, `project` (`{id, name}` or null), `custom_fields` (the project's shared fields) and `field_labels` (`{key: label}` for those fields). Each record contains `fields`, `source`, `evidence_ids`, `history`, `dismissed_issue_kinds` and `issues`.
+Activity response (`GET /api/activities/{id}`) contains the activity columns, `records`, `files` (without `stored_name`), `summary`, `project` (`{id, name}` or null), `custom_fields` (the project's shared fields) and `field_labels` (`{key: label}` for those fields). Each record contains `fields`, `source`, `evidence_ids`, `history`, `dismissed_issue_kinds` and `issues`. Each file also contains `survey_stats` (`[{sheet_name, columns, updated_at}]`, empty unless a questionnaire sheet was imported) and `preparation` (see IMPACT_WORKFLOW_SPEC.md).
 
 ### Activity metadata
 
@@ -123,7 +128,7 @@ Meaning rules:
 - Unknown is `null`; genuine zero stays zero.
 - Impact needs evaluation results or notes. An evaluation method alone is not impact.
 - Suggested values `internal/external`, `before/during/after`, `questionnaire/interview/other` are display conventions, not enforced enums.
-- New built-in fields require coordination with B (form labels in `static/app.js`, `localization.py`, hints in `workspace.py`).
+- New built-in fields require coordination with B (labels in `static/i18n.js` and `localization.py`, form definitions in `static/app.js`, hints in `workspace.py`).
 
 ### Project shared fields
 
@@ -152,7 +157,9 @@ edit / batch edit          → pending_review, duplicate decision cleared
 change evidence links      → pending_review
 return to review           → pending_review
 exclude                    → excluded    (kept, omitted from summaries, hints and reports)
+integrate (AI step 5)      → integrated  (effective status of an Impact draft used by a final impact; kept, omitted from summaries and reports)
 delete                     → removed; original file and history event kept
+delete source file         → records imported from it removed (see §7 File deletion)
 ```
 
 Restoring an excluded record means returning it to review. An `impact` record can be confirmed only if it has at least one evidence link or a non-empty `evidence_reference`.
@@ -200,6 +207,25 @@ Save original → choose handler by extension → call handler
 - Extensions: Excel `.xlsx .xls` → `parse_excel`; media `.png .jpg .jpeg .webp .mp3 .wav .m4a .mp4 .mov` → `extract_media`; document `.pdf .txt .docx .csv` → saved only.
 - If any returned record is invalid or references another file, the whole batch is rolled back, status becomes `error`, and the warning is generic. HTTP is still 200; check `files[].status`.
 - Repeated uploads are not deduplicated; the duplicate hint is the only safeguard.
+- Upload `purpose` (Evidence upload dialog) is described in IMPACT_WORKFLOW_SPEC.md. Purpose `survey` with an `.xlsx` file uses the questionnaire flow below (status `needs_setup`, no manual preparation is created); a `.csv` survey keeps the manual preparation.
+
+### File deletion
+
+`GET /files/{id}/deletion` returns what deleting the file affects: `records` and `records_by_category` (records whose `source.file_id` is the file), `evidence_links` and `linked_records` (other records linking to it), `row_decisions`, `column_settings`, `resolutions`, `survey_statistics`, `preparation` (`{review_status, revision}` or null) and `impact_drafts` (`[{id, title}]` whose citations reference the file). The Evidence drawer shows this before asking for confirmation.
+
+`DELETE /files/{id}` is a hard delete in one transaction: the imported records with their evidence links, review decisions and drafts; evidence links from other records (those records return to `pending_review` with an `evidence_updated` event, which also advances an Impact draft version); the `sheet_*` rows, `survey_column_stats` and `file_preparations` row; the file row. The stored original is removed after the commit. Impact drafts that cited the file are not deleted: their citation snapshots are kept, the cited sources disappear so the citations become stale, confirmed ones are returned to `pending_review`, and confirmation stays blocked until the citations are removed or replaced. To use the file again, upload it again.
+
+### Audio transcription
+
+`POST /files/{id}/process` transcribes an `audio`-purpose file through Groq's OpenAI-compatible Whisper endpoint
+(`adapters/audio_transcribe.py`, `urllib` only) when `GROQ_API_KEY` is configured (`env_config`: environment or `.env`;
+`GROQ_MODEL` defaults to `whisper-large-v3-turbo`). Without a key, or for other purposes, the route returns the
+existing `available:false` response. The result is stored in the file preparation as `transcript_segments`
+(`[{start,end,text}]`, seconds), joined `text` and `transcription` provenance, with review status `pending_review`;
+people edit segments and confirm in the Evidence editor (`static/audio.js`). Re-running needs the current revision and
+`overwrite:true`. Each segment (or consecutive segments up to 300 characters) becomes an Impact source
+`audio:<file_id>:<start>-<end>`. Full contract, limits and prompt rules: IMPACT_WORKFLOW_SPEC.md *Audio transcription*.
+The recording is sent to Groq; transcripts need human proofreading.
 
 ### Adapter contract
 
@@ -264,15 +290,16 @@ Questionnaire sheets are never imported without a person confirming the question
 
 - **Upload as questionnaire.** `POST /activities/{id}/files` with `"file_type": "questionnaire"` (`.xlsx` only) saves the file with status `needs_setup` and creates no records. No timestamp column or known scale is required.
 - **Auto-detected.** A normal Excel upload still runs `parse_excel`. A sheet that matches none of the three layouts but has a `時間戳記`/`Timestamp` header and a column of a known scale (`非常有收穫 … 完全沒收穫`, `非常滿意 … 非常不滿意`, `非常同意 … 非常不同意`, ≥ 80 % of answers) is not imported. It is listed in a warning and in `survey_sheets`. With no other records the file status becomes `needs_setup`. A sheet whose header names are a subset of a survey sheet's headers (a form export copy) is skipped with its own warning.
-- **Proposal.** `GET /files/{id}/survey` returns for every sheet with a header row (first row with ≥ 2 text cells in the first 10 rows, preferring one with a timestamp header): `header_row`, `responses` and per column `column`, `letter`, `header`, suggested `type`, `reason`, `answered`, `distinct`, top `options` (none for identity columns, 3 samples for text), and for rating `scale` (best first) and `positive`.
+- **Proposal.** `GET /files/{id}/survey` returns for every sheet with a header row (first row with ≥ 2 text cells in the first 10 rows, preferring one with a timestamp header): `header_row`, `responses` and per column `column`, `letter`, `header`, suggested `type`, `reason`, `answered`, `distinct`, top `options` (none for identity columns, 3 samples for text), `separator` and `separator_name` (detected per column, `,` when nothing splits; used for the options of multiple choice), and for rating `scale` (best first) and `positive`. The setup screen shows the reason and the detected separator; for multiple choice the person can choose another separator.
 - **Suggested types** (`rating`, `single`, `multiple`, `text`, `metadata`, `excluded`):
   - timestamp or identity header → `metadata`;
   - known scale, or only small whole numbers 0–10 → `rating` (top two options suggested as positive);
   - `複選`/`multiple` in the header → `multiple`. Commas in answers never make a question multiple choice;
+  - choice by repetition (≥ 5 answers): each candidate separator `,` `、` `;` `；` `/` and line break is tried, never splitting inside `()` `（）` `[]` `【】` `「」`; the separator whose pieces recur most (share of selections that belong to a piece chosen by ≥ 2 respondents; ties → fewer distinct pieces) is chosen. `multiple` when that share is ≥ 75 %, at most 30 pieces recur and the split explains the answers better than whole answers (share gain ≥ 10 points or more distinct whole answers than pieces). Otherwise `single` when whole answers recur the same way. The header does not need `複選`; recurrence, not the presence of a separator, decides;
   - ≤ 12 distinct answers and ≤ half of answers → `single`;
   - otherwise `text`;
   - no answers → `excluded`.
-- **Confirmation.** `POST /files/{id}/survey` with `sheet_name` and `columns: [{column, type, scale?, positive?, confirmed?}]`. Rating needs 2–20 distinct options best first, a non-empty `positive` subset and `confirmed: true`. Identity columns (`名字 姓名 帳號 email 電子郵件 電話 手機` in the header, plus anonymized columns and unresolved name-like columns) may only be `metadata` or `excluded`. The import is rejected while the sheet has unresolved required checklist items (see Workbook review). The proposal per sheet also carries `checklist`, `blocking` (open required items) and `excluded_rows` (count). Unlisted columns are `excluded`. A sheet with existing survey records from the same file is rejected. Records are inserted atomically as `pending_review`; the file becomes `needs_review`.
+- **Confirmation.** `POST /files/{id}/survey` with `sheet_name` and `columns: [{column, type, scale?, positive?, confirmed?, separator?}]`. `separator` (one of the six above) applies to multiple choice; omitted, the proposal's detected separator is used and stored in `source.choice.separator`. Rating needs 2–20 distinct options best first, a non-empty `positive` subset and `confirmed: true`. Identity columns (`名字 姓名 帳號 email 電子郵件 電話 手機` in the header, plus anonymized columns and unresolved name-like columns) may only be `metadata` or `excluded`. The import is rejected while the sheet has unresolved required checklist items (see Workbook review). The proposal per sheet also carries `checklist`, `blocking` (open required items) and `excluded_rows` (count). Unlisted columns are `excluded`. A sheet with existing survey records from the same file is rejected. Records are inserted atomically as `pending_review`; the file becomes `needs_review`.
 
 Aggregation: no response is dropped automatically. Rows a person excluded in the workbook review are left out, listed in `source.survey.excluded_rows` (`row_number, reason, note`) and summarised in the file warning; all other data rows are respondents. Identity values are never stored. Respondents are numbered `R001…` in sheet order.
 
@@ -282,7 +309,10 @@ Aggregation: no response is dropped automatically. Rows a person excluded in the
 | Multiple choice | Each percentage = respondents choosing the option ÷ respondents who answered (`n`); totals can exceed 100 % and the text says so. Options chosen by only one respondent are grouped as `其他`, counted as distinct respondents |
 | Respondents and speakers | `stakeholders` for respondents; for rating headers `… [<session>─<speaker>]`, a speaker `stakeholders` and `inputs` record (`contribution_stage` during, `personnel_count` 1 for a person); one `outputs` record per sheet with null counts (respondents are not attendance; warning) |
 | Inferences | `source.inferred` (`{name: explanation}`): `activity_date` from the most common submission date, `activity_name` from 「…」 in a header, speaker, personnel count and contribution stage of speaker records |
+| Source columns | Records inferred from question headers (speaker stakeholders and inputs, the outputs record) keep `source.survey.from_columns` (`[{column, column_letter, question}]`), so the Data drawer can jump to those columns (existing imports need a re-import). Question records keep `source.survey.column`. |
 | Suggestions | `source.suggestion` (`{proposed_category, rule, note}`) on the observation of a question matching `接下來/想做什麼/打算` (stated intention) or `好奇/沒注意到` (keyword count of answers not starting with `沒有/無/否/no/none`). No impact record is created from them |
+
+**Column statistics** are computed at import for every column of the sheet from the kept rows and stored in `survey_column_stats`: `column, letter, header, type, responses, answered, identity`; rating `distribution` (confirmed order), `invalid`, `positive {options, count, share}`; single/multiple `options` (respondents per option, as in the records) and `separator`; text `average_length` and, when answers look like name/title lists (≥ 30 % of answers split by the best separator, items ≤ 30 characters on average), `list_items {label: "約略統計", approximate: true, separator, items: [{value, count}]}` with the ≤ 10 most frequent items given by ≥ 2 respondents (none-answers left out). Identity columns report only `answered`. They appear in the Evidence drawer and as Impact source units.
 
 Survey records carry `source.survey` (`responses`, `excluded`, `excluded_rows`, `column`, `column_letter`, `question`, `answered`, `rule`) and `source.file_name`, and no `row_number`/`original_values`. The workbook is only read. Timestamps assume the 1900 date system.
 
@@ -365,7 +395,10 @@ All routes are under `/api`. POST/PATCH require `Content-Type: application/json`
 | POST | `/records/{id}/evidence` | `{"file_ids": [...]}` (≤ 100, same workspace); replaces links |
 | POST | `/records/{id}/keep-separate` | Dismiss duplicate hint |
 | GET | `/files/{id}` | Download original |
+| GET | `/files/{id}/deletion` | What deleting the file would affect (counts and draft titles) |
+| DELETE | `/files/{id}` | Hard delete of the file and what was imported from it (§7 File deletion) |
 | GET | `/files/{id}/content` | Inline image/audio/video only |
+| POST | `/files/{id}/process` | Audio transcription for `audio` purpose when configured, otherwise `available:false` (§7 Audio transcription) |
 | GET | `/files/{id}/preview` | Raw `.xlsx` preview and workbook review |
 | POST | `/files/{id}/rows` | Exclude or restore worksheet rows |
 | POST | `/files/{id}/columns` | Anonymize / not-a-name column setting |
@@ -373,6 +406,11 @@ All routes are under `/api`. POST/PATCH require `Content-Type: application/json`
 | POST | `/files/{id}/map` | Manual mapping |
 | GET | `/files/{id}/survey` | Questionnaire setup proposal per sheet |
 | POST | `/files/{id}/survey` | Import one sheet with confirmed question types |
+| POST | `/activities/{id}/impact-generate` | AI drafting: `action` `preview` (no network), `draft` (one topic, `confirmed:true`), `verify`, `integrate` (`record_ids`, `confirmed:true`); 503 without `OPENAI_API_KEY` |
+| GET | `/impact-topics` | Built-in topics, `ai_enabled`, model, budget |
+| POST | `/impact-topics/expand` | `{name}` → suggested search words (sends only the topic text) |
+| GET/POST | `/impact-examples` | Style example library; POST `{heading, explanation, tags}` or `{record_id}` of a confirmed impact |
+| DELETE | `/impact-examples/{id}` | Remove an example |
 | POST | `/demo` | Create or return the synthetic sample (`{}`) |
 | GET | `/projects` | List with `activity_count`, `record_count`, `pending_count`, `field_count`, `last_activity_at` |
 | POST | `/projects` | Create `{name, description, fields?}` |
@@ -383,19 +421,31 @@ All routes are under `/api`. POST/PATCH require `Content-Type: application/json`
 
 Project `summary`: `activity_count`, `record_count`, `confirmed_count`, `pending_count`, confirmed and all-active attendances and person-hours (sums of the activity summaries), and `organization_count` (distinct organizations across confirmed records).
 
-There are no routes for deleting workspaces or files, reprocessing a file, or background jobs.
+There are no routes for deleting workspaces, reprocessing a file, or background jobs.
 
 ## 10 User interface
 
-English UI, single page, hash navigation.
+Bilingual UI (Traditional Chinese for Taiwan by default, English), single page, hash navigation.
+
+### Interface language
+
+- A switch at the bottom of the sidebar (中文 / English) changes the language immediately. The choice is kept in `localStorage` (`activity-manager-lang`; unreadable storage falls back to 中文). Switching re-renders the current page from the server and keeps unsaved text: the Impact writing desk keeps its in-memory draft, and other page inputs (by id) and unsaved project shared-field rows are restored. Dialogs make the sidebar inert, so the switch is not reachable while one is open.
+- Frontend text lives in one catalog, `static/i18n.js` (`key: [English, 中文]`, `t(key, params)`, plural `{one, other}` for English). Backend text lives in one catalog, `localization.py` (`t(key, lang, **params)`). Code uses keys, never inline strings; `tests/test_i18n_frontend.py` and `tests/test_i18n_backend.py` check completeness, placeholders and unused/missing keys.
+- The browser sends `X-Lang: zh-TW|en` with every API call; links that cannot send headers (report iframe, report download, JSON exports) add `?lang=`. The header wins over the query; default `zh-TW`. Error JSON is `{error, code}` (`code` = catalog key). Review hints, file warnings, queue/checklist texts, `records[].source_label` and the HTML report (`<html lang>`, labels, dates `YYYY/MM/DD` in 中文) follow the request language.
+- Stored data stays language-neutral where practical: `files.warning` stores catalog keys and parameters; `source.label`, `source.inferred`, suggestion notes and AI draft warnings are stored in canonical English and translated when read. Legacy stored warnings are translated when they match known messages (including several joined messages); unknown text is shown as stored. Record titles, survey content, impact source units (fingerprinted for citations) and stored survey statistics text are user/source data and are not translated. Stored questionnaire exclusion reasons remain 重複作答/無效作答/測試資料/其他 (displayed through `reason_labels`).
+- AI prompts and AI-written impact text are always Traditional Chinese, whatever the UI language.
+- Not translated: proper nouns and format names (Excel, AI, OpenAI, Groq, Whisper, BM25, RAG, OCR, KOL, SDG, PDF, JSON, CSV, HTML, URL), model and file names, internal keys, enum and DB values (only their labels), developer docs, code comments, test names.
+- Glossary (zh-TW): Stakeholders 利害關係人 · Inputs 投入 · Outputs 產出 · Impact 衝擊 · Observations 觀察紀錄 · Activity 活動 · Project 專案 · Evidence 佐證資料 · Data 資料 · Review 審核 · Report 報告 · Overview 總覽 · record 紀錄 · draft 草稿 · citation 引用 · source 來源 · confirm 確認 · pending review 待審核 · excluded 已排除 · questionnaire 問卷 · workbook view 工作表檢視 · upload 上傳 · transcript 逐字稿 · topic 主題 · integrate 整合 · example library 範例庫.
+
+### Pages
 
 | Page | Behavior |
 |---|---|
 | Activities | Start page. Search, status filter, project filter, organization, period, file/record counts, update date |
 | Projects | Project list; project page with summary cards, shared-field editor (add, reorder, rename, remove), its activities, JSON export, new activity in project |
 | Overview | All-active / confirmed-only switch, category counts, review progress, field coverage, attendance and person-hour summaries, two charts |
-| Data | Category tabs, editable cells, detail drawer, configurable columns, search/filter/sort, table or grouped view, 50 rows per page, select page, confirm / return / edit selected / exclude / delete |
-| Evidence | Uploads (Excel upload asks for the file type) with status and warnings, media preview, linked records, human descriptions, workbook view (all rows and columns with colours, keep/exclude per row, 匿名化 per column, 待處理 checklist) and manual mapping, Questionnaire setup (worksheet, checklist with link to the workbook view, suggested type per column, rating order and positive options with a confirmation tick) |
+| Data | Category tabs (`#activity/{id}/data/{category}` selects one), editable cells, detail drawer (source file bar with open / workbook view / original row / download at the top), configurable columns, search/filter/sort, table or grouped view, 50 rows per page, select page, confirm / return / edit selected / exclude / delete |
+| Evidence | Uploads (Excel upload asks for the file type; evidence upload asks for the purpose, with `Other` for files that are only supporting evidence) with status and warnings; clicking a file row opens a side drawer like the Data detail drawer (the same source file bar at the top: open original, workbook view, download; then file details, purpose, preparation and review status, processing warnings, questionnaire column statistics, related records, and actions: open original, Questionnaire setup, workbook view, prepared content, download, delete with a confirmation listing what is affected); media preview, linked records, human descriptions, workbook view (all rows and columns with colours, keep/exclude per row, 匿名化 per column, 待處理 checklist) and manual mapping, Questionnaire setup (worksheet, checklist with link to the workbook view, suggested type per column, rating order and positive options with a confirmation tick) |
 | Review | Queues for pending, missing fields, duplicates, conflicts, media, inferred values, suggestions and missing evidence |
 | Report | Embedded report preview, HTML download, print |
 
@@ -406,6 +456,12 @@ Select page selects only the visible filtered page; changing search, filter or p
 Run `python -m unittest discover -s tests -v` from the project root. Tests use a temporary data directory. `tests/test_app.py` (17 tests) covers CRUD and persistence, invalid input, record deletion, bulk-action ownership, media placeholder without fabricated data, whole-workbook Excel import with option-list skipping, renamed sheets and late headers, header variants, survey setup, report columns and pending exclusion, atomic import failure, English UI text, host/origin checks with HTML escaping, project CRUD and activity linking, shared-field validation (create, PATCH, batch edit, mapping), project summary and export, and `custom_fields` in the adapter context.
 
 `tests/test_survey.py` (13 tests, synthetic data, generated `.xlsx`) covers type proposals without timestamp or known scale, commas not implying multiple choice, rating confirmation and identity-column rules, the user's positive options, multiple-choice `其他` and percentages, open-answer provenance without identity values, suggestions instead of impact, inference hints, session hours, questionnaire upload → setup → import (original file unchanged, double import rejected), auto-detected survey sheets and the AI payload (no AI records, observations, names, e-mails or phone numbers). `tests/test_ai_impact.py` (4 tests) mocks the API. `tests/test_sheet_review.py` (9 tests, synthetic `.xlsx` with `styles.xml`) covers fill colours, duplicate groups across identity columns, the name heuristic, identical sheets, import blocked until duplicates and name-like columns are resolved, exclusions applied without automatic deduplication, restore, anonymize as `row{N}` with no originals stored, masked mapping, and upgrading an old database.
+
+`tests/test_evidence_integration.py` (10 tests, synthetic) covers choice detection by repetition (a checkbox column without `複選`, parentheses, commas alone, few respondents, single by repetition), the separator in the confirmed config, column statistics including `約略統計`, the survey purpose upload flow, stored statistics, grouped Impact source units (cells, summaries, statistics, unchanged fingerprints) and file deletion (impact listing, removal, stale drafts blocked from confirmation). One further test checks column J of the real `Response.xlsx` read-only (types and counts only) and is skipped unless the file is present or `FIELDNOTE_RESPONSE_XLSX` points to it.
+
+`tests/test_audio_transcribe.py` (10 tests, synthetic bytes, mocked HTTP, no network) covers the hand-built multipart body, prompt building and length, punctuation normalisation, Groq error handling without leaking the key, no key → unavailable, saving for review with provenance, overwrite/revision checks, segment validation in PATCH, segment source units and stale citations after re-transcription.
+
+`tests/test_impact_ai.py` (17 tests, synthetic workbook, mocked OpenAI opener, no network) covers masking (full and given names, patterns, missing original warning), whole vs retrieval mode, program statistics always sent, tree exclusion, unconfirmed sources, every verification flag, inline labels, style examples never citable, drafts saved with valid citations/fingerprints and stale after a source change, regeneration with draft versions, one request per topic, send confirmation, integration (pending finals, integrated drafts excluded from summary and report, release on deletion), `ai_enabled` without leaking the key, custom topic expansion and the example library.
 
 `tests/test_merge_integration.py` verifies that an upload with both an Excel preparation purpose and questionnaire file type retains project fields, waits for setup, imports pending records and exposes the imported answer text as Impact sources. Browser checks for the merge use synthetic data and cover Projects, questionnaire setup, row exclusion and retained source-cell navigation. Passing tests do not establish extraction accuracy on client workbooks.
 
@@ -419,7 +475,7 @@ These need agreement before implementation:
 - Client confirmation of hierarchy, required fields, person/attendance definitions, aggregation periods, review responsibilities and the formal report format.
 - C's media extraction: service, SDK, model, privacy approval, cost, timeouts. Calls run synchronously in the upload request today; long media needs a background design.
 - Document extraction for PDF/DOCX/CSV.
-- Deduplication and file reprocessing; workspace and file deletion.
+- Deduplication and file reprocessing; workspace deletion (file deletion is implemented as a hard delete).
 - Authentication, per-reviewer history, hosting.
 - Whether Excel layouts beyond the three above and the feedback survey must be supported automatically or through manual mapping.
 - Outputs not in the Excel (e.g. number of works produced, 36件影像成果) need a new outputs field agreed with B; participant group and partner organization are entered manually today.
