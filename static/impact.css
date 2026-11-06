@@ -172,3 +172,4 @@
 .cite-item-actions{margin-top:0}
 .cite-item-main{order:0}.cite-item-actions{order:1}.cite-item .warning-text{order:2}
 #desk-check-count[hidden]{display:none}.flow-summary{top:84px}
+.impact-row.last-viewed{background:var(--accent-light);box-shadow:inset 3px 0 var(--accent)}

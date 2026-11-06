@@ -339,12 +339,24 @@ async function saveImpact(){
   }catch(error){$('#impact-error').textContent=error.message;}finally{editor.saving=false;if(button.isConnected)setButtonBusy(button,false);}
 }
 const originalRenderWorkspace=renderWorkspace;
+// Going back from a draft to the list restores the list's scroll position and marks the draft just viewed;
+// opening a draft starts at the top of the desk.
+let impactView=null,impactListScroll=0,impactLastViewed=null;
 renderWorkspace=function(){
+  const before=impactView;
+  if(before==='list')impactListScroll=window.scrollY;
   originalRenderWorkspace();
-  if(workspacePage!=='impact'){aiFlow=null;return;}
+  if(workspacePage!=='impact'){aiFlow=null;impactView=null;return;}
   if(!syncImpactRoute())return;
+  const editor=activeImpactEditor();
+  impactView=aiFlow?.topics?'flow':editor?'desk':'list';
+  if(impactView==='desk'){impactLastViewed=editor.id;if(before!=='desk')window.scrollTo(0,Math.max(0,main.querySelector('.impact-page').getBoundingClientRect().top+window.scrollY-12));}
+  if(impactView==='list'){
+    const row=impactLastViewed&&main.querySelector(`[data-impact-row="${impactLastViewed}"]`);row?.classList.add('last-viewed');
+    if(before==='desk'||before==='flow')window.scrollTo(0,impactListScroll);
+  }
   if(aiFlow?.topics){aiFlowSummary();return;}
-  const editor=activeImpactEditor();if(!editor)return;
+  if(!editor)return;
   const prose=$('#impact-prose');deskRefresh(editor);
   for(const [id,key] of Object.entries({'impact-title':'title','impact-method':'evaluation_method','impact-results':'quantitative_results','impact-limitations':'limitations'}))document.getElementById(id).oninput=e=>{key==='title'?editor.title=e.target.value:editor.fields[key]=e.target.value;deskDirty(editor);if(key==='title')$('#impact-desk-title').textContent=editor.title.trim()||t('imp.desk.untitled');};
   prose.oninput=()=>{editor.fields.evaluation_notes=deskSerialize(prose);editor.caretOffset=deskCaretOffset(prose);deskDirty(editor);};
