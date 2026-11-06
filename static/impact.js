@@ -124,10 +124,10 @@ function impactDeskBar(editor){
 }
 // One primary action at a time: Save while there are changes, otherwise Confirm (or nothing once confirmed).
 function deskBarActions(editor){
-  const record=editor.id?activity.records.find(r=>r.id===editor.id):null,status=record?.review_status,reason=aiDisabledReason();
-  const draft=reason?'':`<button class="btn" type="button" data-ai="start">${editor.id&&record?.ai_draft?t('desk.redraft'):t('ai.draft_with_ai')}</button>`;
+  // Drafting with AI starts from the Impact list and always makes new drafts; it never overwrites the open draft.
+  const record=editor.id?activity.records.find(r=>r.id===editor.id):null,status=record?.review_status;
   if(status==='confirmed')return `<button class="btn" type="button" data-ai="example-from-record">${t('ai.add_to_library')}</button><button class="btn" type="button" data-impact="reopen">${t('common.return_to_review')}</button>`;
-  return `${status==='integrated'?'':draft}<button class="btn ${editor.dirty||!editor.id?'primary':''}" type="submit" form="impact-form" id="desk-save">${t('imp.editor.save')}</button>${status==='integrated'?'':`<button class="btn ${editor.id&&!editor.dirty?'primary':''}" type="button" data-impact="confirm" ${!editor.id||editor.dirty?'disabled':''}>${t('imp.editor.confirm')}</button>`}`;
+  return `<button class="btn ${editor.dirty||!editor.id?'primary':''}" type="submit" form="impact-form" id="desk-save">${t('imp.editor.save')}</button>${status==='integrated'?'':`<button class="btn ${editor.id&&!editor.dirty?'primary':''}" type="button" data-impact="confirm" ${!editor.id||editor.dirty?'disabled':''}>${t('imp.editor.confirm')}</button>`}`;
 }
 function paintImpactSaveState(){
   const editor=activeImpactEditor(),el=$('#impact-save-state');if(!editor||!el)return;
@@ -593,7 +593,7 @@ const baseRenderWorkspaceAi=renderWorkspace;
 renderWorkspace=function(){closeAiPopover();baseRenderWorkspaceAi();};
 
 // ---- step 4: topics (dialog) → "What will be sent" page, where the person ticks files / columns → generation with progress.
-// Nothing is ticked unless the person ticks it (re-drafting starts from the columns the draft already cites).
+// Nothing is ticked unless the person ticks it. Every run makes new drafts.
 let aiFlow=null,aiFlowTimer=null,aiFlowSeq=0;
 async function aiTopics(){if(!aiTopicsCache)aiTopicsCache=(await api('/impact-topics')).topics;return aiTopicsCache;}
 // Files › columns (question / transcript / document…) that can be ticked; each column holds source keys.
@@ -601,15 +601,10 @@ function aiFlowFiles(){
   const visible=aiFlow.sources.filter(s=>aiFlow.include_unconfirmed||s.review_status==='confirmed');
   return sourceTree(visible).map(file=>({id:file.id,label:file.label,columns:file.children.flatMap(cat=>cat.children.map(col=>({id:col.id,label:col.label,category:cat.label,keys:nodeKeys(col)})))}));
 }
-async function aiStart(fromDesk){
-  const editor=fromDesk?activeImpactEditor():null;
-  const sources=editor?.sources||(await api(`/activities/${activity.id}/impact-sources`)).sources;
+async function aiStart(){
+  const sources=(await api(`/activities/${activity.id}/impact-sources`)).sources;
   if(!sources.length){toast(t('ai.no_sources'));return;}
-  aiFlow={target:editor?{record_id:editor.id,version:editor.version,hasText:aiDeskHasText(editor)}:null,sources,picked:new Set(),include_unconfirmed:false,topics:null,preview:null};
-  if(editor?.selected.size){
-    aiFlow.include_unconfirmed=[...editor.selected.keys()].some(k=>sources.find(s=>s.key===k)?.review_status!=='confirmed');
-    for(const file of aiFlowFiles())for(const col of file.columns)if(col.keys.some(k=>editor.selected.has(k)))aiFlow.picked.add(col.id);
-  }
+  aiFlow={sources,picked:new Set(),include_unconfirmed:false,topics:null,preview:null};
   await aiTopicPicker();
 }
 async function aiTopicPicker(){
@@ -617,7 +612,6 @@ async function aiTopicPicker(){
   openModal(t('ai.topics.title'),`<p class="helper">${t('ai.topics.help')}</p><fieldset class="ai-topic-list"><legend>${t('ai.topics.builtin')}</legend>${topics.map((tp,i)=>`<label class="inline-check"><input type="checkbox" data-ai-topic="${i}" ${chosen.has(tp.name)?'checked':''}><span><strong>${esc(tp.name)}</strong></span></label>`).join('')}</fieldset><details class="ai-custom"><summary>${t('ai.topics.custom')}</summary><label for="ai-custom-name">${t('ai.topics.topic')}</label><input id="ai-custom-name" maxlength="40"><details><summary class="text-link">${t('ai.topics.edit_words')}</summary><label for="ai-custom-query">${t('ai.topics.words')}</label><input id="ai-custom-query" maxlength="300" placeholder="${t('ai.topics.words_placeholder')}"><div class="actions"><button class="btn small" type="button" data-ai="expand">${t('ai.topics.expand')}</button></div><p id="ai-expand-status" class="helper" role="status"></p></details></details><p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button class="btn" type="button" data-action="close-modal">${t('common.cancel')}</button><button class="btn primary" type="button" data-ai="preview">${t('ai.topics.next')}</button></div>`);
   modal.classList.add('ai-dialog');
 }
-function aiDeskHasText(editor){return !!(editor.title.trim()||(editor.fields.evaluation_notes||'').trim());}
 function aiFlowKeys(){
   const keys=new Set();for(const file of aiFlowFiles())for(const col of file.columns)if(aiFlow.picked.has(col.id))col.keys.forEach(k=>keys.add(k));
   return [...keys];
@@ -631,8 +625,7 @@ function aiFlowFromTopics(){
 function aiFlowPage(){
   const files=aiFlowFiles(),picked=aiFlow.picked,count=aiFlowKeys().length;
   const fileHtml=files.map(file=>{const on=file.columns.filter(c=>picked.has(c.id)).length;return `<div class="flow-file"><label class="flow-file-row"><input type="checkbox" data-flow-file="${esc(file.id)}" ${on&&on===file.columns.length?'checked':''} ${on&&on<file.columns.length?'data-indeterminate':''}><strong>${esc(file.label)}</strong><span class="count">${t('flow.columns_picked',{on,n:file.columns.length})}</span></label><ul>${file.columns.map(c=>`<li><label class="inline-check"><input type="checkbox" data-flow-col="${esc(c.id)}" ${picked.has(c.id)?'checked':''}><span>${esc(c.label)}<small>${esc(c.category)} · ${t('flow.n_items',{n:c.keys.length})}</small></span></label></li>`).join('')}</ul></div>`;}).join('')||`<p class="helper">${t('imp.tree.no_match')}</p>`;
-  const target=aiFlow.target;
-  return `<div class="impact-flow"><div class="impact-desk-bar"><button class="btn desk-back" type="button" data-ai="topics">${icon('back')} ${t('flow.back')}</button><div class="desk-title"><span class="desk-eyebrow">${t('flow.eyebrow')}</span><strong>${t('flow.title')}</strong></div></div><p class="flow-topics">${t('flow.topics',{n:aiFlow.topics.length,topics:esc(aiFlow.topics.map(tp=>tp.name).join('、'))})}</p><div class="flow-grid"><section class="panel flow-sources"><div class="flow-head"><h3>${t('flow.choose')}</h3><span class="flow-head-actions"><button type="button" class="text-link" data-ai="pick-all">${t('flow.select_all')}</button><button type="button" class="text-link" data-ai="pick-none">${t('flow.clear')}</button></span></div><p class="helper">${t('flow.choose_help')}</p>${fileHtml}<label class="inline-check flow-pending"><input type="checkbox" id="flow-pending" ${aiFlow.include_unconfirmed?'checked':''}> ${t('imp.editor.include_pending')}</label></section><section class="panel flow-summary" id="flow-summary" aria-live="polite">${count?`<p class="helper">${t('common.loading')}</p>`:`<p class="warning-text">${t('flow.none_selected')}</p>`}</section></div>${target?.hasText?`<p class="warning-text">${t('ai.preview.has_text')}</p><label class="inline-check"><input type="checkbox" id="ai-overwrite"> ${t('ai.preview.overwrite')}</label>`:''}<p class="form-error" id="form-error" role="alert"></p><div class="flow-foot"><button type="button" class="btn" data-ai="cancel-flow">${t('common.cancel')}</button><button type="button" class="btn primary" data-ai="send" ${count&&activity.ai_enabled?'':'disabled'}>${t('ai.preview.send',{n:aiFlow.topics.length})}</button></div></div>`;
+  return `<div class="impact-flow"><div class="impact-desk-bar"><button class="btn desk-back" type="button" data-ai="topics">${icon('back')} ${t('flow.back')}</button><div class="desk-title"><span class="desk-eyebrow">${t('flow.eyebrow')}</span><strong>${t('flow.title')}</strong></div></div><p class="flow-topics">${t('flow.topics',{n:aiFlow.topics.length,topics:esc(aiFlow.topics.map(tp=>tp.name).join('、'))})}</p><div class="flow-grid"><section class="panel flow-sources"><div class="flow-head"><h3>${t('flow.choose')}</h3><span class="flow-head-actions"><button type="button" class="text-link" data-ai="pick-all">${t('flow.select_all')}</button><button type="button" class="text-link" data-ai="pick-none">${t('flow.clear')}</button></span></div><p class="helper">${t('flow.choose_help')}</p>${fileHtml}<label class="inline-check flow-pending"><input type="checkbox" id="flow-pending" ${aiFlow.include_unconfirmed?'checked':''}> ${t('imp.editor.include_pending')}</label></section><section class="panel flow-summary" id="flow-summary" aria-live="polite">${count?`<p class="helper">${t('common.loading')}</p>`:`<p class="warning-text">${t('flow.none_selected')}</p>`}</section></div><p class="form-error" id="form-error" role="alert"></p><div class="flow-foot"><button type="button" class="btn" data-ai="cancel-flow">${t('common.cancel')}</button><button type="button" class="btn primary" data-ai="send" ${count&&activity.ai_enabled?'':'disabled'}>${t('ai.preview.send',{n:aiFlow.topics.length})}</button></div></div>`;
 }
 // Summary of what would be sent for the ticked columns (read-only preview call; nothing leaves the server).
 function aiFlowSummary(){
@@ -673,27 +666,25 @@ function aiFinish(html){const actions=$('#ai-progress-actions');if(actions)actio
 async function aiRun(){
   const flow=aiFlow,keys=aiFlowKeys();
   if(!keys.length){$('#form-error').textContent=t('flow.none_selected');return;}
-  if(flow.target?.hasText&&!$('#ai-overwrite')?.checked){$('#form-error').textContent=t('ai.run.tick_overwrite',{label:t('ai.preview.overwrite')});return;}
   const topics=flow.topics,steps=[t('ai.run.preparing'),...topics.map((tp,i)=>t('ai.run.topic',{i:i+1,total:topics.length,name:tp.name})),t('ai.run.verifying'),t('ai.run.done')];
   aiProgress(t('ai.run.title'),steps);
   const p=flow.preview;aiStep(0,'done',p?t('ai.run.prepared',{mode:p.topics.some(tp=>tp.mode==='retrieved')?t('ai.run.mode_retrieved'):t('ai.mode.whole'),units:p.units_sent,masked:p.masked_total}):'');
-  const ids=[];let target=flow.target?.record_id?{record_id:flow.target.record_id,version:flow.target.version}:null;
+  const ids=[];
   for(const [i,topic] of topics.entries()){
     if(aiCancel){aiStep(i+1,'skipped',t('ai.run.stopped'));continue;}
     aiStep(i+1,'running');
     try{
-      const r=await api(`/activities/${activity.id}/impact-generate`,'POST',{action:'draft',confirmed:true,topic,source_keys:keys,include_unconfirmed:flow.include_unconfirmed,...(target||{})});
+      const r=await api(`/activities/${activity.id}/impact-generate`,'POST',{action:'draft',confirmed:true,topic,source_keys:keys,include_unconfirmed:flow.include_unconfirmed});
       if(r.activity)activity=r.activity;
-      if(r.saved){ids.push(r.record_id);target=null;aiStep(i+1,'done',`“${r.heading}” · ${t('ai.view.to_check',{n:r.flags})} · ${r.elapsed_s}s`);}
+      if(r.saved){ids.push(r.record_id);aiStep(i+1,'done',`“${r.heading}” · ${t('ai.view.to_check',{n:r.flags})} · ${r.elapsed_s}s`);}
       else aiStep(i+1,'skipped',r.message);
     }catch(error){aiStep(i+1,'error',error.message);}
   }
   const v=steps.length-2;aiStep(v,'running');
   try{const r=await api(`/activities/${activity.id}/impact-generate`,'POST',{action:'verify',record_ids:ids});aiStep(v,'done',t('ai.run.verified',{saved:r.records.length,flagged:r.records.reduce((n,x)=>n+x.flagged,0),stale:r.records.filter(x=>x.stale).length}));}catch(error){aiStep(v,'error',error.message);}
   aiStep(v+1,'done');$('#ai-progress-label').textContent=t('ai.run.done');
-  // The drafts are saved as their own records: leave the page (and any desk) so closing this dialog in any way shows
-  // the list with the new drafts.
-  aiFlow=null;const editor=activeImpactEditor();if(editor)editor.dirty=false;impactEditors.delete(activity.id);history.replaceState(null,'',impactListHash());renderWorkspace();
+  // Closing this dialog in any way shows the list with the new drafts.
+  aiFlow=null;history.replaceState(null,'',impactListHash());renderWorkspace();
   aiFinish(`<button class="btn" type="button" data-ai="to-list">${t('imp.desk.back')}</button>${ids.length?`<button class="btn primary" type="button" data-ai="open-draft" data-id="${ids[0]}">${t('ai.run.open_first')}</button>`:''}`);
 }
 const baseImpactPanelFlow=impactPanel;
@@ -734,8 +725,7 @@ document.addEventListener('click',async e=>{
   e.preventDefault();
   const action=button.dataset.ai,id=button.dataset.id;
   try{
-    if(action==='start'){setButtonBusy(button,true);await aiStart(true);if(button.isConnected)setButtonBusy(button,false);}
-    if(action==='start-new'){setButtonBusy(button,true);await aiStart(false);if(button.isConnected)setButtonBusy(button,false);}
+    if(action==='start-new'){setButtonBusy(button,true);await aiStart();if(button.isConnected)setButtonBusy(button,false);}
     if(action==='topics')await aiTopicPicker();
     if(action==='expand'){
       const name=$('#ai-custom-name').value.trim();if(!name){$('#ai-expand-status').textContent=t('ai.expand.enter');return;}

@@ -226,7 +226,8 @@ kinds, e.g. 問卷、錄音逐字稿); the AI model stays in `ai_draft`. The evi
 the citations on save and not shown. At most 100 sources can be saved per draft.
 
 Draft with AI: topics dialog → full-width "確認要送出的資料" page (back button to the topics) where the person ticks
-files or columns; nothing is ticked automatically (re-drafting starts from the columns the draft already cites).
+files or columns; nothing is ticked automatically. Drafting with AI starts only from the Impact tab and always
+creates new drafts; it never overwrites an open draft (the desk has no AI button).
 Send is disabled until a column is ticked. The page shows a read-only preview of what would be sent; program
 statistics are always included. Technical details are collapsed.
 
@@ -250,7 +251,7 @@ file actions first, like the Data and Evidence drawers.
 
 The workspace tabs are Overview, Data, Evidence, Impact, Review, Report (UI language: see PROJECT_SPEC.md §10
 Interface language; AI prompts and AI-written text stay Traditional Chinese). The desk header holds the actions
-(Draft/Redraft with AI, Save, Confirm; Add to example library and Return to review once confirmed). New work is not stored separately
+(Save, Confirm; Add to example library and Return to review once confirmed). New work is not stored separately
 from the reporting records.
 
 Saving is explicit. Draft edits are kept in memory while switching Data categories and the UI language (leaving the desk URL asks first);
