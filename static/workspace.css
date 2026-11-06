@@ -81,3 +81,8 @@ dialog.survey-dialog #modal-content>.survey-form{flex:1 1 auto;min-height:0;disp
 .survey-foot{flex:none;display:flex;align-items:center;gap:10px;justify-content:flex-end;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
 .survey-foot>.muted{margin-right:auto}.survey-foot .form-error{margin:0}
 @media(max-width:800px){.survey-md{grid-template-columns:1fr}.survey-cols{max-height:30vh}}
+.survey-detail .rating-editor ol{list-style:none;margin:8px 0;padding:0}
+.survey-detail .rating-editor li{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+.survey-detail .rating-editor label,.survey-detail .rating-confirm{display:inline-flex!important;align-items:center;gap:6px;margin:0;font-weight:400}
+.survey-detail input[type=checkbox]{width:auto;min-height:0;margin:0;flex:none}
+.survey-detail .rating-confirm{margin-top:12px;font-weight:700}
