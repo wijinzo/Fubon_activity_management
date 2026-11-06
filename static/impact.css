@@ -88,3 +88,75 @@
 .source-bar .actions{display:flex;flex-wrap:wrap;gap:6px}
 .ai-pop-actions{margin:4px 0 8px!important}
 .panel:has(> .impact-desk-bar){overflow:visible}
+/* Impact tab (top-level): progress bar with one primary action, grouped list, whole rows clickable. */
+.impact-stepper{display:flex;align-items:center;gap:16px;padding:14px 18px;margin-bottom:16px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius)}
+.impact-stepper ol{display:flex;flex:1;gap:0;margin:0;padding:0;list-style:none;min-width:0}
+.impact-stepper li{display:flex;align-items:center;gap:8px;flex:1;color:var(--muted);font-size:14px;white-space:nowrap}
+.impact-stepper li:not(:last-child)::after{content:"";flex:1;height:2px;background:var(--line);margin:0 10px;min-width:12px}
+.impact-stepper .step-n{width:26px;height:26px;flex:none;border-radius:50%;display:grid;place-items:center;border:2px solid var(--line);font-weight:700;font-size:13px;background:var(--surface)}
+.impact-stepper li.done .step-n{background:var(--accent);border-color:var(--accent);color:#fff}.impact-stepper li.done:not(:last-child)::after{background:var(--accent)}
+.impact-stepper li.now{color:var(--ink);font-weight:700}.impact-stepper li.now .step-n{border-color:var(--accent);color:var(--accent)}
+.impact-stepper-actions{display:flex;gap:8px;align-items:center;flex:none}
+.more-menu{position:relative}.more-menu>summary{list-style:none;min-width:40px;justify-content:center}.more-menu>summary::-webkit-details-marker{display:none}
+.more-menu-list{position:absolute;right:0;top:calc(100% + 6px);z-index:20;min-width:200px;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);padding:6px;display:flex;flex-direction:column}
+.more-menu-list button{border:0;background:none;text-align:left;padding:9px 12px;border-radius:7px;font:inherit;color:var(--ink);cursor:pointer}
+.more-menu-list button:hover:not(:disabled){background:var(--accent-light)}.more-menu-list button:disabled{color:var(--muted);cursor:not-allowed}
+.impact-groups{display:flex;flex-direction:column;gap:12px}
+.impact-group{overflow:hidden}.impact-group>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:13px 18px}
+.impact-group>summary::-webkit-details-marker{display:none}.impact-group>summary::before{content:"▸";color:var(--muted)}.impact-group[open]>summary::before{content:"▾"}
+.impact-group-title{font-weight:700}.impact-group .count{margin-left:auto}
+.impact-group-empty{margin:0;padding:12px 18px;border-top:1px solid var(--line);font-size:14px}
+.impact-row{display:grid;grid-template-columns:minmax(0,1fr) auto 110px 16px;gap:14px;align-items:center;padding:12px 18px;border-top:1px solid var(--line);cursor:pointer}
+.impact-row:hover{background:var(--accent-light)}.impact-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.impact-row-main{display:flex;flex-direction:column;min-width:0}.impact-row-main .subtext{font-size:12px}
+.impact-row .badge{justify-self:start}.impact-row-count{font-size:13px;color:var(--muted)}.impact-row-chev{color:var(--muted)}
+.impact-page .empty-state{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius)}
+@media(max-width:800px){.impact-stepper{flex-direction:column;align-items:stretch}.impact-stepper li span:last-child{display:none}.impact-stepper li.now span:last-child{display:inline}.impact-stepper-actions{justify-content:flex-end}.impact-row{grid-template-columns:minmax(0,1fr) auto 16px}.impact-row-count{display:none}}
+.impact-desk{padding-top:16px}
+.impact-row{grid-template-columns:minmax(0,1fr) 120px auto 90px 36px 16px}
+.impact-row-time{font-size:12px;color:var(--muted);white-space:nowrap}
+.impact-row .new-badge{background:#e3f4ea;color:#1d6b3e;font-weight:700;margin-right:4px;vertical-align:1px}
+.impact-row-delete{opacity:.55}.impact-row:hover .impact-row-delete,.impact-row-delete:focus-visible{opacity:1}.impact-row-delete:disabled{opacity:.25}
+@media(max-width:800px){.impact-row{grid-template-columns:minmax(0,1fr) auto 36px 16px}.impact-row-time{display:none}}
+/* Writing desk: one editor with clickable citation chips; the right panel lists only the cited sources. */
+.impact-desk-bar .desk-actions{display:flex;gap:8px;flex:none}
+.impact-writing form{display:flex;flex-direction:column}.impact-writing form>label{margin-top:14px;font-weight:600}.impact-writing form>label:first-child{margin-top:0}
+.desk-meta{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}.desk-meta:empty{display:none}
+.helper.inline{display:inline;font-weight:400;margin-left:6px}
+.desk-prose{min-height:160px;padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-size:15px;line-height:2;white-space:pre-wrap;overflow-wrap:anywhere;cursor:text}
+.desk-prose:focus{outline:2px solid var(--accent);outline-offset:1px}
+.desk-prose .cite-chip{cursor:pointer;user-select:none}
+.desk-s.warn{background:#fff1b8;border-radius:3px;box-shadow:0 0 0 2px #fff1b8;cursor:pointer}
+.desk-s.error{background:#ffd9cf;border-radius:3px;box-shadow:0 0 0 2px #ffd9cf;cursor:pointer}
+.desk-checks{list-style:none;margin:8px 0 0;padding:10px 12px;border:1px solid #f0d27a;background:#fffbea;border-radius:8px;font-size:13px;display:grid;gap:4px}
+#desk-checks:empty{display:none}
+.impact-evidence h3 .count,.impact-evidence h3+.count{margin-left:4px}
+.cite-list{list-style:none;margin:0 0 12px;padding:0;display:grid;gap:8px}
+.cite-item{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--surface)}
+.cite-item-main{display:flex;gap:8px;align-items:flex-start;width:100%;border:0;background:none;padding:0;text-align:left;font:inherit;color:inherit;cursor:pointer}
+.cite-item-main>span:last-child{display:flex;flex-direction:column;min-width:0}.cite-item-main small{color:var(--muted);overflow-wrap:anywhere}
+.cite-item:hover{border-color:var(--accent);background:var(--accent-light)}
+.cite-item-actions{display:flex;gap:6px;justify-content:flex-end;margin-top:6px}
+.cite-item .warning-text{margin:6px 0 0;font-size:12px}
+.cite-sub{margin:4px 0 8px;font-size:13px;color:var(--muted)}
+.add-source{width:100%;justify-content:center}
+.desk-fix{margin:8px 0;padding:8px 10px;border-radius:8px;background:#eef8f1;border:1px solid #bfe3cb}.desk-fix p{margin:0 0 6px}
+.desk-source-tree details{margin:4px 0}.desk-source-tree summary{cursor:pointer;font-weight:600;padding:4px 0}
+.desk-source-tree ul{list-style:none;margin:0;padding-left:16px}
+.desk-leaf{display:flex;gap:10px;align-items:flex-start;justify-content:space-between;padding:8px 0;border-top:1px solid var(--line)}
+.desk-leaf small{display:block;color:var(--muted)}.desk-leaf p{margin:4px 0 0;font-size:13px;color:var(--muted)}
+/* "What will be sent" page */
+.impact-flow{padding-bottom:8px}.impact-flow .impact-desk-bar{margin:0 0 12px}
+.flow-topics{margin:0 0 14px;color:var(--muted)}
+.flow-grid{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:16px;align-items:start}
+.flow-sources,.flow-summary{padding:16px 18px}
+.flow-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.flow-head h3{margin:0}.flow-head-actions{display:flex;gap:12px}
+.flow-file{border-top:1px solid var(--line);padding:10px 0}.flow-file:first-of-type{border-top:0}
+.flow-file-row{display:flex;align-items:center;gap:8px}.flow-file-row .count{margin-left:auto}
+.flow-file ul{list-style:none;margin:6px 0 0;padding-left:26px;display:grid;gap:4px}
+.flow-file li small{display:block;color:var(--muted);font-size:12px}
+.flow-pending{margin-top:10px}
+.flow-groups{list-style:none;margin:0 0 8px;padding:0;display:grid;gap:6px}.flow-groups li{display:flex;flex-direction:column}.flow-groups span{color:var(--muted);font-size:13px}
+.flow-details{margin-top:10px}.flow-details summary{cursor:pointer;color:var(--accent);font-weight:600}
+.flow-foot{position:sticky;bottom:0;z-index:15;display:flex;justify-content:flex-end;gap:10px;margin-top:16px;padding:12px 16px;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:0 -4px 14px #16323c14}
+@media(max-width:800px){.flow-grid{grid-template-columns:1fr}.impact-desk-bar .desk-actions{flex-basis:100%;justify-content:flex-end;order:4}}

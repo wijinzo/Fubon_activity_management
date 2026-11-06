@@ -119,32 +119,33 @@ function impactSaveState(editor){
   return activity.records.find(r=>r.id===editor.id)?.review_status==='confirmed'?{text:t('imp.desk.saved_confirmed'),cls:'green'}:{text:t('imp.desk.saved_pending'),cls:''};
 }
 function impactDeskBar(editor){
-  const state=impactSaveState(editor),ai=editor.id?activity.records.find(r=>r.id===editor.id)?.ai_draft:null;
-  return `<div class="impact-desk-bar" role="region" aria-label="${t('imp.desk.region')}"><button class="btn desk-back" type="button" data-impact="back">${icon('back')} ${t('imp.desk.back')}</button><div class="desk-title"><span class="desk-eyebrow">${editor.id?t('imp.desk.edit'):t('imp.desk.new')}</span><strong id="impact-desk-title">${esc(editor.title.trim()||t('imp.desk.untitled'))}</strong></div><div class="desk-badges">${ai?`<span class="badge ${ai.kind==='final'?'green':'outline'}">${ai.kind==='final'?t('ai.kind_final'):t('ai.kind_topic')}</span>`:''}<span id="impact-save-state" class="badge ${state.cls}" role="status">${state.text}</span></div></div>`;
+  const state=impactSaveState(editor);
+  return `<div class="impact-desk-bar" role="region" aria-label="${t('imp.desk.region')}"><button class="btn desk-back" type="button" data-impact="back">${icon('back')} ${t('imp.desk.back')}</button><div class="desk-title"><span class="desk-eyebrow">${editor.id?t('imp.desk.edit'):t('imp.desk.new')}</span><strong id="impact-desk-title">${esc(editor.title.trim()||t('imp.desk.untitled'))}</strong></div><div class="desk-badges"><span id="impact-save-state" class="badge ${state.cls}" role="status">${state.text}</span></div><div class="desk-actions">${deskBarActions(editor)}</div></div>`;
+}
+// One primary action at a time: Save while there are changes, otherwise Confirm (or nothing once confirmed).
+function deskBarActions(editor){
+  const record=editor.id?activity.records.find(r=>r.id===editor.id):null,status=record?.review_status,reason=aiDisabledReason();
+  const draft=reason?'':`<button class="btn" type="button" data-ai="start">${editor.id&&record?.ai_draft?t('desk.redraft'):t('ai.draft_with_ai')}</button>`;
+  if(status==='confirmed')return `<button class="btn" type="button" data-ai="example-from-record">${t('ai.add_to_library')}</button><button class="btn" type="button" data-impact="reopen">${t('common.return_to_review')}</button>`;
+  return `${status==='integrated'?'':draft}<button class="btn ${editor.dirty||!editor.id?'primary':''}" type="submit" form="impact-form" id="desk-save">${t('imp.editor.save')}</button>${status==='integrated'?'':`<button class="btn ${editor.id&&!editor.dirty?'primary':''}" type="button" data-impact="confirm" ${!editor.id||editor.dirty?'disabled':''}>${t('imp.editor.confirm')}</button>`}`;
 }
 function paintImpactSaveState(){
   const editor=activeImpactEditor(),el=$('#impact-save-state');if(!editor||!el)return;
   const state=impactSaveState(editor);el.textContent=state.text;el.className=`badge ${state.cls}`;
 }
-// Writing desk URLs: #activity/<id>/data/impact/draft/<record_id> or .../impact/new. Browser Back returns to the list.
-function impactDeskHash(editor){return `#activity/${activity.id}/data/impact/${editor.id?'draft/'+editor.id:'new'}`;}
-function impactListHash(){return `#activity/${activity.id}/data/impact`;}
+// Writing desk URLs: #activity/<id>/impact/draft/<record_id> or .../impact/new. Browser Back returns to the list.
+function impactDeskHash(editor){return `#activity/${activity.id}/impact/${editor.id?'draft/'+editor.id:'new'}`;}
+function impactListHash(){return `#activity/${activity.id}/impact`;}
 function impactHashTarget(hash=location.hash){
   const p=hash.replace(/^#/,'').split('/');
-  if(p[0]!=='activity'||p[2]!=='data'||p[3]!=='impact')return null;
-  if(p[4]==='new')return {activityId:p[1],key:'new'};
-  if(p[4]==='draft'&&p[5])return {activityId:p[1],key:decodeURIComponent(p[5])};
+  if(p[0]!=='activity'||p[2]!=='impact')return null;
+  if(p[3]==='new')return {activityId:p[1],key:'new'};
+  if(p[3]==='draft'&&p[4])return {activityId:p[1],key:decodeURIComponent(p[4])};
   return null;
 }
 const impactEditorKey=editor=>editor?(editor.id||'new'):null;
 let impactPushNext=false,impactOpening=false;
-function impactPanel(){
-  const editor=activeImpactEditor(),records=activity.records.filter(r=>r.category==='impact'&&r.review_status!=='excluded');
-  return `<div class="impact-heading"><div><h2>${t('label.impact')}</h2><p>${t('imp.list.intro')}</p></div><button type="button" class="btn primary" data-impact="new">${icon('plus')} ${t('imp.list.new')}</button></div>${editor?impactEditorPanel(editor):`<div class="impact-list">${records.length?`<table class="dense-table"><thead><tr><th>${t('imp.list.col_outcome')}</th><th>${t('label.review')}</th><th>${t('label.evidence')}</th></tr></thead><tbody>${records.map(r=>`<tr class="impact-row" data-impact-row="${r.id}" tabindex="0" role="link" aria-label="${t('imp.list.open_draft',{title:esc(r.title)})}"><td><strong>${esc(r.title)}</strong>${r.citations_stale?`<span class="subtext warning-text">${t('imp.list.sources_changed')}</span>`:''}</td><td>${badge(r.review_status)}</td><td>${t('imp.list.citations',{n:r.citations?.length||0})}</td></tr>`).join('')}</tbody></table>`:empty(t('imp.list.empty_title'),t('imp.list.empty_text'))}</div><p class="impact-note">${t('imp.list.note')}</p>`}`;
-}
-function impactEditorPanel(editor){
-  return `${impactDeskBar(editor)}<div class="impact-editor" data-ui><section class="impact-writing"><div class="section-head"><h3>${editor.id?t('imp.desk.edit'):t('imp.desk.new')}</h3></div><form id="impact-form"><label for="impact-title">${t('imp.list.col_outcome')}</label><input id="impact-title" maxlength="180" required value="${esc(editor.title)}"><label for="impact-method">${t('label.evaluation_method')}</label><input id="impact-method" maxlength="500" value="${esc(editor.fields.evaluation_method||'')}"><label for="impact-notes">${t('imp.editor.draft')}</label><textarea id="impact-notes" rows="9" maxlength="10000">${esc(editor.fields.evaluation_notes||'')}</textarea><label for="impact-results">${t('label.quantitative_results')}</label><textarea id="impact-results" rows="3" maxlength="10000">${esc(editor.fields.quantitative_results||'')}</textarea><label for="impact-limitations">${t('label.limitations')}</label><textarea id="impact-limitations" rows="3" maxlength="10000">${esc(editor.fields.limitations||'')}</textarea><details><summary>${t('imp.editor.reference')}</summary><textarea id="impact-reference" aria-label="${t('imp.editor.reference')}" maxlength="10000">${esc(editor.fields.evidence_reference||'')}</textarea><p class="helper">${t('imp.editor.reference_help')}</p></details><div class="ai-availability"><button class="btn" type="button" disabled aria-describedby="ai-generation-note">${t('imp.editor.generate')}</button><span id="ai-generation-note">${t('imp.editor.not_connected')}</span></div><p id="impact-error" class="form-error" role="alert"></p><div class="actions"><button class="btn primary" type="submit">${t('imp.editor.save')}</button><button class="btn" type="button" data-impact="confirm" ${!editor.id||editor.dirty?'disabled':''}>${t('imp.editor.confirm')}</button><button class="btn" type="button" data-impact="reopen" ${!editor.id?'disabled':''}>${t('common.return_to_review')}</button></div></form></section><aside class="impact-evidence"><div class="section-head"><h3>${t('label.evidence')}</h3><a class="text-link" href="#activity/${activity.id}/evidence">${t('imp.editor.manage')}</a></div><p class="helper">${t('imp.editor.evidence_help')}</p><label for="impact-source-filter">${t('imp.editor.find')}</label><input id="impact-source-filter" type="search" value="${esc(editor.query||'')}"><label class="inline-check"><input id="impact-show-pending" type="checkbox" ${editor.showPending?'checked':''}> ${t('imp.editor.include_pending')}</label><p class="helper">${t('imp.editor.rag_note')}</p><div id="impact-source-list">${renderImpactSources(editor)}</div><section class="citation-section"><h3>${t('imp.editor.selected')}</h3><div id="impact-citations">${renderImpactCitations(editor)}</div></section></aside></div>`;
-}
+function impactPanel(){const editor=activeImpactEditor();return editor?`<div class="panel impact-desk">${impactEditorPanel(editor)}</div>`:'';}
 // Source tree: file › Data category › question/column › source. Impact records are never sources.
 function sourceTree(visible){
   const categories=Object.keys(definitions).filter(c=>c!=='impact'),files=new Map();
@@ -162,48 +163,174 @@ function sourceTree(visible){
   return [...files.values()].sort((a,b)=>fileOrder.indexOf(a.id.slice(2))-fileOrder.indexOf(b.id.slice(2))).map(file=>({...file,children:[...file.children.values()].sort((a,b)=>a.order-b.order).map(c=>({...c,children:[...c.children.values()]}))}));
 }
 function nodeKeys(node){return node.sources?node.sources.map(s=>s.key):node.children.flatMap(nodeKeys);}
-function sourceLeaf(editor,s){
-  return `<li class="source-leaf"><article class="source-choice"><label><input type="checkbox" data-impact-source="${esc(s.key)}" ${editor.selected.has(s.key)?'checked':''}><span><strong>${esc(s.title)}</strong><small>${esc(s.purpose)} · ${esc(s.location||t('imp.tree.original_source'))}</small></span></label>${badge(s.review_status)}<p>${esc(s.text.slice(0,220))}${s.text.length>220?'…':''}</p><button type="button" class="text-link" data-impact="inspect" data-key="${esc(s.key)}">${t('imp.tree.read_source')}</button></article></li>`;
+// ---- Writing desk: one editor. The text keeps [n] markers; in the editor they are clickable chips.
+// editor.selected is the citation list in number order ([1] = first). Sources that are no longer referenced in the
+// text stay listed under "not cited in the text" until removed, so nothing is dropped silently.
+const DESK_SENTENCE=/[^。！？!?\n]+(?:[。！？!?]+|$)(?:\s*\[\d+\])*/g;
+const deskKeys=editor=>[...editor.selected.keys()];
+const deskNorm=text=>String(text||'').replace(/\s+/g,'');
+function deskNumbers(text){const out=new Set();for(const n of String(text||'').replace(/(\d),(?=\d{3})/g,'$1').match(/\d+(?:\.\d+)?/g)||[])out.add(n.endsWith('.0')?n.slice(0,-2):n);return out;}
+function deskQuotes(text){return [...String(text||'').matchAll(/「([^」]{2,})」|“([^”]{2,})”/g)].map(m=>m[1]||m[2]);}
+function deskSourceText(editor,key){return (editor.selected.get(key)||editor.sources.find(s=>s.key===key)||{}).text||'';}
+function deskReferenced(editor){
+  const keys=deskKeys(editor),used=new Set();
+  for(const m of (editor.fields.evaluation_notes||'').matchAll(/\[(\d+)\]/g)){const k=keys[Number(m[1])-1];if(k)used.add(k);}
+  return used;
 }
-function sourceNode(editor,node){
-  const keys=nodeKeys(node),selected=keys.filter(k=>editor.selected.has(k)).length;
-  editor.treeKeys.set(node.id,keys);
-  const open=(editor.query||'').trim()?true:(node.depth===0)!==editor.toggled.has(node.id);
-  const children=!open?'':node.sources?node.sources.map(s=>sourceLeaf(editor,s)).join(''):node.children.map(child=>child.sources&&child.sources.length===1?sourceLeaf(editor,child.sources[0]):sourceNode(editor,child)).join('');
-  return `<li class="source-node depth-${node.depth}" role="treeitem" aria-expanded="${open}"><div class="source-node-row"><button type="button" class="tree-toggle" data-impact="toggle-node" data-node="${esc(node.id)}" aria-expanded="${open}" aria-label="${open?t('imp.tree.collapse',{label:esc(node.label)}):t('imp.tree.expand',{label:esc(node.label)})}">${open?'▾':'▸'}</button><label class="inline-check"><input type="checkbox" data-impact-node="${esc(node.id)}" ${selected&&selected===keys.length?'checked':''} ${selected&&selected<keys.length?'data-indeterminate':''} aria-label="${t('imp.tree.select_all',{label:esc(node.label)})}"><span class="node-label">${esc(node.label)}</span></label><span class="node-count" title="${t('imp.tree.count_title')}">${selected?`${selected} / `:''}${keys.length}</span></div>${open?`<ul role="group">${children}</ul>`:''}</li>`;
+// Numbers follow first appearance in the text; unreferenced sources keep the numbers after them.
+function deskRenumber(editor){
+  const text=editor.fields.evaluation_notes||'',keys=deskKeys(editor),order=[];
+  for(const m of text.matchAll(/\[(\d+)\]/g)){const k=keys[Number(m[1])-1];if(k&&!order.includes(k))order.push(k);}
+  const all=[...order,...keys.filter(k=>!order.includes(k))];
+  editor.fields.evaluation_notes=text.replace(/\[(\d+)\]/g,(m,n)=>keys[Number(n)-1]?`[${all.indexOf(keys[Number(n)-1])+1}]`:m);
+  editor.selected=new Map(all.map(k=>[k,editor.selected.get(k)]));
 }
-function renderImpactSources(editor){
-  const query=(editor.query||'').toLowerCase();
-  editor.treeKeys=new Map();editor.toggled=editor.toggled||new Set();
-  const visible=editor.sources.filter(s=>(editor.showPending||s.review_status==='confirmed')&&`${s.title} ${s.text} ${s.location} ${s.group?.column_label||''}`.toLowerCase().includes(query));
+function deskAiSentence(editor,plain){const ai=aiRecord(editor)?.ai_draft;return ai?.sentences?.find(s=>deskNorm(s.text)===deskNorm(plain))||null;}
+// Program checks on the current text (they follow every edit): citation present, quotes verbatim in a cited source,
+// numbers present in a cited source. Unchanged AI sentences also keep the AI-time checks (basis, rewrite size).
+function deskCheck(editor){
+  const text=editor.fields.evaluation_notes||'',keys=deskKeys(editor),out=[];
+  for(const m of text.matchAll(DESK_SENTENCE)){
+    const raw=m[0];if(!raw.trim())continue;
+    const nums=[...raw.matchAll(/\[(\d+)\]/g)].map(x=>Number(x[1])),cited=[...new Set(nums.map(n=>keys[n-1]).filter(Boolean))];
+    const plain=raw.replace(/\s*\[\d+\]/g,'').trim(),messages=[],fixes=[],ai=deskAiSentence(editor,plain);
+    if(nums.some(n=>!keys[n-1]))messages.push(t('desk.check.unknown_number'));
+    if(!cited.length&&deskNorm(plain).length>8)messages.push(t('desk.check.uncited'));
+    if(cited.length){
+      const joined=cited.map(k=>deskNorm(deskSourceText(editor,k))).join('\n');
+      for(const q of deskQuotes(plain)){
+        if(joined.includes(deskNorm(q)))continue;
+        messages.push(t('desk.check.quote',{quote:q.slice(0,30)}));
+        // Suggest the source that does contain the quote word for word (never changed without a click).
+        const found=deskNorm(q).length>=4?editor.sources.find(s=>!cited.includes(s.key)&&deskNorm(s.text).includes(deskNorm(q))):null;
+        if(found)fixes.push({quote:q,key:found.key,location:found.location||found.title});
+      }
+      const known=new Set(cited.flatMap(k=>[...deskNumbers(deskSourceText(editor,k))]));
+      const missing=[...deskNumbers(plain)].filter(n=>!known.has(n));
+      if(missing.length)messages.push(t('desk.check.numbers',{numbers:missing.join(', ')}));
+    }
+    // AI-time checks only still apply while the sentence cites exactly what the AI cited.
+    const sameCites=ai&&ai.keys?.length===cited.length&&ai.keys.every(k=>cited.includes(k));
+    if(sameCites)(ai.flags||[]).forEach((flag,i)=>{if(['basis_not_found','large_rewrite','example_cited','unknown_labels'].includes(flag)&&ai.messages?.[i])messages.push(ai.messages[i]);});
+    out.push({start:m.index,end:m.index+raw.length,raw,plain,cited,messages,fixes,ai,error:ai?.severity==='error'});
+  }
+  return out;
+}
+function deskProseHtml(editor,checks){
+  const text=editor.fields.evaluation_notes||'',keys=deskKeys(editor);let html='',pos=0;
+  const chip=n=>keys[n-1]?`<span class="cite-chip" contenteditable="false" data-cite-n="${n}" role="button" tabindex="0" aria-label="${t('ai.view.citation',{n})}">${n}</span>`:`[${n}]`;
+  const inline=s=>esc(s).replace(/\[(\d+)\]/g,(m,n)=>chip(Number(n))).replace(/\n/g,'<br>');
+  checks.forEach((c,i)=>{html+=inline(text.slice(pos,c.start));const body=inline(c.raw);html+=c.messages.length?`<span class="desk-s ${c.error?'error':'warn'}" data-desk-s="${i}">${body}</span>`:body;pos=c.end;});
+  return html+inline(text.slice(pos));
+}
+// Editor DOM → text with [n] markers (chips become markers, <br> and blocks become new lines).
+function deskSerialize(root){
+  let out='';
+  const walk=node=>{for(const n of node.childNodes){
+    if(n.nodeType===3){out+=n.textContent.replace(/ /g,' ');continue;}
+    if(n.nodeType!==1)continue;
+    if(n.dataset?.citeN){out+=`[${n.dataset.citeN}]`;continue;}
+    if(n.tagName==='BR'){if(!(n.parentNode!==root&&n.parentNode.childNodes.length===1))out+='\n';continue;}
+    if(/^(DIV|P)$/.test(n.tagName)&&out&&!out.endsWith('\n'))out+='\n';
+    walk(n);
+  }};
+  walk(root);return out;
+}
+function deskCaretOffset(prose){
+  const sel=getSelection();if(!sel.rangeCount||!prose.contains(sel.anchorNode))return null;
+  const r=document.createRange();r.setStart(prose,0);const end=sel.getRangeAt(0);r.setEnd(end.endContainer,end.endOffset);
+  const box=document.createElement('div');box.appendChild(r.cloneContents());return deskSerialize(box).length;
+}
+const DESK_KINDS=[[k=>k.startsWith('audio:'),'ai.pop.audio','錄音逐字稿'],[k=>k.startsWith('stats:'),'ai.pop.stats','問卷'],[k=>/^(response|survey):/.test(k),'ai.pop.answer','問卷'],[k=>k.startsWith('summary:'),'ai.pop.summary','問卷'],[k=>k.startsWith('file:'),'ai.pop.document','文件資料'],[k=>k.startsWith('attendance:'),'ai.pop.attendance','出席紀錄']];
+function deskKind(s){return DESK_KINDS.find(([test])=>test(s.key||''))||[null,'ai.pop.record','活動紀錄'];}
+// The real evaluation method from the cited source kinds (report text, Traditional Chinese like the AI output).
+function deskMethod(editor){return [...new Set(deskKeys(editor).map(k=>deskKind(editor.selected.get(k)||{key:k})[2]))].join('、');}
+function deskCitedHtml(editor){
+  const used=deskReferenced(editor),keys=deskKeys(editor);
+  const item=(k,i)=>{
+    const s=editor.selected.get(k),current=editor.sources.find(x=>x.key===k),stale=!current||current.fingerprint!==s.fingerprint;
+    return `<li class="cite-item"><button type="button" class="cite-item-main" data-cite-key="${esc(k)}"><span class="cite-chip">${i+1}</span><span><strong>${esc(t(deskKind(s)[1]))}</strong><small>${esc(s.location||s.title||'')}</small></span></button>${stale?`<p class="warning-text">${t('imp.cite.stale')}${current?` <button type="button" class="text-link" data-impact="refresh-citation" data-key="${esc(k)}">${t('imp.cite.use_current')}</button>`:''}</p>`:''}${current&&current.review_status!=='confirmed'?`<p class="warning-text">${t('imp.cite.unconfirmed')}</p>`:''}<div class="cite-item-actions">${used.has(k)?'':`<button type="button" class="btn small" data-impact="insert-source" data-key="${esc(k)}">${t('desk.insert')}</button>`}<button type="button" class="btn small" data-impact="remove-citation" data-key="${esc(k)}" aria-label="${t('desk.remove_source',{n:i+1})}">${t('common.remove')}</button></div></li>`;
+  };
+  const cited=keys.map((k,i)=>[k,i]).filter(([k])=>used.has(k)),unused=keys.map((k,i)=>[k,i]).filter(([k])=>!used.has(k));
+  return `<h3>${t('desk.cited_title')} <span class="count">${cited.length}</span></h3>${cited.length?`<ul class="cite-list">${cited.map(([k,i])=>item(k,i)).join('')}</ul>`:`<p class="helper">${t('desk.cited_none')}</p>`}${unused.length?`<h4 class="cite-sub">${t('desk.not_in_text')}</h4><ul class="cite-list">${unused.map(([k,i])=>item(k,i)).join('')}</ul>`:''}<button type="button" class="btn add-source" data-impact="add-source">＋ ${t('desk.add_source')}</button><p class="helper">${t('desk.add_source_help')}</p>`;
+}
+function deskChecksHtml(checks){
+  const flagged=checks.map((c,i)=>[c,i]).filter(([c])=>c.messages.length);
+  return flagged.length?`<ul class="desk-checks">${flagged.map(([c,i])=>`<li><button type="button" class="text-link" data-desk-open="${i}">${t('desk.check_item',{n:i+1})}</button> ${esc(c.messages[0])}${c.fixes.length?` <span class="badge green">${t('desk.fix.available')}</span>`:''}</li>`).join('')}</ul>`:'';
+}
+function deskPaintActions(editor){
+  const save=$('#desk-save'),conf=$('.impact-desk-bar [data-impact="confirm"]');
+  if(save)save.classList.toggle('primary',editor.dirty||!editor.id);
+  if(conf){conf.disabled=!editor.id||editor.dirty;conf.classList.toggle('primary',!!editor.id&&!editor.dirty);}
+}
+function deskRefresh(editor){
+  const checks=editor.checks=deskCheck(editor);
+  const prose=$('#impact-prose');if(prose)prose.innerHTML=deskProseHtml(editor,checks);
+  const panel=$('#impact-cited');if(panel)panel.innerHTML=deskCitedHtml(editor);
+  const list=$('#desk-checks');if(list)list.innerHTML=deskChecksHtml(checks);
+  const count=$('#desk-check-count'),n=checks.filter(c=>c.messages.length).length;if(count){count.hidden=!n;count.textContent=t('ai.view.to_check',{n});}
+  paintImpactSaveState();deskPaintActions(editor);
+}
+function deskDirty(editor){editor.dirty=true;paintImpactSaveState();deskPaintActions(editor);}
+function deskInsertSource(editor,key){
+  const source=editor.selected.get(key)||editor.sources.find(s=>s.key===key);if(!source)return;
+  if(!editor.selected.has(key))editor.selected.set(key,source);
+  const n=deskKeys(editor).indexOf(key)+1,text=editor.fields.evaluation_notes||'',at=Math.min(editor.caretOffset??text.length,text.length);
+  editor.fields.evaluation_notes=text.slice(0,at)+`[${n}]`+text.slice(at);editor.caretOffset=at+String(n).length+2;
+  deskRenumber(editor);deskDirty(editor);deskRefresh(editor);
+}
+function deskRemoveSource(editor,key){
+  const n=deskKeys(editor).indexOf(key)+1;if(!n)return;
+  editor.fields.evaluation_notes=(editor.fields.evaluation_notes||'').replace(/\s*\[(\d+)\]/g,(m,x)=>Number(x)===n?'':Number(x)>n?m.replace(x,String(Number(x)-1)):m);
+  editor.selected.delete(key);deskRenumber(editor);deskDirty(editor);deskRefresh(editor);
+}
+// "Re-cite": keep the sentence's citations that contain one of its quotes, drop the others, add the suggested source.
+function deskApplyFix(editor,i,j){
+  const c=editor.checks?.[i],fix=c?.fixes[j];if(!fix)return;
+  if(!editor.selected.has(fix.key))editor.selected.set(fix.key,editor.sources.find(s=>s.key===fix.key));
+  const keys=deskKeys(editor),quotes=deskQuotes(c.plain).map(deskNorm);
+  const keep=c.cited.filter(k=>quotes.some(q=>deskNorm(deskSourceText(editor,k)).includes(q)));
+  const text=editor.fields.evaluation_notes||'',body=c.raw.replace(/\s*\[\d+\]/g,'');
+  editor.fields.evaluation_notes=text.slice(0,c.start)+body+[...keep,fix.key].map(k=>`[${keys.indexOf(k)+1}]`).join('')+text.slice(c.end);
+  deskRenumber(editor);deskDirty(editor);deskRefresh(editor);toast(t('desk.fix.done'));
+}
+function deskFlagPopover(editor,i){
+  const c=editor.checks[i];
+  return `<div class="ai-pop-head"><strong>${c.error?t('ai.pop.error'):t('ai.pop.check')}</strong><button class="close-btn" type="button" data-ai-close aria-label="${t('common.close')}">×</button></div><ul class="ai-pop-flags">${c.messages.map(m=>`<li>${esc(m)}</li>`).join('')}</ul>${c.fixes.map((f,j)=>`<div class="desk-fix"><p>${t('desk.fix.found',{quote:esc(f.quote.slice(0,30)),location:esc(f.location)})}</p><button type="button" class="btn small primary" data-desk-fix="${i}:${j}">${t('desk.fix.recite')}</button></div>`).join('')}${c.ai?.basis?`<div class="ai-pop-basis"><span>${t('ai.pop.basis')}</span><q>${esc(c.ai.basis)}</q></div>`:''}<p class="helper">${t('ai.pop.checks_help')}</p>`;
+}
+function deskSourceTreeHtml(editor,query){
+  const q=query.trim().toLowerCase(),keys=deskKeys(editor);
+  const visible=editor.sources.filter(s=>(editor.showPending||s.review_status==='confirmed')&&(!q||`${s.title} ${s.text} ${s.location} ${s.group?.column_label||''}`.toLowerCase().includes(q)));
   if(!visible.length)return `<p class="helper">${t('imp.tree.no_match')}</p>`;
-  const count=editor.selected.size;
-  return `<p class="helper source-tree-count" role="status">${t('imp.tree.shown',{shown:visible.length,selected:count})}${count>100?` · <span class="warning-text">${t('imp.tree.max')}</span>`:''}</p><ul class="source-tree" role="tree" aria-label="${t('imp.tree.aria')}">${sourceTree(visible).map(node=>sourceNode(editor,node)).join('')}</ul>`;
+  const leaf=s=>{const n=keys.indexOf(s.key)+1;return `<li class="desk-leaf"><div><strong>${esc(s.title)}</strong><small>${esc(s.location||'')}</small><p>${esc(s.text.slice(0,200))}${s.text.length>200?'…':''}</p></div>${n?`<span class="badge outline">${t('desk.already_cited',{n})}</span>`:`<button type="button" class="btn small" data-impact="insert-source" data-key="${esc(s.key)}">${t('desk.insert')}</button>`}</li>`;};
+  const node=(n,depth)=>`<details class="desk-node depth-${depth}" ${q||depth===0?'open':''}><summary>${esc(n.label)} <span class="count">${nodeKeys(n).length}</span></summary><ul>${n.sources?n.sources.map(leaf).join(''):n.children.map(c=>node(c,depth+1)).join('')}</ul></details>`;
+  return sourceTree(visible).map(n=>node(n,0)).join('');
 }
-function updateSourceList(editor){
-  const list=$('#impact-source-list');if(!list)return;
-  list.innerHTML=renderImpactSources(editor);paintSourceTree();
+function deskAddSourceDialog(editor){
+  openModal(t('desk.add_source'),`<p class="helper">${t('desk.add_source_dialog_help')}</p><input id="desk-source-query" type="search" placeholder="${t('imp.editor.find')}" aria-label="${t('imp.editor.find')}"><label class="inline-check"><input type="checkbox" id="desk-source-pending" ${editor.showPending?'checked':''}> ${t('imp.editor.include_pending')}</label><div id="desk-source-tree" class="desk-source-tree"></div>`);
+  modal.classList.add('ai-dialog','desk-source-dialog');
+  const paint=()=>{$('#desk-source-tree').innerHTML=deskSourceTreeHtml(editor,$('#desk-source-query').value);};
+  $('#desk-source-query').oninput=paint;$('#desk-source-pending').onchange=e=>{editor.showPending=e.target.checked;paint();};paint();$('#desk-source-query').focus();
 }
-function paintSourceTree(){document.querySelectorAll('#impact-source-list [data-indeterminate]').forEach(input=>{input.indeterminate=true;});}
-function renderImpactCitations(editor){
-  return [...editor.selected.values()].map((s,i)=>{
-    const current=editor.sources.find(item=>item.key===s.key),stale=!current||current.fingerprint!==s.fingerprint;
-    return `<article class="citation-item"><button class="text-link" type="button" data-impact="inspect-selected" data-key="${esc(s.key)}">[${i+1}] ${esc(s.title)}</button><small>${esc(s.location||t('imp.tree.original_source'))}</small>${stale?`<p class="warning-text">${t('imp.cite.stale')}</p>`:''}${current?.review_status!=='confirmed'?`<p class="warning-text">${t('imp.cite.unconfirmed')}</p>`:''}<div class="actions">${stale&&current?`<button type="button" class="btn small" data-impact="refresh-citation" data-key="${esc(s.key)}">${t('imp.cite.use_current')}</button>`:''}<button type="button" class="btn small" data-impact="remove-citation" data-key="${esc(s.key)}">${t('common.remove')}</button></div></article>`;
-  }).join('')||`<p class="helper">${t('imp.cite.none')}</p>`;
+function impactEditorPanel(editor){
+  const record=aiRecord(editor),ai=record?.ai_draft;
+  // Older AI drafts stored the model name here; show (and save) the real method instead. The model stays in ai_draft.
+  if(/^AI (草稿|整合)（/.test(editor.fields.evaluation_method||''))editor.fields.evaluation_method=deskMethod(editor);
+  const badges=[ai?`<span class="badge ${ai.kind==='final'?'green':'outline'}">${ai.kind==='final'?t('ai.kind_final'):t('ai.kind_topic')}</span>`:'',ai?.topic&&ai.kind!=='final'?`<span class="badge outline">${t('ai.view.topic',{topic:esc(ai.topic)})}</span>`:'',record?.review_status==='integrated'?`<span class="badge">${t('label.integrated')}</span>`:'',`<span class="badge amber" id="desk-check-count" hidden></span>`,record?.citations_stale?`<span class="badge amber">${t('imp.list.sources_changed')}</span>`:''].join('');
+  const area=(id,key,rows)=>`<textarea id="${id}" rows="${rows}" maxlength="10000">${esc(editor.fields[key]||'')}</textarea>`;
+  return `${impactDeskBar(editor)}<div class="impact-editor"><section class="impact-writing"><div class="desk-meta">${badges}</div><form id="impact-form"><label for="impact-title">${t('desk.title')}</label><input id="impact-title" maxlength="180" required value="${esc(editor.title)}"><label id="impact-prose-label" for="impact-prose">${t('desk.content')} <span class="helper inline">${t('desk.content_help')}</span></label><div id="impact-prose" class="desk-prose" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="impact-prose-label" spellcheck="false"></div><div id="desk-checks"></div><label for="impact-results">${t('label.quantitative_results')}</label>${area('impact-results','quantitative_results',2)}<label for="impact-method">${t('label.evaluation_method')}</label><input id="impact-method" maxlength="500" placeholder="${t('desk.method_placeholder')}" value="${esc(editor.fields.evaluation_method||'')}"><label for="impact-limitations">${t('label.limitations')}</label>${area('impact-limitations','limitations',2)}<p id="impact-error" class="form-error" role="alert"></p></form>${ai?.dropped?.length?`<p class="helper">${t('ai.view.dropped',{n:ai.dropped.length})}</p>`:''}</section><aside class="impact-evidence" id="impact-cited"></aside></div>`;
 }
 async function openImpact(record=null,{push=true}={}){
   const existing=activeImpactEditor();
   if(existing?.dirty&&!confirm(t('imp.confirm_discard')))return;
   const result=await api(`/activities/${activity.id}/impact-sources`);
   const editor={id:record?.id||null,version:record?.draft_version||0,title:record?.title||'',fields:{...record?.fields},sources:result.sources,selected:new Map((record?.citations||[]).map(c=>[c.key,c])),dirty:false,showPending:false,query:'',toggled:new Set(),treeKeys:new Map()};
-  impactEditors.set(activity.id,editor);currentCategory='impact';impactPushNext=push;renderWorkspace();impactPushNext=false;$('#impact-title')?.focus();
+  if(editor.id)markImpactSeen(editor.id);
+  impactEditors.set(activity.id,editor);impactPushNext=push;renderWorkspace();impactPushNext=false;$('#impact-title')?.focus();
 }
-function syncImpactSelection(){
-  const editor=activeImpactEditor();$('#impact-citations').innerHTML=renderImpactCitations(editor);updateSourceList(editor);
-  paintImpactSaveState();$('[data-impact="confirm"]').disabled=true;
-}
+function syncImpactSelection(){const editor=activeImpactEditor();if(editor)deskRefresh(editor);}
 async function saveImpact(){
-  const editor=activeImpactEditor(),button=$('#impact-form [type="submit"]');
+  const editor=activeImpactEditor(),button=$('#desk-save');
   if(editor.saving)return;editor.saving=true;
   setButtonBusy(button,true);$('#impact-error').textContent='';
   try{
@@ -211,28 +338,27 @@ async function saveImpact(){
     activity=result.activity;const saved=activity.records.find(r=>r.id===result.record_id);editor.id=saved.id;editor.version=saved.draft_version;editor.fields={...saved.fields};editor.selected=new Map(saved.citations.map(c=>[c.key,c]));editor.dirty=false;renderWorkspace();toast(t('imp.toast_saved'));
   }catch(error){$('#impact-error').textContent=error.message;}finally{editor.saving=false;if(button.isConnected)setButtonBusy(button,false);}
 }
-const originalDataBody=dataBody;
-dataBody=function(){return workspacePage==='data'&&currentCategory==='impact'?impactPanel():originalDataBody();};
 const originalRenderWorkspace=renderWorkspace;
 renderWorkspace=function(){
   originalRenderWorkspace();
-  if(workspacePage==='data'&&!syncImpactRoute())return;
-  if(workspacePage!=='data'||currentCategory!=='impact')return;
-  const add=main.querySelector('[data-action="add-record"]');if(add)add.remove();
+  if(workspacePage!=='impact'){aiFlow=null;return;}
+  if(!syncImpactRoute())return;
+  if(aiFlow?.topics){aiFlowSummary();return;}
   const editor=activeImpactEditor();if(!editor)return;
-  main.querySelector('.impact-evidence .section-head').insertAdjacentHTML('beforeend',`<button class="btn small" type="button" data-impact="refresh-sources">${t('imp.refresh_sources')}</button>`);
-  const names={'impact-title':'title','impact-method':'evaluation_method','impact-notes':'evaluation_notes','impact-results':'quantitative_results','impact-limitations':'limitations','impact-reference':'evidence_reference'};
-  for(const [id,key] of Object.entries(names))document.getElementById(id).oninput=e=>{key==='title'?editor.title=e.target.value:editor.fields[key]=e.target.value;editor.dirty=true;paintImpactSaveState();if(key==='title')$('#impact-desk-title').textContent=editor.title.trim()||t('imp.desk.untitled');$('[data-impact="confirm"]').disabled=true;};
+  const prose=$('#impact-prose');deskRefresh(editor);
+  for(const [id,key] of Object.entries({'impact-title':'title','impact-method':'evaluation_method','impact-results':'quantitative_results','impact-limitations':'limitations'}))document.getElementById(id).oninput=e=>{key==='title'?editor.title=e.target.value:editor.fields[key]=e.target.value;deskDirty(editor);if(key==='title')$('#impact-desk-title').textContent=editor.title.trim()||t('imp.desk.untitled');};
+  prose.oninput=()=>{editor.fields.evaluation_notes=deskSerialize(prose);editor.caretOffset=deskCaretOffset(prose);deskDirty(editor);};
+  // Checks and chip numbers refresh when leaving the text, so typing is never interrupted.
+  prose.onblur=()=>{editor.fields.evaluation_notes=deskSerialize(prose);deskRenumber(editor);deskRefresh(editor);};
+  prose.onkeyup=prose.onmouseup=()=>{const at=deskCaretOffset(prose);if(at!=null)editor.caretOffset=at;};
+  prose.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();document.execCommand('insertLineBreak');}};
+  prose.onpaste=e=>{e.preventDefault();document.execCommand('insertText',false,e.clipboardData.getData('text/plain'));};
   $('#impact-form').onsubmit=e=>{e.preventDefault();saveImpact();};
-  $('#impact-source-filter').oninput=e=>{editor.query=e.target.value;updateSourceList(editor);};
-  $('#impact-show-pending').onchange=e=>{editor.showPending=e.target.checked;updateSourceList(editor);};
-  paintSourceTree();
 };
 // Opens the draft named in the URL (reload, Back/Forward) or keeps the URL in step with the desk. Returns false while opening.
 function syncImpactRoute(){
   const target=impactHashTarget(),editor=activeImpactEditor();
   if(target&&target.activityId===activity.id){
-    currentCategory='impact';
     if(impactEditorKey(editor)!==target.key){
       if(impactOpening)return false;
       const record=target.key==='new'?null:activity.records.find(r=>r.id===target.key&&r.category==='impact');
@@ -243,7 +369,7 @@ function syncImpactRoute(){
       return false;
     }
   }
-  const want=currentCategory==='impact'&&editor?impactDeskHash(editor):`#activity/${activity.id}/data/${currentCategory}`;
+  const want=editor?impactDeskHash(editor):impactListHash();
   if(location.hash!==want){
     if(impactPushNext&&editor){history.pushState(null,'',want);editor.pushed=true;}
     else history.replaceState(null,'',want);
@@ -271,18 +397,6 @@ function openImpactRow(row){
 document.addEventListener('keydown',e=>{
   if(e.target.matches?.('[data-impact-row]')&&['Enter',' '].includes(e.key)){e.preventDefault();openImpactRow(e.target);}
 });
-document.addEventListener('change',e=>{
-  const node=e.target.closest('[data-impact-node]');
-  if(node){
-    // Checking a node adds its sources; existing citation snapshots are never silently replaced.
-    const editor=activeImpactEditor(),keys=editor.treeKeys.get(node.dataset.impactNode)||[];
-    for(const key of keys){if(!node.checked)editor.selected.delete(key);else if(!editor.selected.has(key))editor.selected.set(key,editor.sources.find(s=>s.key===key));}
-    editor.dirty=true;syncImpactSelection();return;
-  }
-  const input=e.target.closest('[data-impact-source]');if(!input)return;
-  const editor=activeImpactEditor(),source=editor.sources.find(s=>s.key===input.dataset.impactSource);
-  input.checked?editor.selected.set(source.key,source):editor.selected.delete(source.key);editor.dirty=true;syncImpactSelection();
-});
 document.addEventListener('click',async e=>{
   const close=e.target.closest('[data-action="close-modal"],[data-impact="prep-close"]');
   if(close&&modal.classList.contains('preparation-dialog')){
@@ -298,22 +412,25 @@ document.addEventListener('click',async e=>{
   const action=button.dataset.impact,id=button.dataset.id,key=button.dataset.key;
   try{
     if(action==='prepare')prepareFile(activity.files.find(f=>f.id===id));
+    if(action==='delete-draft'){deleteRecord(activity.records.find(r=>r.id===id));return;}
     if(action==='delete-file'){setButtonBusy(button,true);await confirmFileDeletion(id);}
     if(action==='delete-file-confirm'){setButtonBusy(button,true);const name=activity.files.find(f=>f.id===id)?.name||t('imp.file_fallback');activity=await api(`/files/${id}`,'DELETE');rawCache.clear();modal.close();renderWorkspace();toast(t('imp.file_deleted',{name}));return;}
     if(action==='process'){setButtonBusy(button,true);const result=await api(`/files/${id}/process`,'POST',{});$('#process-message').textContent=result.message;setButtonBusy(button,false);}
-    if(action==='new'||action==='open'){setButtonBusy(button,true);await openImpact(action==='open'?activity.records.find(r=>r.id===id):null);if(button.isConnected)setButtonBusy(button,false);}
+    if(action==='new'||action==='open'||action==='review-next'){setButtonBusy(button,true);await openImpact(action!=='new'?activity.records.find(r=>r.id===id):null);if(button.isConnected)setButtonBusy(button,false);}
     const editor=activeImpactEditor();
     if(action==='refresh-sources'){
       setButtonBusy(button,true);const result=await api(`/activities/${activity.id}/impact-sources`);editor.sources=result.sources;renderWorkspace();toast(t('imp.toast_refreshed'));
     }
-    if(action==='toggle-node'){const node=button.dataset.node;editor.toggled.has(node)?editor.toggled.delete(node):editor.toggled.add(node);updateSourceList(editor);[...document.querySelectorAll('[data-impact="toggle-node"]')].find(b=>b.dataset.node===node)?.focus();return;}
     if(action==='back'){
       if(editor.dirty&&!confirm(t('imp.confirm_discard')))return;
       editor.dirty=false;
       // Return to the list entry this desk was opened from, so Back/Forward stay intuitive.
       if(editor.pushed)history.back();else location.hash=impactListHash();
     }
-    if(action==='remove-citation'||action==='refresh-citation'){if(action==='remove-citation')editor.selected.delete(key);else editor.selected.set(key,editor.sources.find(s=>s.key===key));editor.dirty=true;syncImpactSelection();}
+    if(action==='remove-citation')deskRemoveSource(editor,key);
+    if(action==='refresh-citation'){editor.selected.set(key,editor.sources.find(s=>s.key===key));deskDirty(editor);deskRefresh(editor);}
+    if(action==='add-source')deskAddSourceDialog(editor);
+    if(action==='insert-source'){if(modal.open&&modal.classList.contains('desk-source-dialog'))modal.close();deskInsertSource(editor,key);}
     if(action==='inspect'||action==='inspect-selected'){
       const source=action==='inspect-selected'?editor.selected.get(key):editor.sources.find(s=>s.key===key);
       const sourceFile=activity.files.find(f=>f.id===source.file_id);
@@ -339,35 +456,79 @@ function aiDisabledReason(){return activity?.ai_enabled?'':t('ai.disabled');}
 function aiRecord(editor){return editor?.id?activity.records.find(r=>r.id===editor.id):null;}
 function mmss(s){s=Math.floor(Number(s)||0);return `${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;}
 function colIndex(letters){let n=0;for(const c of letters)n=n*26+c.charCodeAt(0)-64;return n-1;}
-function aiControls(){
-  const reason=aiDisabledReason();
-  return `<div class="ai-availability"><button class="btn" type="button" data-ai="start" ${reason?'disabled':''} aria-describedby="ai-generation-note">${t('ai.draft_with_ai')}</button><span id="ai-generation-note">${reason?esc(reason):t('ai.controls_note')}</span></div>`;
-}
-function aiComposed(ai){return ai.sentences.map(s=>s.text+s.numbers.map(n=>`[${n}]`).join('')).join('');}
-function aiDraftView(editor){
-  const record=aiRecord(editor),ai=record?.ai_draft;if(!ai?.sentences)return '';
-  const flagged=ai.sentences.filter(s=>s.flags.length).length,edited=(editor.fields.evaluation_notes||'')!==aiComposed(ai);
-  return `<section class="ai-draft-view" aria-label="${t('ai.view.aria')}"><div class="ai-draft-meta"><span class="badge ${ai.kind==='final'?'green':'outline'}">${ai.kind==='final'?t('ai.kind_final'):t('ai.kind_topic')}</span>${ai.kind!=='final'&&ai.topic?`<span>${t('ai.view.topic',{topic:esc(ai.topic)})}</span>`:''}${ai.status==='integrated'?`<span class="badge">${t('label.integrated')}</span>`:''}<span>${ai.mode==='retrieved'?t('ai.view.mode_retrieved'):t('ai.view.mode_whole')} · ${t('ai.view.units',{n:ai.units_sent})} · ${t('ai.view.chars',{n:fmtNumber(ai.chars||0)})} · ${esc(ai.model)}</span>${flagged?`<span class="warning-text">${t('ai.view.to_check',{n:flagged})}</span>`:`<span>${t('ai.view.all_passed')}</span>`}</div><p class="ai-sentences">${ai.sentences.map((s,i)=>`<span class="ai-sentence${s.flags.length?' flagged':''}${s.severity==='error'?' error':''}" ${s.flags.length?`data-ai-sentence="${i}" tabindex="0" role="button" title="${t('ai.view.why')}"`:''}>${esc(s.text)}</span>${s.numbers.map((n,j)=>`<button type="button" class="cite-chip" data-ai-chip="${i}:${j}" aria-label="${t('ai.view.citation',{n})}">${n}</button>`).join('')}`).join('')}</p>${ai.dropped?.length?`<p class="helper">${t('ai.view.dropped',{n:ai.dropped.length})}</p>`:''}${edited?`<p class="helper">${t('ai.view.edited')}</p>`:''}${ai.kind==='final'?`<p class="helper">${t('ai.view.integrated_from',{n:ai.integrated_from.length})}</p>`:''}</section>`;
-}
-const baseImpactEditorPanel=impactEditorPanel;
-impactEditorPanel=function(editor){
-  let html=baseImpactEditorPanel(editor).replace(/<div class="ai-availability">[\s\S]*?<\/div>/,aiControls());
-  html=html.replace('<label for="impact-notes">',aiDraftView(editor)+'<label for="impact-notes">').replace(t('imp.editor.rag_note'),()=>t('ai.rag_note'));
-  if(aiRecord(editor)?.review_status==='confirmed')html=html.replace('<button class="btn" type="button" data-impact="reopen"',`<button class="btn" type="button" data-ai="example-from-record">${t('ai.add_to_library')}</button><button class="btn" type="button" data-impact="reopen"`);
-  return html;
-};
 const baseImpactPanel=impactPanel;
+// Impact tab: a 4-step progress bar with one primary action, then the drafts grouped by role.
+// Created time of a record (its "created" history event; AI drafts also carry generated_at).
+function impactCreated(r){return r.history?.find(h=>h.action==='created')?.created_at||r.ai_draft?.generated_at||r.updated_at||'';}
+// "New" marks: per viewer, in this browser only. The first visit to an activity marks everything already there as seen.
+const IMPACT_SEEN_KEY='activity-manager-impact-seen';
+function impactSeen(){
+  let all={};try{all=JSON.parse(localStorage.getItem(IMPACT_SEEN_KEY)||'{}')||{};}catch{}
+  if(!all[activity.id]){all[activity.id]=activity.records.filter(r=>r.category==='impact').map(r=>r.id);try{localStorage.setItem(IMPACT_SEEN_KEY,JSON.stringify(all));}catch{}}
+  return new Set(all[activity.id]);
+}
+function markImpactSeen(id){
+  let all={};try{all=JSON.parse(localStorage.getItem(IMPACT_SEEN_KEY)||'{}')||{};}catch{}
+  const ids=new Set(all[activity.id]||[]);ids.add(id);all[activity.id]=[...ids];try{localStorage.setItem(IMPACT_SEEN_KEY,JSON.stringify(all));}catch{}
+}
+function impactGroups(){
+  const records=activity.records.filter(r=>r.category==='impact'&&r.review_status!=='excluded').sort((a,b)=>impactCreated(b).localeCompare(impactCreated(a)));
+  const finals=records.filter(r=>r.ai_draft?.kind==='final');
+  // Drafts are written on the desk (manual source) or by AI; anything else came in from an import (e.g. questionnaire ratings).
+  const drafts=records.filter(r=>!finals.includes(r)&&(r.ai_draft||r.source?.kind==='manual'));
+  return {finals,drafts,imported:records.filter(r=>!finals.includes(r)&&!drafts.includes(r))};
+}
+function impactStep({finals,drafts}){
+  const live=drafts.filter(r=>r.review_status!=='integrated');
+  const pending=live.filter(r=>r.review_status!=='confirmed');
+  const integrable=live.filter(r=>r.review_status==='confirmed'&&!r.citations_stale);
+  const finalsPending=finals.filter(r=>r.review_status!=='confirmed');
+  const reason=aiDisabledReason();
+  const done=[drafts.length>0||finals.length>0,drafts.length>0&&!pending.length||finals.length>0,finals.length>0,finals.length>0&&!finalsPending.length];
+  let now,primary;
+  if(finals.length&&finalsPending.length){now=4;primary=`<button type="button" class="btn primary" data-impact="review-next" data-id="${finalsPending[0].id}">${t('imp.step.review_final',{n:finalsPending.length})}</button>`;}
+  else if(finals.length&&!integrable.length){now=5;primary=`<a class="btn primary" href="#activity/${activity.id}/report">${t('imp.step.view_report')}</a>`;}
+  else if(integrable.length&&!pending.length||integrable.length&&finals.length){now=3;primary=`<button type="button" class="btn primary" data-ai="integrate-pick" ${reason?'disabled':''} title="${esc(reason)}">${t('imp.step.integrate',{n:integrable.length})}</button>`;}
+  else if(pending.length){now=2;primary=`<button type="button" class="btn primary" data-impact="review-next" data-id="${pending[0].id}">${t('imp.step.review',{n:pending.length})}</button>`;}
+  else {now=1;primary=reason?`<button type="button" class="btn primary" data-impact="new">${icon('plus')} ${t('imp.list.new')}</button>`:`<button type="button" class="btn primary" data-ai="start-new">${t('ai.draft_with_ai')}</button>`;}
+  return {now,done,primary,integrable:integrable.length,reason};
+}
+function impactMenu(step){
+  const items=[
+    step.now!==1&&!step.reason?`<button type="button" role="menuitem" data-ai="start-new">${t('ai.draft_with_ai')}</button>`:'',
+    `<button type="button" role="menuitem" data-impact="new">${t('imp.list.new')}</button>`,
+    step.now!==3?`<button type="button" role="menuitem" data-ai="integrate-pick" ${step.reason||!step.integrable?'disabled':''} title="${esc(step.reason||(!step.integrable?t('ai.integrate_first'):''))}">${t('ai.integrate_button')}</button>`:'',
+    `<button type="button" role="menuitem" data-ai="examples">${t('ai.library')}</button>`];
+  return `<details class="more-menu"><summary class="btn" aria-label="${t('imp.step.more')}" title="${t('imp.step.more')}">⋯</summary><div class="more-menu-list" role="menu">${items.join('')}</div></details>`;
+}
+function impactStepper(step){
+  const names=['imp.step.1','imp.step.2','imp.step.3','imp.step.4'];
+  return `<div class="impact-stepper" aria-label="${t('imp.step.aria')}"><ol>${names.map((k,i)=>{const n=i+1,state=step.done[i]&&n!==step.now?'done':n===step.now?'now':'';return `<li class="${state}" ${n===step.now?'aria-current="step"':''}><span class="step-n" aria-hidden="true">${state==='done'?'✓':n}</span><span>${t(k)}</span></li>`;}).join('')}</ol><div class="impact-stepper-actions">${impactMenu(step)}${step.primary}</div></div>`;
+}
+function impactRow(r,seen){
+  const ai=r.ai_draft,flagged=(ai?.sentences||[]).filter(s=>s.flags.length).length,created=impactCreated(r);
+  const kind=ai?.kind==='final'?t('ai.kind_final'):ai?.kind==='topic'?t('ai.list.ai_draft',{topic:esc(ai.topic)}):r.citations?t('ai.list.manual'):'';
+  const sub=[kind,flagged?`<span class="warning-text">${t('ai.list.to_check',{n:flagged})}</span>`:'',r.review_status==='integrated'?t('ai.list.kept'):'',r.citations_stale?`<span class="warning-text">${t('imp.list.sources_changed')}</span>`:''].filter(Boolean).join(' · ');
+  return `<div class="impact-row" data-impact-row="${r.id}" tabindex="0" role="link" aria-label="${t('imp.list.open_draft',{title:esc(r.title)})}"><div class="impact-row-main"><strong>${seen&&!seen.has(r.id)?`<span class="badge new-badge">${t('imp.list.new_badge')}</span> `:''}${esc(r.title)}</strong>${sub?`<span class="subtext">${sub}</span>`:''}</div><time class="impact-row-time" datetime="${esc(created)}">${created?esc(fmtDateTime(created)):''}</time>${badge(r.review_status)}<span class="impact-row-count">${r.citations?t('imp.list.citations',{n:r.citations.length}):'—'}</span><button type="button" class="btn icon-btn small impact-row-delete" data-impact="delete-draft" data-id="${r.id}" ${r.review_status==='integrated'?`disabled title="${t('imp.list.delete_integrated')}"`:`title="${t('imp.list.delete',{title:esc(r.title)})}"`} aria-label="${t('imp.list.delete',{title:esc(r.title)})}">${icon('trash')}</button><span class="impact-row-chev" aria-hidden="true">›</span></div>`;
+}
+function impactGroup(key,records,{open=true,note='',empty:emptyText='',seen=null}={}){
+  return `<details class="panel impact-group" data-impact-group="${key}" ${open?'open':''}><summary><span class="impact-group-title">${t({finals:'imp.group.finals',drafts:'imp.group.drafts',imported:'imp.group.imported'}[key])}</span>${note?`<span class="muted small">${note}</span>`:''}<span class="count">${records.length}</span></summary>${records.length?records.map(r=>impactRow(r,seen)).join(''):`<p class="impact-group-empty muted">${emptyText}</p>`}</details>`;
+}
 impactPanel=function(){
   if(activeImpactEditor())return baseImpactPanel();
-  const records=activity.records.filter(r=>r.category==='impact'&&r.review_status!=='excluded'),reason=aiDisabledReason();
-  const integrable=records.filter(r=>r.review_status==='confirmed'&&r.citations&&r.ai_draft?.kind!=='final').length;
-  const aiCell=r=>{const ai=r.ai_draft;if(!ai)return r.citations?`<span class="subtext">${t('ai.list.manual')}</span>`:'';const flagged=(ai.sentences||[]).filter(s=>s.flags.length).length;return `<span class="subtext">${ai.kind==='final'?t('ai.kind_final'):ai.kind==='topic'?t('ai.list.ai_draft',{topic:esc(ai.topic)}):t('ai.list.manual')}${flagged?` · <span class="warning-text">${t('ai.list.to_check',{n:flagged})}</span>`:''}${ai.status==='integrated'?` · ${t('ai.list.kept')}`:''}</span>`;};
-  return `<div class="impact-heading"><div><h2>${t('label.impact')}</h2><p>${t('imp.list.intro')}</p></div><div class="actions"><button type="button" class="btn" data-ai="examples">${t('ai.library')}</button><button type="button" class="btn" data-ai="integrate-pick" ${reason||!integrable?'disabled':''} title="${esc(reason||(!integrable?t('ai.integrate_first'):''))}">${t('ai.integrate_button')}</button><button type="button" class="btn" data-ai="start-new" ${reason?'disabled':''} title="${esc(reason)}">${t('ai.draft_with_ai')}</button><button type="button" class="btn primary" data-impact="new">${icon('plus')} ${t('imp.list.new')}</button></div></div><div class="impact-list">${records.length?`<table class="dense-table"><thead><tr><th>${t('imp.list.col_outcome')}</th><th>${t('label.review')}</th><th>${t('label.evidence')}</th></tr></thead><tbody>${records.map(r=>`<tr class="impact-row" data-impact-row="${r.id}" tabindex="0" role="link" aria-label="${t('imp.list.open_draft',{title:esc(r.title)})}"><td><strong>${esc(r.title)}</strong>${aiCell(r)}${r.citations_stale?`<span class="subtext warning-text">${t('imp.list.sources_changed')}</span>`:''}</td><td>${badge(r.review_status)}</td><td>${t('imp.list.citations',{n:r.citations?.length||0})}</td></tr>`).join('')}</tbody></table>`:empty(t('imp.list.empty_title'),t('imp.list.empty_text'))}</div><p class="impact-note">${reason?esc(reason):t('ai.list.note')}</p>`;
+  const groups=impactGroups(),step=impactStep(groups),seen=impactSeen();
+  const finalsEmpty=step.integrable?t('imp.group.finals_empty_ready',{n:step.integrable}):t('imp.group.finals_empty');
+  const body=groups.drafts.length||groups.finals.length||groups.imported.length?`${impactGroup('finals',groups.finals,{note:t('imp.group.finals_note'),empty:finalsEmpty,seen})}${impactGroup('drafts',groups.drafts,{empty:t('imp.group.drafts_empty'),seen})}${groups.imported.length?impactGroup('imported',groups.imported,{open:false,note:t('imp.group.imported_note')}):''}`:empty(t('imp.list.empty_title'),step.reason?t('imp.list.empty_text'):t('imp.list.empty_text_ai'));
+  return `${impactStepper(step)}<div class="impact-groups">${body}</div>${step.reason?`<p class="impact-note">${esc(step.reason)}</p>`:''}`;
 };
+document.addEventListener('click',e=>{
+  // Close the "⋯" menu after choosing an item or clicking elsewhere.
+  document.querySelectorAll('details.more-menu[open]').forEach(menu=>{if(!menu.contains(e.target)||e.target.closest('[role="menuitem"]'))menu.open=false;});
+},true);
 
 // ---- popovers (citation chips and flagged sentences)
 function closeAiPopover(){document.getElementById('ai-popover')?.remove();aiPopoverAnchor=null;}
-function showAiPopover(anchor,html){
+function showAiPopover(anchor,html,focus=true){
   const same=aiPopoverAnchor===anchor;closeAiPopover();if(same)return;
   const pop=document.createElement('div');pop.id='ai-popover';pop.className='ai-popover';pop.setAttribute('role','dialog');pop.innerHTML=html;document.body.appendChild(pop);aiPopoverAnchor=anchor;
   const r=anchor.getBoundingClientRect(),w=Math.min(440,window.innerWidth-32);pop.style.width=w+'px';
@@ -375,7 +536,7 @@ function showAiPopover(anchor,html){
   // Open upward when there is not enough room below the anchor, so the popover stays on screen.
   const h=pop.offsetHeight,below=window.innerHeight-r.bottom-12,above=r.top-12;
   pop.style.top=(h>below&&above>below?Math.max(8,r.top-h-6):r.bottom+6)+window.scrollY+'px';
-  pop.querySelector('button')?.focus({preventScroll:true});
+  if(focus)pop.querySelector('button')?.focus({preventScroll:true});
 }
 function citationPopover(editor,sentence,key,number){
   const c=editor.selected.get(key)||editor.sources.find(s=>s.key===key);
@@ -402,65 +563,102 @@ function citationPopover(editor,sentence,key,number){
   const basis=sentence.basis?`<div class="ai-pop-basis"><span>${sentence.basis_key===key?t('ai.pop.basis_here'):sentence.basis_key?t('ai.pop.basis_other'):t('ai.pop.basis_missing')}</span><q>${esc(sentence.basis)}</q></div>`:'';
   return `<div class="ai-pop-head"><strong>[${number}] ${esc(kind)}</strong>${badge(c.review_status)}<button class="close-btn" type="button" data-ai-close aria-label="${t('common.close')}">×</button></div>${stale?`<p class="warning-text">${current?t('ai.pop.changed'):t('ai.pop.unavailable')}</p>`:''}<div class="actions ai-pop-actions">${actions}<button class="btn small" type="button" data-impact="inspect-selected" data-key="${esc(key)}">${t('ai.pop.full_source')}</button></div>${body}${basis}`;
 }
-function flagPopover(sentence){
-  return `<div class="ai-pop-head"><strong>${sentence.severity==='error'?t('ai.pop.error'):t('ai.pop.check')}</strong><button class="close-btn" type="button" data-ai-close aria-label="${t('common.close')}">×</button></div><ul class="ai-pop-flags">${sentence.messages.map(m=>`<li>${esc(m)}</li>`).join('')}</ul>${sentence.basis?`<div class="ai-pop-basis"><span>${t('ai.pop.basis')}</span><q>${esc(sentence.basis)}</q></div>`:''}<p class="helper">${t('ai.pop.checks_help')}</p>`;
-}
 document.addEventListener('click',e=>{
-  const chip=e.target.closest('[data-ai-chip]'),sentenceEl=e.target.closest('[data-ai-sentence]'),pop=e.target.closest('#ai-popover');
-  const editor=activeImpactEditor(),ai=aiRecord(editor)?.ai_draft;
-  if(chip&&ai){const [i,j]=chip.dataset.aiChip.split(':').map(Number),s=ai.sentences[i];showAiPopover(chip,citationPopover(editor,s,s.keys[j],s.numbers[j]));return;}
-  if(sentenceEl&&ai){showAiPopover(sentenceEl,flagPopover(ai.sentences[Number(sentenceEl.dataset.aiSentence)]));return;}
+  const pop=e.target.closest('#ai-popover'),fix=e.target.closest('[data-desk-fix]'),editor=activeImpactEditor();
+  if(fix&&editor){const [i,j]=fix.dataset.deskFix.split(':').map(Number);closeAiPopover();deskApplyFix(editor,i,j);return;}
   if(pop){
     if(e.target.closest('[data-ai-close]'))closeAiPopover();
     const play=e.target.closest('[data-ai-play]');if(play){const audio=pop.querySelector('[data-ai-audio]');audio.currentTime=Number(play.dataset.aiPlay);audio.play().catch(()=>{});}
     if(e.target.closest('[data-work]'))setTimeout(closeAiPopover);
     return;
   }
+  const chip=e.target.closest('#impact-prose [data-cite-n],#impact-cited [data-cite-key]'),sentenceEl=e.target.closest('#impact-prose [data-desk-s]'),open=e.target.closest('[data-desk-open]');
+  if(chip&&editor){
+    const keys=deskKeys(editor),key=chip.dataset.citeKey||keys[Number(chip.dataset.citeN)-1],host=chip.closest('[data-desk-s]');
+    const check=host?editor.checks[Number(host.dataset.deskS)]:editor.checks?.find(c=>c.cited.includes(key));
+    showAiPopover(chip,citationPopover(editor,check?.ai||{},key,keys.indexOf(key)+1));return;
+  }
+  // A flagged sentence opens its reasons without taking the caret away from the text.
+  if(sentenceEl&&editor){showAiPopover(sentenceEl,deskFlagPopover(editor,Number(sentenceEl.dataset.deskS)),false);return;}
+  if(open&&editor){const el=document.querySelector(`#impact-prose [data-desk-s="${open.dataset.deskOpen}"]`);if(el){el.scrollIntoView({block:'center'});showAiPopover(el,deskFlagPopover(editor,Number(open.dataset.deskOpen)));}return;}
   closeAiPopover();
 });
 document.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&aiPopoverAnchor){const anchor=aiPopoverAnchor;closeAiPopover();anchor.focus?.();}
-  if((e.key==='Enter'||e.key===' ')&&e.target.matches?.('[data-ai-sentence]')){e.preventDefault();e.target.click();}
+  if((e.key==='Enter'||e.key===' ')&&e.target.matches?.('#impact-prose [data-cite-n]')){e.preventDefault();e.target.click();}
 });
 const baseOpenModalAi=openModal;
 openModal=function(title,content){closeAiPopover();modal.classList.remove('ai-dialog');baseOpenModalAi(title,content);};
 const baseRenderWorkspaceAi=renderWorkspace;
 renderWorkspace=function(){closeAiPopover();baseRenderWorkspaceAi();};
 
-// ---- step 4: topics → preview → per-topic generation with progress
+// ---- step 4: topics (dialog) → "What will be sent" page, where the person ticks files / columns → generation with progress.
+// Nothing is ticked unless the person ticks it (re-drafting starts from the columns the draft already cites).
+let aiFlow=null,aiFlowTimer=null,aiFlowSeq=0;
 async function aiTopics(){if(!aiTopicsCache)aiTopicsCache=(await api('/impact-topics')).topics;return aiTopicsCache;}
-async function aiStart(){
-  const editor=activeImpactEditor();if(!editor)return;
-  if(!editor.selected.size){
-    const visible=editor.sources.filter(s=>editor.showPending||s.review_status==='confirmed');
-    if(!visible.length){toast(t('ai.no_sources'));return;}
-    for(const s of visible)editor.selected.set(s.key,s);
-    syncImpactSelection();
-    openModal(t('ai.choose.title'),`<p>${t('ai.choose.text',{n:visible.length,action:`<strong>${t('ai.draft_with_ai')}</strong>`})}</p><p class="helper">${t('ai.choose.help')}</p><div class="modal-actions"><button class="btn" type="button" data-action="close-modal">${t('ai.choose.review')}</button><button class="btn primary" type="button" data-ai="topics">${t('ai.choose.continue')}</button></div>`);
-    return;
+// Files › columns (question / transcript / document…) that can be ticked; each column holds source keys.
+function aiFlowFiles(){
+  const visible=aiFlow.sources.filter(s=>aiFlow.include_unconfirmed||s.review_status==='confirmed');
+  return sourceTree(visible).map(file=>({id:file.id,label:file.label,columns:file.children.flatMap(cat=>cat.children.map(col=>({id:col.id,label:col.label,category:cat.label,keys:nodeKeys(col)})))}));
+}
+async function aiStart(fromDesk){
+  const editor=fromDesk?activeImpactEditor():null;
+  const sources=editor?.sources||(await api(`/activities/${activity.id}/impact-sources`)).sources;
+  if(!sources.length){toast(t('ai.no_sources'));return;}
+  aiFlow={target:editor?{record_id:editor.id,version:editor.version,hasText:aiDeskHasText(editor)}:null,sources,picked:new Set(),include_unconfirmed:false,topics:null,preview:null};
+  if(editor?.selected.size){
+    aiFlow.include_unconfirmed=[...editor.selected.keys()].some(k=>sources.find(s=>s.key===k)?.review_status!=='confirmed');
+    for(const file of aiFlowFiles())for(const col of file.columns)if(col.keys.some(k=>editor.selected.has(k)))aiFlow.picked.add(col.id);
   }
   await aiTopicPicker();
 }
 async function aiTopicPicker(){
-  const topics=await aiTopics(),editor=activeImpactEditor();
-  openModal(t('ai.topics.title'),`<p class="helper">${t('ai.topics.help')}</p><fieldset class="ai-topic-list"><legend>${t('ai.topics.builtin')}</legend>${topics.map((tp,i)=>`<label class="inline-check"><input type="checkbox" data-ai-topic="${i}"><span><strong>${esc(tp.name)}</strong><small>${esc(tp.query)}</small></span></label>`).join('')}</fieldset><fieldset class="ai-custom"><legend>${t('ai.topics.custom')}</legend><label for="ai-custom-name">${t('ai.topics.topic')}</label><input id="ai-custom-name" maxlength="40"><label for="ai-custom-query">${t('ai.topics.words')}</label><input id="ai-custom-query" maxlength="300" placeholder="${t('ai.topics.words_placeholder')}"><div class="actions"><button class="btn small" type="button" data-ai="expand">${t('ai.topics.expand')}</button><span class="helper">${t('ai.topics.expand_help')}</span></div><p id="ai-expand-status" class="helper" role="status"></p></fieldset><label class="inline-check"><input type="checkbox" id="ai-include-pending" ${editor.showPending?'checked':''}> ${t('imp.editor.include_pending')}</label><p class="helper">${t('ai.topics.checked',{n:editor.selected.size})}</p><p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button class="btn" type="button" data-action="close-modal">${t('common.cancel')}</button><button class="btn primary" type="button" data-ai="preview">${t('ai.topics.preview')}</button></div>`);
+  const topics=await aiTopics(),chosen=new Set((aiFlow?.topics||[]).map(tp=>tp.name));
+  openModal(t('ai.topics.title'),`<p class="helper">${t('ai.topics.help')}</p><fieldset class="ai-topic-list"><legend>${t('ai.topics.builtin')}</legend>${topics.map((tp,i)=>`<label class="inline-check"><input type="checkbox" data-ai-topic="${i}" ${chosen.has(tp.name)?'checked':''}><span><strong>${esc(tp.name)}</strong></span></label>`).join('')}</fieldset><details class="ai-custom"><summary>${t('ai.topics.custom')}</summary><label for="ai-custom-name">${t('ai.topics.topic')}</label><input id="ai-custom-name" maxlength="40"><details><summary class="text-link">${t('ai.topics.edit_words')}</summary><label for="ai-custom-query">${t('ai.topics.words')}</label><input id="ai-custom-query" maxlength="300" placeholder="${t('ai.topics.words_placeholder')}"><div class="actions"><button class="btn small" type="button" data-ai="expand">${t('ai.topics.expand')}</button></div><p id="ai-expand-status" class="helper" role="status"></p></details></details><p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button class="btn" type="button" data-action="close-modal">${t('common.cancel')}</button><button class="btn primary" type="button" data-ai="preview">${t('ai.topics.next')}</button></div>`);
   modal.classList.add('ai-dialog');
 }
 function aiDeskHasText(editor){return !!(editor.title.trim()||(editor.fields.evaluation_notes||'').trim());}
-async function aiPreview(){
+function aiFlowKeys(){
+  const keys=new Set();for(const file of aiFlowFiles())for(const col of file.columns)if(aiFlow.picked.has(col.id))col.keys.forEach(k=>keys.add(k));
+  return [...keys];
+}
+function aiFlowFromTopics(){
   const topics=[...modal.querySelectorAll('[data-ai-topic]:checked')].map(i=>aiTopicsCache[Number(i.dataset.aiTopic)]);
   const name=$('#ai-custom-name').value.trim();if(name)topics.push({name,query:$('#ai-custom-query').value.trim()});
   if(!topics.length){$('#form-error').textContent=t('ai.topics.none');return;}
-  const editor=activeImpactEditor();
-  aiPending={topics,include_unconfirmed:$('#ai-include-pending').checked,source_keys:[...editor.selected.keys()]};
-  const p=aiPreviewResult=await api(`/activities/${activity.id}/impact-generate`,'POST',{action:'preview',...aiPending});
-  const groups=p.groups.filter(g=>Object.keys(g.sent).length).map(g=>`<li><strong>${esc(g.file)}${g.sheet?` › ${esc(g.sheet)}`:''}</strong>: ${Object.entries(g.sent).map(([k,n])=>`${esc(aiKindLabels[k]?t(aiKindLabels[k]):k)} ${n}`).join(t('common.list_sep'))}<details><summary>${t('ai.preview.columns',{n:g.columns.length})}</summary><ul>${g.columns.map(c=>`<li>${esc(c.label)} · ${c.count}</li>`).join('')}</ul></details></li>`).join('')||`<li>${t('ai.preview.nothing')}</li>`;
-  const masked=Object.entries(p.masked).map(([k,n])=>`${esc(k)} ${n}`).join(t('common.list_sep'))||t('ai.preview.nothing_masked');
-  const mode=p.topics.some(tp=>tp.mode==='retrieved')?`<strong>${t('ai.preview.retrieved_title')}</strong> ${t('ai.preview.retrieved_text',{budget:fmtNumber(p.budget)})}<ul>${p.topics.map(tp=>`<li>${t('ai.preview.topic_line',{topic:esc(tp.topic),units:tp.units_sent,chars:fmtNumber(tp.chars)})}</li>`).join('')}</ul>`:`<strong>${t('ai.preview.whole_title')}</strong> ${t('ai.preview.whole_text',{budget:fmtNumber(p.budget),chars:fmtNumber(p.chars),units:p.units_sent})}`;
-  const hasText=aiDeskHasText(editor);
-  openModal(t('ai.preview.title'),`<p>${t('ai.preview.summary',{n:esc(p.topics.length),topics:esc(p.topics.map(tp=>tp.topic).join('、')),model:esc(p.model)})}</p><section class="drawer-section"><h3>${t('ai.preview.included')}</h3><ul class="ai-preview-groups">${groups}</ul><p class="helper">${p.skipped.unchecked?t('ai.preview.unchecked',{n:p.skipped.unchecked}):''}${p.skipped.unconfirmed?t('ai.preview.unconfirmed',{n:p.skipped.unconfirmed}):''}${p.skipped.duplicate_record?t('ai.preview.duplicate',{n:p.skipped.duplicate_record}):''}</p></section><section class="drawer-section"><h3>${t('ai.preview.mode')}</h3><p>${mode}</p></section><section class="drawer-section"><h3>${t('ai.preview.masking')}</h3><p>${t('ai.preview.masked',{masked,terms:p.name_terms})}</p>${p.warnings.map(w=>`<p class="warning-text">${esc(w)}</p>`).join('')}<p class="helper">${t('ai.preview.examples',{examples:esc(p.examples.join(' · ')||t('ai.preview.examples_none'))})}</p></section>${hasText?`<p class="warning-text">${t('ai.preview.has_text')}</p><label class="inline-check"><input type="checkbox" id="ai-overwrite"> ${t('ai.preview.overwrite')}</label>`:''}<p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button class="btn" type="button" data-ai="topics">${t('common.back')}</button><button class="btn primary" type="button" data-ai="send" ${p.ai_enabled?'':'disabled'}>${t('ai.preview.send',{n:p.topics.length})}</button></div>`);
-  modal.classList.add('ai-dialog');
+  aiFlow.topics=topics;aiFlow.preview=null;modal.close();window.scrollTo(0,0);renderWorkspace();
 }
+function aiFlowPage(){
+  const files=aiFlowFiles(),picked=aiFlow.picked,count=aiFlowKeys().length;
+  const fileHtml=files.map(file=>{const on=file.columns.filter(c=>picked.has(c.id)).length;return `<div class="flow-file"><label class="flow-file-row"><input type="checkbox" data-flow-file="${esc(file.id)}" ${on&&on===file.columns.length?'checked':''} ${on&&on<file.columns.length?'data-indeterminate':''}><strong>${esc(file.label)}</strong><span class="count">${t('flow.columns_picked',{on,n:file.columns.length})}</span></label><ul>${file.columns.map(c=>`<li><label class="inline-check"><input type="checkbox" data-flow-col="${esc(c.id)}" ${picked.has(c.id)?'checked':''}><span>${esc(c.label)}<small>${esc(c.category)} · ${t('flow.n_items',{n:c.keys.length})}</small></span></label></li>`).join('')}</ul></div>`;}).join('')||`<p class="helper">${t('imp.tree.no_match')}</p>`;
+  const target=aiFlow.target;
+  return `<div class="impact-flow"><div class="impact-desk-bar"><button class="btn desk-back" type="button" data-ai="topics">${icon('back')} ${t('flow.back')}</button><div class="desk-title"><span class="desk-eyebrow">${t('flow.eyebrow')}</span><strong>${t('flow.title')}</strong></div></div><p class="flow-topics">${t('flow.topics',{n:aiFlow.topics.length,topics:esc(aiFlow.topics.map(tp=>tp.name).join('、'))})}</p><div class="flow-grid"><section class="panel flow-sources"><div class="flow-head"><h3>${t('flow.choose')}</h3><span class="flow-head-actions"><button type="button" class="text-link" data-ai="pick-all">${t('flow.select_all')}</button><button type="button" class="text-link" data-ai="pick-none">${t('flow.clear')}</button></span></div><p class="helper">${t('flow.choose_help')}</p>${fileHtml}<label class="inline-check flow-pending"><input type="checkbox" id="flow-pending" ${aiFlow.include_unconfirmed?'checked':''}> ${t('imp.editor.include_pending')}</label></section><section class="panel flow-summary" id="flow-summary" aria-live="polite">${count?`<p class="helper">${t('common.loading')}</p>`:`<p class="warning-text">${t('flow.none_selected')}</p>`}</section></div>${target?.hasText?`<p class="warning-text">${t('ai.preview.has_text')}</p><label class="inline-check"><input type="checkbox" id="ai-overwrite"> ${t('ai.preview.overwrite')}</label>`:''}<p class="form-error" id="form-error" role="alert"></p><div class="flow-foot"><button type="button" class="btn" data-ai="cancel-flow">${t('common.cancel')}</button><button type="button" class="btn primary" data-ai="send" ${count&&activity.ai_enabled?'':'disabled'}>${t('ai.preview.send',{n:aiFlow.topics.length})}</button></div></div>`;
+}
+// Summary of what would be sent for the ticked columns (read-only preview call; nothing leaves the server).
+function aiFlowSummary(){
+  clearTimeout(aiFlowTimer);document.querySelectorAll('.flow-sources [data-indeterminate]').forEach(i=>{i.indeterminate=true;});
+  const keys=aiFlowKeys();if(!keys.length)return;
+  const seq=++aiFlowSeq;
+  aiFlowTimer=setTimeout(async()=>{
+    try{
+      const p=await api(`/activities/${activity.id}/impact-generate`,'POST',{action:'preview',topics:aiFlow.topics,include_unconfirmed:aiFlow.include_unconfirmed,source_keys:keys});
+      if(seq!==aiFlowSeq||!$('#flow-summary'))return;aiFlow.preview=p;
+      const groups=p.groups.filter(g=>Object.keys(g.sent).length).map(g=>`<li><strong>${esc(g.file)}${g.sheet?` › ${esc(g.sheet)}`:''}</strong><span>${Object.entries(g.sent).map(([k,n])=>`${esc(aiKindLabels[k]?t(aiKindLabels[k]):k)} ${n}`).join(t('common.list_sep'))}</span></li>`).join('');
+      const masked=Object.entries(p.masked).map(([k,n])=>`${esc(k)} ${n}`).join(t('common.list_sep'));
+      const mode=p.topics.some(tp=>tp.mode==='retrieved')?`${t('ai.preview.retrieved_title')} ${t('ai.preview.retrieved_text',{budget:fmtNumber(p.budget)})}`:`${t('ai.preview.whole_title')} ${t('ai.preview.whole_text',{budget:fmtNumber(p.budget),chars:fmtNumber(p.chars),units:p.units_sent})}`;
+      $('#flow-summary').innerHTML=`<h3>${t('ai.preview.included')}</h3><ul class="flow-groups">${groups}</ul><p class="helper">${t('flow.stats_note')}</p><p>${masked?t('flow.masked',{masked}):t('ai.preview.nothing_masked')}</p>${p.warnings.map(w=>`<p class="warning-text">${esc(w)}</p>`).join('')}<details class="flow-details"><summary>${t('flow.details')}</summary><p>${mode}</p><p class="helper">${t('ai.preview.examples',{examples:esc(p.examples.join(' · ')||t('ai.preview.examples_none'))})}</p><p class="helper">${t('flow.model',{model:esc(p.model)})}</p></details>`;
+    }catch(error){if($('#flow-summary'))$('#flow-summary').innerHTML=`<p class="form-error">${esc(error.message)}</p>`;}
+  },250);
+}
+document.addEventListener('change',e=>{
+  if(!aiFlow?.topics)return;
+  const col=e.target.closest('[data-flow-col]'),file=e.target.closest('[data-flow-file]');
+  if(col)col.checked?aiFlow.picked.add(col.dataset.flowCol):aiFlow.picked.delete(col.dataset.flowCol);
+  else if(file){const f=aiFlowFiles().find(x=>x.id===file.dataset.flowFile);for(const c of f?.columns||[])file.checked?aiFlow.picked.add(c.id):aiFlow.picked.delete(c.id);}
+  else if(e.target.id==='flow-pending')aiFlow.include_unconfirmed=e.target.checked;
+  else return;
+  renderWorkspace();
+});
 function aiProgress(title,steps){
   openModal(title,`<progress id="ai-progress" max="${steps.length-1}" value="0" aria-label="${t('ai.progress.aria')}"></progress><p id="ai-progress-label" class="helper" role="status">${esc(steps[0])}</p><ol class="ai-steps">${steps.map((s,i)=>`<li data-ai-step="${i}" class="pending"><span class="ai-step-dot" aria-hidden="true"></span><span><strong>${esc(s)}</strong><small data-ai-detail></small></span></li>`).join('')}</ol><div class="modal-actions" id="ai-progress-actions"><button class="btn" type="button" data-ai="cancel">${t('ai.progress.stop')}</button></div>`);
   modal.classList.add('ai-dialog');aiCancel=false;
@@ -473,28 +671,33 @@ function aiStep(i,state,detail=''){
 }
 function aiFinish(html){const actions=$('#ai-progress-actions');if(actions)actions.innerHTML=html;}
 async function aiRun(){
-  const editor=activeImpactEditor(),hasText=aiDeskHasText(editor);
-  if(hasText&&!$('#ai-overwrite')?.checked){$('#form-error').textContent=t('ai.run.tick_overwrite',{label:t('ai.preview.overwrite')});return;}
-  const topics=aiPending.topics,steps=[t('ai.run.preparing'),...topics.map((tp,i)=>t('ai.run.topic',{i:i+1,total:topics.length,name:tp.name})),t('ai.run.verifying'),t('ai.run.done')];
+  const flow=aiFlow,keys=aiFlowKeys();
+  if(!keys.length){$('#form-error').textContent=t('flow.none_selected');return;}
+  if(flow.target?.hasText&&!$('#ai-overwrite')?.checked){$('#form-error').textContent=t('ai.run.tick_overwrite',{label:t('ai.preview.overwrite')});return;}
+  const topics=flow.topics,steps=[t('ai.run.preparing'),...topics.map((tp,i)=>t('ai.run.topic',{i:i+1,total:topics.length,name:tp.name})),t('ai.run.verifying'),t('ai.run.done')];
   aiProgress(t('ai.run.title'),steps);
-  const p=aiPreviewResult;aiStep(0,'done',t('ai.run.prepared',{mode:p.topics.some(tp=>tp.mode==='retrieved')?t('ai.run.mode_retrieved'):t('ai.mode.whole'),units:p.units_sent,masked:p.masked_total}));
-  const ids=[];let target=editor.id?{record_id:editor.id,version:editor.version}:null;
+  const p=flow.preview;aiStep(0,'done',p?t('ai.run.prepared',{mode:p.topics.some(tp=>tp.mode==='retrieved')?t('ai.run.mode_retrieved'):t('ai.mode.whole'),units:p.units_sent,masked:p.masked_total}):'');
+  const ids=[];let target=flow.target?.record_id?{record_id:flow.target.record_id,version:flow.target.version}:null;
   for(const [i,topic] of topics.entries()){
     if(aiCancel){aiStep(i+1,'skipped',t('ai.run.stopped'));continue;}
     aiStep(i+1,'running');
     try{
-      const r=await api(`/activities/${activity.id}/impact-generate`,'POST',{action:'draft',confirmed:true,topic,source_keys:aiPending.source_keys,include_unconfirmed:aiPending.include_unconfirmed,...(target||{})});
+      const r=await api(`/activities/${activity.id}/impact-generate`,'POST',{action:'draft',confirmed:true,topic,source_keys:keys,include_unconfirmed:flow.include_unconfirmed,...(target||{})});
       if(r.activity)activity=r.activity;
-      if(r.saved){ids.push(r.record_id);target=null;aiStep(i+1,'done',`“${r.heading}” · ${t('ai.view.to_check',{n:r.flags})} · ${aiModeLabel(r.mode)} · ${r.elapsed_s}s`);}
+      if(r.saved){ids.push(r.record_id);target=null;aiStep(i+1,'done',`“${r.heading}” · ${t('ai.view.to_check',{n:r.flags})} · ${r.elapsed_s}s`);}
       else aiStep(i+1,'skipped',r.message);
     }catch(error){aiStep(i+1,'error',error.message);}
   }
   const v=steps.length-2;aiStep(v,'running');
   try{const r=await api(`/activities/${activity.id}/impact-generate`,'POST',{action:'verify',record_ids:ids});aiStep(v,'done',t('ai.run.verified',{saved:r.records.length,flagged:r.records.reduce((n,x)=>n+x.flagged,0),stale:r.records.filter(x=>x.stale).length}));}catch(error){aiStep(v,'error',error.message);}
   aiStep(v+1,'done');$('#ai-progress-label').textContent=t('ai.run.done');
-  editor.dirty=false;
+  // The drafts are saved as their own records: leave the page (and any desk) so closing this dialog in any way shows
+  // the list with the new drafts.
+  aiFlow=null;const editor=activeImpactEditor();if(editor)editor.dirty=false;impactEditors.delete(activity.id);history.replaceState(null,'',impactListHash());renderWorkspace();
   aiFinish(`<button class="btn" type="button" data-ai="to-list">${t('imp.desk.back')}</button>${ids.length?`<button class="btn primary" type="button" data-ai="open-draft" data-id="${ids[0]}">${t('ai.run.open_first')}</button>`:''}`);
 }
+const baseImpactPanelFlow=impactPanel;
+impactPanel=function(){return aiFlow?.topics?aiFlowPage():baseImpactPanelFlow();};
 
 // ---- step 5: integrate confirmed drafts into final impacts
 function aiIntegratePicker(){
@@ -531,15 +734,17 @@ document.addEventListener('click',async e=>{
   e.preventDefault();
   const action=button.dataset.ai,id=button.dataset.id;
   try{
-    if(action==='start')await aiStart();
-    if(action==='start-new'){setButtonBusy(button,true);await openImpact(null);await aiStart();}
+    if(action==='start'){setButtonBusy(button,true);await aiStart(true);if(button.isConnected)setButtonBusy(button,false);}
+    if(action==='start-new'){setButtonBusy(button,true);await aiStart(false);if(button.isConnected)setButtonBusy(button,false);}
     if(action==='topics')await aiTopicPicker();
     if(action==='expand'){
       const name=$('#ai-custom-name').value.trim();if(!name){$('#ai-expand-status').textContent=t('ai.expand.enter');return;}
       setButtonBusy(button,true);$('#ai-expand-status').textContent=t('ai.expand.asking');
       const r=await api('/impact-topics/expand','POST',{name});$('#ai-custom-query').value=r.query;$('#ai-expand-status').textContent=t('ai.expand.done');setButtonBusy(button,false);
     }
-    if(action==='preview'){setButtonBusy(button,true);await aiPreview();}
+    if(action==='preview')aiFlowFromTopics();
+    if(action==='cancel-flow'){aiFlow=null;renderWorkspace();}
+    if(action==='pick-all'||action==='pick-none'){for(const f of aiFlowFiles())for(const c of f.columns)action==='pick-all'?aiFlow.picked.add(c.id):aiFlow.picked.delete(c.id);renderWorkspace();}
     if(action==='send')await aiRun();
     if(action==='cancel'){aiCancel=true;button.disabled=true;button.textContent=t('ai.progress.stopping');}
     if(action==='to-list'){modal.close();impactEditors.delete(activity.id);renderWorkspace();}

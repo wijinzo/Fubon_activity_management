@@ -112,8 +112,8 @@ class DeskUrlTests(unittest.TestCase):
     def test_impact_hash_target(self):
         source = (STATIC / "impact.js").read_text(encoding="utf-8")
         function = re.search(r"function impactHashTarget\(.*?\n}\n", source, re.S).group(0)
-        cases = ["#activity/act_1/data/impact/draft/rec_9", "#activity/act_1/data/impact/new", "#activity/act_1/data/impact",
-                 "#activity/act_1/overview", "#project/prj_1", "#activity/act_1/data/impact/draft/"]
+        cases = ["#activity/act_1/impact/draft/rec_9", "#activity/act_1/impact/new", "#activity/act_1/impact",
+                 "#activity/act_1/overview", "#project/prj_1", "#activity/act_1/impact/draft/"]
         out = run_node(f"{function}\nprocess.stdout.write(JSON.stringify({json.dumps(cases)}.map(h=>impactHashTarget(h))));")
         self.assertEqual(json.loads(out), [{"activityId": "act_1", "key": "rec_9"}, {"activityId": "act_1", "key": "new"}, None, None, None, None])
 

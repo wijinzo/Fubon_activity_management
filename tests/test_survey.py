@@ -171,6 +171,14 @@ class SurveyUnitTests(unittest.TestCase):
         kinds = {i["kind"] for r in enrich_activity(activity)["records"] for i in r["issues"]}
         self.assertTrue({"inferred", "suggestion"} <= kinds)
 
+    def test_inferred_records_keep_the_columns_they_came_from(self):
+        _, records, _ = self.build()
+        speaker = next(r for r in records if r["category"] == "inputs")
+        output = next(r for r in records if r["category"] == "outputs")
+        self.assertEqual([c["column_letter"] for c in speaker["source"]["survey"]["from_columns"]], ["C"])
+        self.assertEqual(speaker["source"]["survey"]["from_columns"][0]["question"], HEADER[2])
+        self.assertEqual([c["column"] for c in output["source"]["survey"]["from_columns"]], [2])
+
     def test_session_hours_are_not_double_counted(self):
         def output(name, day, hours, group, count):
             return {"title": name, "fields": {"activity_duration_hours": hours, "participant_count": count, "participant_group": group},

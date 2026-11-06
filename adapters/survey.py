@@ -395,7 +395,7 @@ def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings, 
     suffix = f" ({activity_date})" if activity_date else ""
     evidence = f"{file_name} › {sheet_name}"
 
-    def record(category, title, fields, column=None, rule=None, answered=total, extra=None):
+    def record(category, title, fields, column=None, rule=None, answered=total, extra=None, from_columns=None):
         source = {
             "kind": "excel", "file_id": file_id, "file_name": file_name, "sheet_name": sheet_name,
             "label": f"{sheet_name}, {total} survey responses",
@@ -407,6 +407,11 @@ def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings, 
         if column is not None:
             source["survey"].update(column=column, column_letter=column_letter(column),
                                     question=headers[column], answered=answered, rule=rule)
+        if from_columns:
+            # Records inferred from question headers (speakers, sessions) keep the columns they came from,
+            # so the Data drawer can jump to them.
+            source["survey"]["from_columns"] = [{"column": c, "column_letter": column_letter(c), "question": headers[c]}
+                                                for c in sorted(from_columns)]
         source.update(extra or {})
         return {"category": category, "title": f"{activity_name} - {title}{suffix}"[:180], "fields": fields, "source": source}
 
@@ -415,11 +420,13 @@ def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings, 
         "organization_name": None,
     })]
 
-    sessions = []
+    sessions, session_columns = [], {}
     for column in sorted(headers):
         match = SESSION.search(headers[column])
-        if config[column]["type"] == "rating" and match and match.groups() not in sessions:
-            sessions.append(match.groups())
+        if config[column]["type"] == "rating" and match:
+            if match.groups() not in sessions:
+                sessions.append(match.groups())
+            session_columns.setdefault(match.groups(), []).append(column)
     for session, speaker in sessions:
         organization = any(keyword in speaker for keyword in ORGANIZATION_KEYWORDS)
         speaker_inferred = {"speaker": str(t("survey.inferred.speaker", "en", speaker=speaker, session=session))}
@@ -429,7 +436,7 @@ def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings, 
             "personnel_type": None,
             "personnel_role": f"講師（{session}）",
             "organization_name": re.sub(r"團隊$", "", speaker) if organization else None,
-        }, extra={"inferred": {**inferred, **speaker_inferred}}))
+        }, extra={"inferred": {**inferred, **speaker_inferred}}, from_columns=session_columns[(session, speaker)]))
         records.append(record("inputs", f"人力投入 - {speaker}", {
             "contribution_stage": "during",
             "personnel_type": None,
@@ -439,14 +446,15 @@ def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings, 
             "total_person_hours": None,
             "notes": "由問卷題目推得；請補上人力類別、人數與授課時數。",
         }, extra={"inferred": {**inferred, **speaker_inferred,
-                               "contribution_stage": str(t("survey.inferred.contribution_stage", "en"))}}))
+                               "contribution_stage": str(t("survey.inferred.contribution_stage", "en"))}},
+                              from_columns=session_columns[(session, speaker)]))
     title = "活動產出" + (f" - {'、'.join(session for session, _ in sessions)}" if sessions else "")
     records.append(record("outputs", title, {
         "participant_group": "活動參加者",
         "organization_name": None,
         "participant_count": None,
         "activity_duration_hours": None,
-    }))
+    }, from_columns=[c for columns in session_columns.values() for c in columns]))
     warnings.append(t("survey.warn.not_attendance", sheet=sheet_name, total=total))
 
     for column in sorted(headers):

@@ -745,7 +745,12 @@ def dispatch(method, path, body, query=None):
                 record_event(db, row["activity_id"], rid, "kept_separate")
                 return get_activity(db, row["activity_id"])
             if not action and method == "DELETE":
+                # A draft merged into a final impact stays for traceability; delete the final first.
+                if row["review_status"] == "integrated":
+                    raise RequestError("err.record_integrated")
                 db.execute("DELETE FROM records WHERE id=?", (rid,))
+                for table in ("impact_drafts", "impact_ai_drafts"):
+                    db.execute(f"DELETE FROM {table} WHERE record_id=?", (rid,))
                 db.execute("DELETE FROM evidence_links WHERE record_id=?", (rid,))
                 db.execute("DELETE FROM review_decisions WHERE record_id=?", (rid,))
                 record_event(db, row["activity_id"], rid, "deleted")
@@ -793,9 +798,10 @@ def dispatch(method, path, body, query=None):
             else:
                 key, value = body.get("key"), body.get("value")
                 item = next((i for i in analysis["checklist"] if i["key"] == key and (i["sheet"] == sheet_name or (sheet_name == "" and i["kind"] == "identical_sheets"))), None)
-                if not item or item["kind"] == "name_column" or type(value) is not bool:
+                ignore = body.get("resolution") == "ignored"
+                if not item or (item["kind"] == "name_column" and not ignore) or type(value) is not bool:
                     raise RequestError("err.unknown_checklist_item")
-                kind = "not_same_person" if item["kind"] == "duplicate" else "acknowledged"
+                kind = "ignored" if ignore else "not_same_person" if item["kind"] == "duplicate" else "acknowledged"
                 if value:
                     db.execute("INSERT OR REPLACE INTO sheet_resolutions VALUES (?,?,?,?,?)", (file["id"], sheet_name, key, kind, now()))
                 else:

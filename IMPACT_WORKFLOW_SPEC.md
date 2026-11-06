@@ -8,7 +8,7 @@ for the new workflow. It is not a statement of confirmed client requirements.
 
 - Evidence: upload purpose, original preview/download, manually entered prepared text,
   location, attendance rows or questionnaire answers; revisioned save and confirmation.
-- Data → Impact: activity-scoped draft list, writing desk, manual keyword source filter,
+- Impact tab: activity-scoped draft list, writing desk, manual keyword source filter,
   source selection, original-text inspection, citation snapshots, save, confirm/reopen.
 - Reports use the existing confirmed-record renderer; evidence_reference includes the
   source names, locations and quoted content. JSON exports include the full snapshots.
@@ -203,12 +203,32 @@ write to SQLite. Old citation text remains visible for auditing.
 
 ## UI and persistence
 
-The writing desk shows sources as a collapsible tree: file (plus "Records not tied to a file") › Data
-category (Stakeholders, Inputs, Outputs, Observations, in Data-tab order) › question/column › source; a column
-group with one source shows the source directly. Checkboxes are tri-state; checking a node adds all visible
-sources below it without replacing existing citation snapshots, and unchecking removes them. Nodes show
-selected/total counts; files start expanded and other levels collapsed, and keyword filtering expands all.
-At most 100 sources can be saved per draft (a warning is shown).
+Impact is its own workspace tab (`#activity/{id}/impact`; old `#activity/{id}/data/impact…` links are rewritten,
+and Data no longer lists impact records). The tab shows a 4-step progress bar (AI 草擬 → 審核草稿 → 整合成最終衝擊 →
+確認進報告) with one primary action for the current step; other actions (Draft with AI, New Impact draft, Integrate,
+Example library) are in the "⋯" menu. Drafts are grouped (Final impacts, Topic drafts, Imported results — the
+last collapsed), newest first with their created time. A "新 / New" badge marks drafts this browser has not
+opened yet (per viewer, `localStorage` `activity-manager-impact-seen`; the first visit marks everything seen).
+Each row has Delete; a draft integrated into a final impact cannot be deleted (server: `err.record_integrated`).
+
+The writing desk is one editor. The text (`evaluation_notes`) keeps `[n]` markers; the editor shows them as
+clickable citation chips (citation popover) and highlights sentences that fail a check (click for reasons).
+Checks run in the browser on the current text, so they follow edits: every sentence cites a source, quotes
+(「…」/“…”) appear word for word in a cited source, numbers appear in a cited source; unchanged AI sentences that
+still cite what the AI cited keep the AI-time checks (basis, rewrite size). When a quote is missing from the
+cited sources but appears word for word in another source, the reason popover offers "改引用這段": it keeps the
+sentence's citations that contain one of its quotes, drops the others and cites the suggested source. Nothing is
+changed without that click. Numbers follow first appearance in the text. The right panel lists only the cited
+sources (plus sources still selected but no longer cited, under "未在內文引用", until removed); "加入其他來源"
+opens a dialog with the source tree (file › Data category › column › source, keyword filter) and inserts a
+citation at the last cursor position. Evaluation method holds the real method (derived from the cited source
+kinds, e.g. 問卷、錄音逐字稿); the AI model stays in `ai_draft`. The evidence-reference field is generated from
+the citations on save and not shown. At most 100 sources can be saved per draft.
+
+Draft with AI: topics dialog → full-width "確認要送出的資料" page (back button to the topics) where the person ticks
+files or columns; nothing is ticked automatically (re-drafting starts from the columns the draft already cites).
+Send is disabled until a column is ticked. The page shows a read-only preview of what would be sent; program
+statistics are always included. Technical details are collapsed.
 
 Evidence: clicking a file row opens a side drawer (same pattern as the Data detail drawer) with file details,
 purpose, preparation/review status, processing warnings, questionnaire column statistics, related records and
@@ -222,17 +242,15 @@ source dialog says when a cited original was deleted.
 Writing desk navigation: clicking (or Enter/Space on) a draft row opens it; there is no separate Open button. The
 desk has a sticky header (prominent "返回草稿列表 / Back to drafts" button, draft title, save state, AI draft badge)
 that stays visible while the form scrolls. Opening a draft changes the URL to
-`#activity/{id}/data/impact/draft/{record_id}` (`.../impact/new` for an unsaved new draft, replaced by the record
-URL after the first save), so browser Back returns to the list (`#activity/{id}/data/impact`) and reload reopens
+`#activity/{id}/impact/draft/{record_id}` (`.../impact/new` for an unsaved new draft, replaced by the record
+URL after the first save), so browser Back returns to the list (`#activity/{id}/impact`) and reload reopens
 the same draft. Leaving the desk by any hash change (Back, tabs, links) asks the same unsaved-changes question;
 cancelling keeps the desk and restores its URL. The citation source dialog and citation popover show the source
 file actions first, like the Data and Evidence drawers.
 
-The five main workspace tabs remain (UI language: see PROJECT_SPEC.md §10 Interface language; AI prompts and
-AI-written text stay Traditional Chinese). Data → Impact replaces only that
-category's body with a draft list / two-column writing desk. Other categories retain
-their original tables and bulk actions. Other Impact fields remain accessible through
-the existing All records view and record editing. New work is not stored separately
+The workspace tabs are Overview, Data, Evidence, Impact, Review, Report (UI language: see PROJECT_SPEC.md §10
+Interface language; AI prompts and AI-written text stay Traditional Chinese). The desk header holds the actions
+(Draft/Redraft with AI, Save, Confirm; Add to example library and Return to review once confirmed). New work is not stored separately
 from the reporting records.
 
 Saving is explicit. Draft edits are kept in memory while switching Data categories and the UI language (leaving the desk URL asks first);

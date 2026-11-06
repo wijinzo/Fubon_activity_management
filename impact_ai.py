@@ -724,9 +724,21 @@ def compose(kept):
 
 # ---------------------------------------------------------------- saving
 
-def save_draft(db, api, aid, heading, kept, limitations, extras, current, record_id=None, version=None, method_text=""):
+METHOD_NAMES = (("answer", "問卷"), ("statistics", "問卷"), ("summary", "問卷"), ("transcript", "錄音逐字稿"),
+                ("document", "文件資料"), ("attendance", "出席紀錄"), ("record", "活動紀錄"))
+
+
+def evaluation_method(keys, current):
+    """The real evaluation method, from the kinds of the cited sources (e.g. "問卷、錄音逐字稿").
+    Which model wrote the draft is kept in ai_draft, not in this report field."""
+    kinds = {unit_kind(current[k]) for k in keys if k in current}
+    return "、".join(dict.fromkeys(name for kind, name in METHOD_NAMES if kind in kinds))
+
+
+def save_draft(db, api, aid, heading, kept, limitations, extras, current, record_id=None, version=None):
     """Save through the existing impact_drafts route; returns record id. current: {key: unit} now."""
     narrative, order = compose(kept)
+    method_text = evaluation_method(order, current)
     if len(order) > MAX_CITATIONS:
         raise AIError("ai.err.too_many_citations", count=len(order), max=MAX_CITATIONS)
     selections = []
@@ -853,8 +865,7 @@ def _draft(api, aid, body):
                   "sentences": kept, "dropped": dropped, "examples": [e["id"] for e in examples],
                   "usage": usage, "elapsed_s": elapsed, "generated_at": api.now(), **_summary(context)}
         version = body.get("version") if type(body.get("version")) is int else None
-        rid = save_draft(db, api, aid, heading, kept, limitations, extras, current, record_id, version,
-                         f"AI 草稿（主題：{topic['name']}；{used_model}）— 依引用來源撰寫，需人工審閱")
+        rid = save_draft(db, api, aid, heading, kept, limitations, extras, current, record_id, version)
         run_id = log_run(db, api, aid, "draft", topic["name"], used_model, messages, content, usage, [rid])
         db.execute("UPDATE impact_ai_drafts SET extras_json=? WHERE record_id=?",
                    (json.dumps({**extras, "run_id": run_id}, ensure_ascii=False), rid))
@@ -940,8 +951,7 @@ def _integrate(api, aid, body):
                       "integrated_from": draft_ids, "drafts_used": list(dict.fromkeys(used)),
                       "examples": [e["id"] for e in examples], "usage": usage, "elapsed_s": elapsed,
                       "generated_at": api.now(), **_summary(context)}
-            rid = save_draft(db, api, aid, heading, kept, str(impact.get("limitations") or "").strip()[:2000], extras, current,
-                             method_text=f"AI 整合（{len(draft_ids)} 份已確認主題草稿；{used_model}）— 依原始來源核對，需人工審閱")
+            rid = save_draft(db, api, aid, heading, kept, str(impact.get("limitations") or "").strip()[:2000], extras, current)
             saved.append(rid)
             results.append({"heading": heading, "saved": True, "record_id": rid, "flags": sum(bool(s["flags"]) for s in kept),
                             "dropped": dropped})

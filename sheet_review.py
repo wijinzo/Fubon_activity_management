@@ -196,7 +196,7 @@ def analyze(sheets, fills, state):
     checklist = result["checklist"]
     for small, large in identical_pairs(layouts):
         key = f"same:{small}|{large}"
-        resolved = state["resolutions"].get("", {}).get(key) == "acknowledged"
+        resolved = state["resolutions"].get("", {}).get(key) in ("acknowledged", "ignored")
         checklist.append({
             "kind": "identical_sheets", "key": key, "sheet": small, "other_sheet": large, "blocking": False,
             "resolved": resolved, "marked": resolved,
@@ -219,8 +219,8 @@ def analyze(sheets, fills, state):
         for item in info["coloured_rows"]:
             checklist.append({"kind": "coloured_row", "key": f"colour:{item['row']}", "sheet": name, "row": item["row"],
                               "color": item["color"], "blocking": False,
-                              "marked": resolutions.get(f"colour:{item['row']}") == "acknowledged",
-                              "resolved": item["row"] in decisions or resolutions.get(f"colour:{item['row']}") == "acknowledged",
+                              "marked": resolutions.get(f"colour:{item['row']}") in ("acknowledged", "ignored"),
+                              "resolved": item["row"] in decisions or resolutions.get(f"colour:{item['row']}") in ("acknowledged", "ignored"),
                               "message": t("review.coloured_row", row=item["row"], color=item["color"])})
         if not layout:
             continue
@@ -236,10 +236,12 @@ def analyze(sheets, fills, state):
         identity = sorted(set(header_identity) | set(anonymize) | {c for c in info["name_like"] if c not in info["not_name"]})
         info["identity_columns"] = identity
         for column in info["name_like"]:
-            resolved = column in anonymize or column in info["not_name"]
+            # "ignored" = the person saw it and chose not to decide; the column stays masked as an identity column.
+            ignored = resolutions.get(f"name:{column}") == "ignored"
+            resolved = column in anonymize or column in info["not_name"] or ignored
             checklist.append({
                 "kind": "name_column", "key": f"name:{column}", "sheet": name, "column": column,
-                "letter": survey.column_letter(column), "blocking": True, "resolved": resolved, "marked": False,
+                "letter": survey.column_letter(column), "blocking": True, "resolved": resolved, "marked": ignored, "ignored": ignored,
                 "message": t("review.name_column", letter=survey.column_letter(column), header=headers[column]),
             })
         timestamps = {}
@@ -250,14 +252,16 @@ def analyze(sheets, fills, state):
         for group in duplicate_groups(data, identity):
             active = [r for r in group["rows"] if r not in decisions]
             not_same = resolutions.get(group["key"]) == "not_same_person"
-            resolved = not_same or len(active) <= 1
+            # "ignored" keeps every row of the group (same effect on counts as "not the same person").
+            ignored = resolutions.get(group["key"]) == "ignored"
+            resolved = not_same or ignored or len(active) <= 1
             group = {**group, "letters": [survey.column_letter(c) for c in group["columns"]],
                      "timestamps": {r: timestamps.get(r) for r in group["rows"]}, "resolved": resolved, "not_same": not_same}
             info["duplicate_groups"].append(group)
             checklist.append({
                 "kind": "duplicate", "key": group["key"], "sheet": name, "rows": group["rows"], "row": group["rows"][0],
                 "timestamps": group["timestamps"], "letters": group["letters"], "blocking": True, "resolved": resolved,
-                "marked": not_same,
+                "marked": not_same or ignored, "ignored": ignored,
                 "message": t("review.duplicate", rows=list_join(group["rows"]), letters=list_join(group["letters"])),
             })
         info["blocking"] = sum(1 for item in checklist if item["sheet"] == name and item["blocking"] and not item["resolved"])

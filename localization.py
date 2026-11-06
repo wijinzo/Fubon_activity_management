@@ -98,6 +98,7 @@ MESSAGES = {
     "err.invalid_source": _m("Invalid source format.", "來源格式無效。"),
     "err.activity_not_found": _m("Activity not found.", "找不到活動。"),
     "err.record_not_found": _m("Record not found.", "找不到紀錄。"),
+    "err.record_integrated": _m("This draft was integrated into a final impact and is kept for traceability. Delete the final impact first.", "這則草稿已整合進最終衝擊，為了可追溯而保留。請先刪除最終衝擊。"),
     "err.file_not_found": _m("File not found.", "找不到檔案。"),
     "err.citations_stale": _m("Evidence changed. Reopen the Impact workspace and refresh its citations before confirming.",
                               "佐證資料已變更。請重新開啟衝擊工作區並更新引用後再確認。"),
