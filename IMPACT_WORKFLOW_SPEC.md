@@ -296,10 +296,17 @@ text (the client sends `source_keys`; if nothing is checked, Draft with AI first
 and asks the person to uncheck what must not be sent). Program-computed units (`summary:`, `stats:`,
 `attendance:`) are always sent, even for unchecked columns. Open-text `record:` units are skipped when the
 same answers are sent as individual `response:` units. When the rendered evidence fits `BUDGET_CHARS`
-(60,000 characters, roughly 40–60k tokens) every selected unit is sent whole (mode `whole`); otherwise the
+(temporarily 3,000 characters for the retrieval trial, previously 60,000) every selected unit is sent whole (mode `whole`); otherwise the
 fixed units are sent and the rest are ranked per topic with a retriever interface (`RETRIEVERS`; built-in
 BM25 over character bigrams, query = topic + expanded words) and added best-first up to the budget (mode
 `retrieved`). The mode is shown in the preview, progress and draft view.
+
+The 3,000-character value is a test setting, not the model's context limit. Restart the backend
+after changing `impact_ai.BUDGET_CHARS`. Use the preview to compare `whole` and `retrieved`,
+sent source counts and retrieval rankings before authorizing generation. Summaries, statistics
+and attendance units are always retained, and can exceed this budget on their own; style examples
+and other prompt text are additional. Final-impact integration retains its original sources and
+does not apply topic retrieval, even when its context exceeds this value.
 
 **Topics.** Built-in: 學習收穫, 興趣與好奇, 能力提升, 主動選片, 對影展的認識, 視野拓展 with expanded queries;
 a custom direction can be typed, and "Expand with AI" (`POST /api/impact-topics/expand`) sends only the topic.
