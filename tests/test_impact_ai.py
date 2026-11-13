@@ -150,6 +150,29 @@ class ImpactAITests(unittest.TestCase):
         self.assertLess(len(sent), len(whole["labels"]))
         self.assertTrue(retrieved["retrieval"]["top"])
 
+    def test_questionnaire_sized_evidence_uses_default_retrieval_without_api(self):
+        self.import_survey()
+        ids = []
+        for number in range(12):
+            title = f"Synthetic learning observation {number}"
+            activity = self.call(f"/api/activities/{self.aid}/records", "POST", {
+                "category": "observations", "title": title,
+                "fields": {"content_description": "學習電影與文化的不同觀點。" * 70},
+                "source": {"kind": "manual", "label": "Synthetic retrieval trial"},
+            })["json"]
+            ids.append(next(r["id"] for r in activity["records"] if r["title"] == title))
+        self.call(f"/api/activities/{self.aid}/confirm", "POST", {"record_ids": ids})
+        whole = self.context(budget=60000)
+        retrieved = self.context()
+        self.assertGreater(len(whole["evidence"]), 10000)
+        self.assertEqual(whole["mode"], "whole")
+        self.assertEqual(retrieved["mode"], "retrieved")
+        self.assertEqual(retrieved["retrieval"]["retriever"], "bm25-char-bigram")
+        self.assertLess(len(retrieved["labels"]), len(whole["labels"]))
+        fixed = {i["key"] for i in whole["labels"].values() if i["kind"] in impact_ai.FIXED_PURPOSES}
+        self.assertTrue(fixed <= {i["key"] for i in retrieved["labels"].values()})
+        self.assertEqual(self.fake.requests, [])
+
     def test_tree_exclusion_is_respected_but_statistics_are_kept(self):
         fid, _ = self.import_survey()
         sources = self.call(f"/api/activities/{self.aid}/impact-sources")["json"]["sources"]

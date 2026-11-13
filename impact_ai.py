@@ -56,8 +56,9 @@ API_URL = "https://api.openai.com/v1/chat/completions"
 DEFAULT_MODEL = "gpt-4o-mini"
 PROMPT_VERSION = "impact-ai-v4"
 # Evidence characters (rendered user message) sent whole before switching to per-topic retrieval.
-# ~60k characters of Chinese is roughly 40-60k tokens, well inside gpt-4o-mini's 128k context.
-BUDGET_CHARS = 60000
+# Temporary retrieval trial: lower than the roughly 10k-character questionnaire so BM25 is exercised.
+# This is an evidence-selection budget, not a token limit for the complete model request.
+BUDGET_CHARS = 3000
 # Share of the basis' character bigrams that must also occur in the sentence; below it the sentence is
 # flagged as a large rewrite of the evidence it claims to rest on.
 REWRITE_THRESHOLD = 0.25
