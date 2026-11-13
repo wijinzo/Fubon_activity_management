@@ -241,7 +241,7 @@ function deskCaretOffset(prose){
   const r=document.createRange();r.setStart(prose,0);const end=sel.getRangeAt(0);r.setEnd(end.endContainer,end.endOffset);
   const box=document.createElement('div');box.appendChild(r.cloneContents());return deskSerialize(box).length;
 }
-const DESK_KINDS=[[k=>k.startsWith('audio:'),'ai.pop.audio','錄音逐字稿'],[k=>k.startsWith('stats:'),'ai.pop.stats','問卷'],[k=>/^(response|survey):/.test(k),'ai.pop.answer','問卷'],[k=>k.startsWith('summary:'),'ai.pop.summary','問卷'],[k=>k.startsWith('file:'),'ai.pop.document','文件資料'],[k=>k.startsWith('attendance:'),'ai.pop.attendance','出席紀錄']];
+const DESK_KINDS=[[k=>k.startsWith('audio:'),'ai.pop.audio','錄音逐字稿'],[k=>k.startsWith('stats:'),'ai.pop.stats','問卷'],[k=>/^(response|survey):/.test(k),'ai.pop.answer','問卷'],[k=>k.startsWith('summary:activity:'),'ai.pop.summary','活動紀錄'],[k=>k.startsWith('summary:'),'ai.pop.summary','問卷'],[k=>k.startsWith('file:'),'ai.pop.document','文件資料'],[k=>k.startsWith('attendance:'),'ai.pop.attendance','出席紀錄']];
 function deskKind(s){return DESK_KINDS.find(([test])=>test(s.key||''))||[null,'ai.pop.record','活動紀錄'];}
 // The real evaluation method from the cited source kinds (report text, Traditional Chinese like the AI output).
 function deskMethod(editor){return [...new Set(deskKeys(editor).map(k=>deskKind(editor.selected.get(k)||{key:k})[2]))].join('、');}
@@ -259,12 +259,22 @@ function deskChecksHtml(checks){
   return flagged.length?`<ul class="desk-checks">${flagged.map(([c,i])=>`<li><button type="button" class="text-link" data-desk-open="${i}">${t('desk.check_item',{n:i+1})}</button> ${esc(c.messages[0])}${c.fixes.length?` <span class="badge green">${t('desk.fix.available')}</span>`:''}</li>`).join('')}</ul>`:'';
 }
 // Contradictions the AI reported between pieces of evidence (it must not silently pick one side).
-function deskAiConflictsHtml(editor){
-  const list=aiRecord(editor)?.ai_draft?.conflicts||[],keys=deskKeys(editor);
-  if(!list.length)return '';
-  const ref=k=>{const n=keys.indexOf(k)+1,s=editor.sources.find(x=>x.key===k)||editor.selected.get(k);return n?`<span class="cite-chip" data-cite-key="${esc(k)}" role="button" tabindex="0">${n}</span>`:`<button type="button" class="text-link" data-cite-key="${esc(k)}">${esc(s?.location||s?.title||k)}</button>`;};
-  return `<div class="desk-ai-conflicts"><strong>${t('desk.ai_conflicts')}</strong><ul>${list.map(c=>`<li>${esc(c.description)} ${c.keys.map(ref).join(' ')}</li>`).join('')}</ul><p class="helper">${t('desk.ai_conflicts_help')}</p></div>`;
+// Contradictions around this draft: (a) open data conflicts (program rules, conflicts.py) that touch a cited source —
+// reliable, no AI needed; (b) contradictions the AI itself reported. The AI must not silently pick one side.
+function deskOpenConflicts(editor){
+  const cited=deskKeys(editor).map(k=>editor.selected.get(k)||editor.sources.find(s=>s.key===k)).filter(Boolean);
+  const records=new Set(cited.filter(s=>s.key.startsWith('record:')).map(s=>s.key.slice(7))),files=new Set(cited.map(s=>s.file_id).filter(Boolean));
+  // Program summaries (summary:<file|activity>:<category>) stand for every record of that category they add up.
+  for(const s of cited){const m=/^summary:([^:]+):(\w+)$/.exec(s.key);if(m)activity.records.filter(r=>r.category===m[2]&&(m[1]==='activity'?!r.source?.file_id:r.source?.file_id===m[1])).forEach(r=>records.add(r.id));}
+  return (activity.conflicts||[]).filter(c=>c.open&&c.items.some(i=>(i.ref.record_id&&records.has(i.ref.record_id))||(i.ref.clue_id&&i.file_id&&files.has(i.file_id))));
 }
+function deskAiConflictsHtml(editor){
+  const reported=aiRecord(editor)?.ai_draft?.conflicts||[],open=deskOpenConflicts(editor),keys=deskKeys(editor);
+  if(!reported.length&&!open.length)return '';
+  const ref=k=>{const n=keys.indexOf(k)+1,s=editor.sources.find(x=>x.key===k)||editor.selected.get(k);return n?`<span class="cite-chip" data-cite-key="${esc(k)}" role="button" tabindex="0">${n}</span>`:`<button type="button" class="text-link" data-cite-key="${esc(k)}">${esc(s?.location||s?.title||k)}</button>`;};
+  return `<div class="desk-ai-conflicts">${open.length?`<strong>${t('desk.open_conflicts',{n:open.length})}</strong><ul>${open.map(c=>`<li>${esc(c.message)}</li>`).join('')}</ul><a class="text-link" href="#activity/${activity.id}/review" data-desk-review>${t('slide.go_review')}</a>`:''}${reported.length?`<strong>${t('desk.ai_conflicts')}</strong><ul>${reported.map(c=>`<li>${esc(c.description)} ${c.keys.map(ref).join(' ')}</li>`).join('')}</ul>`:''}<p class="helper">${t('desk.ai_conflicts_help')}</p></div>`;
+}
+document.addEventListener('click',e=>{if(e.target.closest('[data-desk-review]'))reviewQueue='conflict';},true);
 function deskPaintActions(editor){
   const save=$('#desk-save'),conf=$('.impact-desk-bar [data-impact="confirm"]');
   if(save)save.classList.toggle('primary',editor.dirty||!editor.id);

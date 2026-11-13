@@ -459,7 +459,7 @@ RULES = """證據說明：
 4. 引用填答者原話時用「」，「」內的文字必須與證據完全相同。
 5. 意向或打算（例如「想再參加」「接下來想做」）只是填答者自述，不可寫成已發生的行為改變；活動當下的自評也不代表長期改變。證據限制寫在 limitations。
 6. 使用繁體中文（臺灣用語）。heading 不超過 20 字，像範例一樣是一個成果短語。
-7. 證據互相矛盾時（例如不同來源給的人數、日期、時數或說法不同），不可只挑其中一個：在句子中並列兩種說法並各自引用，或寫進 limitations；並在 conflicts 列出（description 簡述矛盾，evidence 列出相關的 S 編號）。沒有矛盾就回傳空陣列。
+7. 證據互相矛盾時（例如不同來源給的人數、日期、時數或說法不同），不可只挑其中一個，也不可自行解釋成兩者都成立：在句子中並列兩種說法並各自引用，或寫進 limitations。只要不同來源的同類數字不一樣，就必須在 conflicts 列出（description 簡述矛盾，evidence 列出相關的 S 編號），即使你已寫進 limitations。沒有矛盾才回傳空陣列。
 7. text 中不要寫證據編號（編號只放在 evidence）；basis 不要加「」。不要用「顯著」「大幅」「明顯」等證據無法支持的程度詞；自評結果寫成「填答者表示／自評」。"""
 
 DRAFT_SYSTEM = ("你是基金會專案的社會影響（Impact）報告撰寫助理。請只依據提供的「證據」，針對指定主題撰寫一則衝擊草稿，供人工審閱。\n\n"
@@ -749,7 +749,8 @@ METHOD_NAMES = (("answer", "問卷"), ("statistics", "問卷"), ("summary", "問
 def evaluation_method(keys, current):
     """The real evaluation method, from the kinds of the cited sources (e.g. "問卷、錄音逐字稿").
     Which model wrote the draft is kept in ai_draft, not in this report field."""
-    kinds = {unit_kind(current[k]) for k in keys if k in current}
+    # Activity-record summaries (summary:activity:…) come from activity records, not from a questionnaire.
+    kinds = {"record" if k.startswith("summary:activity:") else unit_kind(current[k]) for k in keys if k in current}
     return "、".join(dict.fromkeys(name for kind, name in METHOD_NAMES if kind in kinds))
 
 

@@ -842,6 +842,7 @@ const MESSAGES = {
   'flow.model': ['Model: {model}', '模型：{model}'],
   'ai.topics.next': ['Next: what will be sent', '下一步：確認要送出的資料'],
   'ai.topics.edit_words': ['Edit keywords', '編輯關鍵詞'],
+  'desk.open_conflicts': [{one: '{n} open data conflict touches the sources of this draft', other: '{n} open data conflicts touch the sources of this draft'}, '這則草稿引用的來源有 {n} 筆資料矛盾還沒處理'],
   'desk.ai_conflicts': ['The AI found sources that disagree', 'AI 發現來源說法互相矛盾'],
   'desk.ai_conflicts_help': ['Check both sources and decide what the text should say; also see Review › Data conflicts.', '請點開兩邊的來源確認內文該怎麼寫；也可以到「審核 › 資料矛盾」處理。'],
   'imp.list.new': ['New Impact draft', '新增衝擊草稿'],
