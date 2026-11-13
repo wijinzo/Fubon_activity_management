@@ -365,6 +365,12 @@ activity edits. The server has one shared login, so who made a change is not rec
 drawer (「修改紀錄」) and in Review › Change history (latest 500 events, filter by kind, including deleted items).
 The Data tab is labelled 「SROI 項目」 / "SROI items" so it is not read as raw data.
 
+**Trash.** 「移到垃圾桶」 on an activity sets `activities.deleted_at`; the activity leaves the lists but keeps all its
+content and change history, and can be restored (`POST /api/activities/{id}/trash|restore`, both logged). The Trash
+page (`#trash`, `GET /api/activities?trash=1`) lists trashed activities; 「永久刪除」 (`DELETE /api/activities/{id}`,
+only for trashed activities) removes originals, records, preparations, drafts, clues, slide edits, conflict decisions,
+AI run logs and change history, and keeps one line (name, counts, time) in `activity_deletions`, shown on the Trash page.
+
 ## 7b Data conflicts and clues
 
 **Conflicts** (`conflicts.py`, computed on every activity read as `activity.conflicts`, `summary.open_conflicts`):

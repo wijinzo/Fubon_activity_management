@@ -123,6 +123,10 @@ def init_db():
             db.execute("ALTER TABLE review_events ADD COLUMN entity TEXT NOT NULL DEFAULT 'record'")
             db.execute("ALTER TABLE review_events ADD COLUMN label TEXT NOT NULL DEFAULT ''")
         columns = {row[1] for row in db.execute("PRAGMA table_info(activities)")}
+        if "deleted_at" not in columns:  # trash: '' = active, otherwise when it was moved to the trash
+            db.execute("ALTER TABLE activities ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''")
+        db.execute("CREATE TABLE IF NOT EXISTS activity_deletions (id INTEGER PRIMARY KEY, activity_id TEXT NOT NULL, "
+                   "activity_name TEXT NOT NULL, summary_json TEXT NOT NULL, deleted_at TEXT NOT NULL)")
         for column in ("organization_name", "reporting_period", "project_id"):
             if column not in columns:
                 db.execute(f"ALTER TABLE activities ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
@@ -223,8 +227,9 @@ def save_project_fields(db, project_id, items):
     db.executemany("INSERT INTO project_fields(project_id,category,key,label,field_type,position) VALUES (?,?,?,?,?,?)", rows)
 
 
-def activity_rows(db, project_id=None):
-    where, params = ("WHERE a.project_id=?", (project_id,)) if project_id is not None else ("", ())
+def activity_rows(db, project_id=None, trashed=False):
+    where, params = ("WHERE a.project_id=?", (project_id,)) if project_id is not None else ("WHERE 1=1", ())
+    where += " AND a.deleted_at!=''" if trashed else " AND a.deleted_at=''"
     rows = db.execute(f'''SELECT a.*, (SELECT COUNT(*) FROM records r WHERE r.activity_id=a.id) AS record_count,
       (SELECT COUNT(*) FROM records r WHERE r.activity_id=a.id AND r.review_status='pending_review') AS pending_count
       FROM activities a {where} ORDER BY updated_at DESC''', params)
@@ -500,6 +505,29 @@ def preview_payload(db, file):
             "reason_labels": {reason: localization.reason_label(reason) for reason in sheet_review.EXCLUDE_REASONS}}
 
 
+def delete_activity(db, activity):
+    """Permanent delete of a trashed activity: originals, records, preparations, drafts, clues, slide edits,
+    conflict decisions, AI run logs and its change history. One line stays in activity_deletions."""
+    aid = activity["id"]
+    summary = {"records": len(activity["records"]), "files": [f["name"] for f in activity["files"]],
+               "project": (activity.get("project") or {}).get("name") or activity.get("project_name") or "",
+               "trashed_at": activity.get("deleted_at")}
+    for file in [dict(r) for r in db.execute("SELECT * FROM files WHERE activity_id=?", (aid,))]:
+        delete_file(db, file)
+    ids = [r["id"] for r in db.execute("SELECT id FROM records WHERE activity_id=?", (aid,))]
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        marks = ",".join("?" for _ in chunk)
+        for table in ("evidence_links", "review_decisions", "impact_drafts", "impact_ai_drafts"):
+            db.execute(f"DELETE FROM {table} WHERE record_id IN ({marks})", chunk)
+    for table in ("records", "review_events", "impact_ai_runs", "slide_edits", "conflict_decisions", "clues"):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+            db.execute(f"DELETE FROM {table} WHERE activity_id=?", (aid,))
+    db.execute("DELETE FROM activities WHERE id=?", (aid,))
+    db.execute("INSERT INTO activity_deletions(activity_id,activity_name,summary_json,deleted_at) VALUES (?,?,?,?)",
+               (aid, activity["activity_name"], json.dumps(summary, ensure_ascii=False), now()))
+
+
 def file_deletion_impact(db, file):
     """What deleting one evidence file removes or changes. Counts only; no cell values."""
     activity = get_activity(db, file["activity_id"])
@@ -597,6 +625,12 @@ def dispatch(method, path, body, query=None):
         slide_result = slide_report.dispatch(db, method, path, body, query, sys.modules[__name__])
         if slide_result is not None:
             return slide_result
+        if path == "/api/activities" and method == "GET" and query.get("trash"):
+            rows = activity_rows(db, trashed=True)
+            for row in rows:
+                row.pop("_detail")
+            deletions = [{**dict(r), "summary": json.loads(r["summary_json"])} for r in db.execute("SELECT * FROM activity_deletions ORDER BY id DESC LIMIT 100")]
+            return {"activities": rows, "deletions": deletions}
         if path == "/api/activities" and method == "GET":
             rows = activity_rows(db, query.get("project_id"))
             for row in rows:
@@ -689,6 +723,21 @@ def dispatch(method, path, body, query=None):
                 record_event(db, aid, rid, action, details, label=old.get("title", ""))
             db.execute("UPDATE activities SET updated_at=? WHERE id=?", (timestamp, aid))
             return get_activity(db, aid)
+        match = re.fullmatch(r"/api/activities/(act_[a-f0-9]+)/(trash|restore)", path)
+        if match and method == "POST":
+            aid, action = match.groups()
+            activity = get_activity(db, aid)
+            db.execute("UPDATE activities SET deleted_at=? WHERE id=?", (now() if action == "trash" else "", aid))
+            record_event(db, aid, aid, "activity_" + ("trashed" if action == "trash" else "restored"),
+                         {"records": len(activity["records"]), "files": len(activity["files"])}, entity="activity", label=activity["activity_name"])
+            return get_activity(db, aid)
+        match = re.fullmatch(r"/api/activities/(act_[a-f0-9]+)", path)
+        if match and method == "DELETE":
+            activity = get_activity(db, match[1])
+            if not activity.get("deleted_at"):
+                raise RequestError("err.activity_not_in_trash")
+            delete_activity(db, activity)
+            return {"deleted": activity["id"]}
         match = re.fullmatch(r"/api/activities/(act_[a-f0-9]+)(?:/(records|files|report|export))?", path)
         if match:
             aid, action = match.groups()

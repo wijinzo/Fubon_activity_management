@@ -58,3 +58,26 @@ class ChangeHistoryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TrashTests(unittest.TestCase):
+    setUp, tearDown, call, new_activity = (test_app.AppTests.setUp, test_app.AppTests.tearDown,
+                                           test_app.AppTests.call, test_app.AppTests.new_activity)
+
+    def test_trash_restore_and_permanent_delete(self):
+        aid = self.new_activity()
+        self.call(f"/api/activities/{aid}/records", "POST", {"category": "outputs", "title": "場次", "fields": {"participant_count": 5}})
+        self.assertTrue(self.call(f"/api/activities/{aid}", "DELETE")["status"].startswith("400"))  # must be in the trash first
+        self.call(f"/api/activities/{aid}/trash", "POST", {})
+        self.assertEqual(self.call("/api/activities")["json"], [])
+        trash = self.call("/api/activities?trash=1")["json"]
+        self.assertEqual([a["id"] for a in trash["activities"]], [aid])
+        restored = self.call(f"/api/activities/{aid}/restore", "POST", {})["json"]
+        self.assertEqual(restored["deleted_at"], "")
+        self.assertEqual([e["action"] for e in restored["change_log"][:2]], ["activity_restored", "activity_trashed"])
+        self.assertEqual(len(restored["records"]), 1)  # nothing lost
+        self.call(f"/api/activities/{aid}/trash", "POST", {})
+        self.assertEqual(self.call(f"/api/activities/{aid}", "DELETE")["json"], {"deleted": aid})
+        self.assertTrue(self.call(f"/api/activities/{aid}")["status"].startswith("404"))
+        log = self.call("/api/activities?trash=1")["json"]["deletions"]
+        self.assertEqual((log[0]["activity_id"], log[0]["summary"]["records"]), (aid, 1))
