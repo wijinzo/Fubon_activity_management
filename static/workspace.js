@@ -143,9 +143,35 @@ function barChart(records,groupKey,valueKey) {
   const sorted=[...groups].sort((a,b)=>b[1]-a[1]).slice(0,8), max=Math.max(...sorted.map(([,v])=>v),1);
   return sorted.length?`<div class="bar-chart">${sorted.map(([key,value])=>`<div class="bar-row"><span>${esc(key)}</span><div class="bar-track"><div style="width:${100*value/max}%"></div></div><strong>${fmt(value)}</strong></div>`).join('')}</div><p class="section-note">${overviewScope==='all'?t('ws.all_active_records'):t('ws.confirmed_records_only')} · ${label(valueKey)}${groups.size>8?` · ${t('ws.top_8_groups')}`:''}</p>`:`<p class="chart-empty">${t('ws.no_numeric_data')}</p>`;
 }
+// Data conflicts (server: conflicts.py). Values are shown side by side with their sources; a person adopts one,
+// edits the data, or says both are right with a note. Every decision can be undone.
+const conflictKinds={value:'conflict.kind.value',logic:'conflict.kind.logic',name:'conflict.kind.name',approx:'conflict.kind.approx'};
+function conflictItem(c,item,i){
+  const record=item.ref.record_id?activity.records.find(r=>r.id===item.ref.record_id):null,adopted=c.decision?.decision==='adopt'&&c.decision.choice===i,dropped=c.decision?.decision==='adopt'&&c.decision.choice!==i;
+  const view=record?`<button type="button" class="btn small" data-work="detail" data-id="${record.id}">${t('conflict.view_source')}</button>`:item.file_id?`<button type="button" class="btn small" data-work="evidence-detail" data-id="${item.file_id}">${t('conflict.view_source')}</button>`:'';
+  return `<div class="conflict-item ${adopted?'adopted':''} ${dropped?'dropped':''}"><div class="conflict-value">${esc(item.value||'—')}${item.approx?`<span class="badge outline">${t('conflict.approximate')}</span>`:''}${adopted?`<span class="badge green">${t('conflict.adopted')}</span>`:''}${dropped?`<span class="badge">${t('conflict.not_adopted')}</span>`:''}</div><div class="conflict-src"><strong>${esc(item.ref.clue_id?t('conflict.from_clue'):item.title)}</strong>${item.location?`<span>${esc(item.location)}</span>`:''}${item.quote?`<q>${esc(item.quote)}</q>`:''}</div><div class="actions">${view}${c.open?`<button type="button" class="btn small" data-conflict-adopt="${c.key}" data-choice="${i}">${t('conflict.adopt')}</button>`:''}${record&&c.kind!=='approx'?`<button type="button" class="btn small" data-action="edit-record" data-id="${record.id}">${t('conflict.edit_data')}</button>`:''}</div></div>`;
+}
+function conflictCard(c){
+  const d=c.decision;
+  const footer=c.kind==='approx'?`<p class="helper">${t('conflict.approx_help')}</p>`:c.open?`<div class="conflict-both"><input type="text" maxlength="500" data-conflict-note="${c.key}" placeholder="${t('conflict.note_placeholder')}" aria-label="${t('conflict.note_placeholder')}"><button type="button" class="btn small" data-conflict-both="${c.key}">${t('conflict.both_right')}</button></div>`
+    :`<div class="conflict-decided">${d.decision==='both'?`<span class="badge green">${t('conflict.both_right')}</span><input type="text" maxlength="500" data-conflict-note="${c.key}" value="${esc(d.note||'')}" aria-label="${t('conflict.note_placeholder')}"><button type="button" class="btn small" data-conflict-both="${c.key}">${t('conflict.update_note')}</button>`:`<span class="muted">${t('conflict.decided_at',{time:esc(fmtDateTime(d.updated_at))})}</span>`}<button type="button" class="btn small" data-conflict-undo="${c.key}">${t('conflict.undo')}</button></div>`;
+  return `<article class="conflict-card ${c.open?'open':'closed'} kind-${c.kind}"><header><span class="badge ${c.open?'amber':''}">${t(conflictKinds[c.kind])}</span><strong>${esc(c.message)}</strong></header><div class="conflict-items">${c.items.map((item,i)=>conflictItem(c,item,i)).join('')}</div>${footer}</article>`;
+}
+function conflictsPanel(){
+  const list=[...(activity.conflicts||[])].sort((a,b)=>(b.open-a.open)||((a.kind==='approx')-(b.kind==='approx')));
+  return list.length?`<p class="helper conflict-intro">${t('conflict.intro')}</p><div class="conflict-list">${list.map(conflictCard).join('')}</div>`:empty(t('conflict.none_title'),t('conflict.none_text'));
+}
+document.addEventListener('click',async e=>{
+  const adopt=e.target.closest('[data-conflict-adopt]'),both=e.target.closest('[data-conflict-both]'),undo=e.target.closest('[data-conflict-undo]');
+  const button=adopt||both||undo;if(!button)return;
+  const key=button.dataset.conflictAdopt||button.dataset.conflictBoth||button.dataset.conflictUndo;
+  const body=adopt?{key,decision:'adopt',choice:Number(adopt.dataset.choice)}:both?{key,decision:'both',note:document.querySelector(`[data-conflict-note="${key}"]`)?.value||''}:{key,decision:null};
+  setButtonBusy(button,true);
+  try{activity=await api(`/activities/${activity.id}/conflicts`,'PATCH',body);renderWorkspace();}catch(error){toast(error.message);if(button.isConnected)setButtonBusy(button,false);}
+});
 function reviewPanel() {
   const queues=[['pending','label.pending_review'],['missing','ws.queue_missing'],['duplicate','ws.queue_duplicate'],['conflict','ws.queue_conflict'],['ai','ws.queue_ai'],['inferred','ws.queue_inferred'],['suggestion','ws.queue_suggestion'],['evidence','ws.queue_evidence']];
-  return `<div class="review-layout"><aside class="panel queue-list"><h2>${t('ws.review_queues')}</h2>${queues.map(([key,title])=>{const count=scopeRecords().filter(r=>key==='pending'?r.review_status==='pending_review':r.issues?.some(i=>i.kind===key)).length;return `<button class="queue ${reviewQueue===key?'active':''}" data-work="queue" data-value="${key}" aria-pressed="${reviewQueue===key}"><span>${t(title)}</span><span>${count}</span></button>`;}).join('')}<div class="queue-divider"></div><a class="queue" href="#activity/${activity.id}/evidence"><span>${t('ws.import_issues')}</span><span>${activity.files.filter(f=>['error','no_records','awaiting_adapter','needs_setup'].includes(f.status)||f.warning).length}</span></a></aside><section class="panel"><div class="section-head review-title"><h2>${t(queues.find(([key])=>key===reviewQueue)?.[1]||'label.review')}</h2><span class="muted">${t('ws.hints_human')}</span></div>${dataBody()}</section></div>`;
+  return `<div class="review-layout"><aside class="panel queue-list"><h2>${t('ws.review_queues')}</h2>${queues.map(([key,title])=>{const count=key==='conflict'?(activity.summary.open_conflicts||0):scopeRecords().filter(r=>key==='pending'?r.review_status==='pending_review':r.issues?.some(i=>i.kind===key)).length;return `<button class="queue ${reviewQueue===key?'active':''}" data-work="queue" data-value="${key}" aria-pressed="${reviewQueue===key}"><span>${t(title)}</span><span>${count}</span></button>`;}).join('')}<div class="queue-divider"></div><a class="queue" href="#activity/${activity.id}/evidence"><span>${t('ws.import_issues')}</span><span>${activity.files.filter(f=>['error','no_records','awaiting_adapter','needs_setup'].includes(f.status)||f.warning).length}</span></a></aside><section class="panel"><div class="section-head review-title"><h2>${t(queues.find(([key])=>key===reviewQueue)?.[1]||'label.review')}</h2><span class="muted">${t('ws.hints_human')}</span></div>${reviewQueue==='conflict'?conflictsPanel():dataBody()}</section></div>`;
 }
 function evidencePanel() {
   const files=activity.files.filter(f=>f.name.toLowerCase().includes(evidenceQuery.toLowerCase()));
@@ -156,12 +182,13 @@ function evidencePanel() {
 let slideData=null,slideTimers={};
 function slideCellHtml(key){
   const c=slideData.cells[key];
-  return `<td><textarea data-slide-cell="${key}" class="${c.missing?'missing':''}" aria-label="${esc(slideData.headings[key])}" spellcheck="false">${esc(c.text)}</textarea><div class="slide-cell-foot" data-slide-foot="${key}">${c.edited?`<span class="badge outline">${t('slide.edited')}</span><button type="button" class="text-link" data-slide-reset="${key}">${t('slide.reset')}</button>`:`<span class="muted small">${t('slide.generated')}</span>`}</div></td>`;
+  return `<td>${c.conflicts.length?`<div class="slide-conflict" title="${esc(c.conflicts.join('\n'))}">⚠ ${t('slide.conflicts',{n:c.conflicts.length})}</div>`:''}<textarea data-slide-cell="${key}" class="${c.missing?'missing':''}" aria-label="${esc(slideData.headings[key])}" spellcheck="false">${esc(c.text)}</textarea><div class="slide-cell-foot" data-slide-foot="${key}">${c.edited?`<span class="badge outline">${t('slide.edited')}</span><button type="button" class="text-link" data-slide-reset="${key}">${t('slide.reset')}</button>`:`<span class="muted small">${t('slide.generated')}</span>`}</div></td>`;
 }
 function slidePanelHtml(){
   if(!slideData)return `<p class="muted">${t('common.loading')}</p>`;
   const missing=slideData.order.filter(k=>slideData.cells[k].missing).map(k=>slideData.headings[k]);
-  return `${missing.length?`<p class="slide-warning">${t('slide.missing',{cells:esc(missing.join('、'))})}</p>`:''}<div class="table-scroll"><table class="slide-table"><colgroup><col style="width:19%"><col style="width:22%"><col style="width:27%"><col style="width:32%"></colgroup><thead><tr>${slideData.order.map(k=>`<th>${esc(slideData.headings[k])}</th>`).join('')}</tr></thead><tbody><tr>${slideData.order.map(slideCellHtml).join('')}</tr></tbody></table></div>`;
+  const conflicts=slideData.order.flatMap(k=>slideData.cells[k].conflicts);
+  return `${missing.length?`<p class="slide-warning">${t('slide.missing',{cells:esc(missing.join('、'))})}</p>`:''}${conflicts.length?`<div class="slide-warning conflict"><strong>${t('slide.open_conflicts',{n:conflicts.length})}</strong><ul>${conflicts.map(m=>`<li>${esc(m)}</li>`).join('')}</ul><a class="text-link" href="#activity/${activity.id}/review" data-slide-review>${t('slide.go_review')}</a></div>`:''}<div class="table-scroll"><table class="slide-table"><colgroup><col style="width:19%"><col style="width:22%"><col style="width:27%"><col style="width:32%"></colgroup><thead><tr>${slideData.order.map(k=>`<th>${esc(slideData.headings[k])}</th>`).join('')}</tr></thead><tbody><tr>${slideData.order.map(slideCellHtml).join('')}</tr></tbody></table></div>`;
 }
 function slideFit(area){area.style.height='auto';area.style.height=area.scrollHeight+4+'px';}
 function paintSlide(){
@@ -187,7 +214,7 @@ function slideClipboardHtml(){
 }
 async function copySlide(){
   if(Object.keys(slideTimers).length)await Promise.all(Object.keys(slideTimers).map(k=>saveSlideCell(k,document.querySelector(`[data-slide-cell="${k}"]`).value)));
-  if(slideData.order.some(k=>slideData.cells[k].missing)&&!confirm(t('slide.missing_confirm')))return;
+  if(slideData.order.some(k=>slideData.cells[k].missing||slideData.cells[k].conflicts.length)&&!confirm(t('slide.missing_confirm')))return;
   const htmlText=slideClipboardHtml(),plain=slideData.order.map(k=>`${slideData.headings[k]}\n${slideData.cells[k].text}`).join('\n\n');
   try{await navigator.clipboard.write([new ClipboardItem({'text/html':new Blob([htmlText],{type:'text/html'}),'text/plain':new Blob([plain],{type:'text/plain'})})]);}
   catch{const box=document.createElement('div');box.innerHTML=htmlText;box.style.position='fixed';box.style.left='-9999px';document.body.appendChild(box);const range=document.createRange();range.selectNodeContents(box);const sel=getSelection();sel.removeAllRanges();sel.addRange(range);document.execCommand('copy');sel.removeAllRanges();box.remove();}
@@ -198,7 +225,8 @@ document.addEventListener('click',async e=>{
   if(reset){const key=reset.dataset.slideReset;clearTimeout(slideTimers[key]);delete slideTimers[key];slideData=await api(`/activities/${activity.id}/slide`,'PATCH',{cell:key,text:null});paintSlide();return;}
   if(e.target.closest('[data-slide="copy"]')){copySlide();return;}
   const download=e.target.closest('[data-slide="download"]');
-  if(download&&slideData?.order.some(k=>slideData.cells[k].missing)&&!confirm(t('slide.missing_confirm')))e.preventDefault();
+  if(download&&slideData?.order.some(k=>slideData.cells[k].missing||slideData.cells[k].conflicts.length)&&!confirm(t('slide.missing_confirm')))e.preventDefault();
+  if(e.target.closest('[data-slide-review]')){reviewQueue='conflict';}
 });
 function reportPanel() {
   slideData=null;setTimeout(loadSlide);

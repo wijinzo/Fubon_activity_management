@@ -41,7 +41,7 @@ prepareFile=function(file){
     const rows=[...modal.querySelectorAll('[data-segment]')].map(row=>({start:Number(row.dataset.start),end:Number(row.dataset.end),text:row.querySelector('[data-segment-text]').value}));
     const payload={text:rows.length?'':$('#prep-text')?.value||'',location:$('#prep-location').value,attendance_rows:[],survey_rows:[],transcript_segments:rows};
     if(status==='confirmed'&&!confirm(t('audio.confirm_listened')))return;
-    await formSubmit(e.target,async()=>{activity=await api(`/files/${file.id}/preparation`,'PATCH',{purpose:'audio',payload,revision:p?.revision||0,review_status:status});preparationDirty=false;modal.close();renderWorkspace();toast(status==='confirmed'?t('audio.transcript_confirmed'):t('audio.transcript_saved'));});
+    await formSubmit(e.target,async()=>{activity=await api(`/files/${file.id}/preparation`,'PATCH',{purpose:'audio',payload,revision:p?.revision||0,review_status:status});preparationDirty=false;modal.close();renderWorkspace();toast(status==='confirmed'?t('audio.transcript_confirmed'):t('audio.transcript_saved'));if(status==='confirmed')extractClues(file.id,true);});
   };
 };
 document.addEventListener('click',async e=>{

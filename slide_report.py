@@ -179,13 +179,22 @@ def impact(activity):
 GENERATORS = {"stakeholders": stakeholders, "inputs": inputs, "outputs": outputs, "impact": impact}
 
 
+CONFLICT_CELLS = {"participant_count": "outputs", "activity_duration_hours": "outputs", "activity_date": "outputs", "mode": "outputs",
+                  "responses": "outputs", "personnel_count": "inputs", "working_hours": "inputs", "total_person_hours": "inputs",
+                  "name": "stakeholders"}
+
+
 def cells(db, activity):
     edits = {row["cell"]: row["text"] for row in db.execute("SELECT cell, text FROM slide_edits WHERE activity_id=?", (activity["id"],))}
     out = {}
     for cell in CELLS:
         generated = GENERATORS[cell](activity)
         text = edits.get(cell, generated)
-        out[cell] = {"text": text, "generated": generated, "edited": cell in edits, "missing": BLANK in text}
+        out[cell] = {"text": text, "generated": generated, "edited": cell in edits, "missing": BLANK in text, "conflicts": []}
+    # Open data conflicts (conflicts.py) that touch a cell's numbers or names are listed with it.
+    for conflict in activity.get("conflicts", []):
+        if conflict.get("open"):
+            out[CONFLICT_CELLS.get(conflict.get("field"), "outputs")]["conflicts"].append(conflict["message"])
     return out
 
 

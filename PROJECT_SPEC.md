@@ -352,6 +352,31 @@ The workbook view shows every row (1 … last row, 100 per page, "Go to row") an
 
 All three routes return the refreshed preview payload. Question types, rating scales, inferred values and attendance are not part of this checklist.
 
+## 7b Data conflicts and clues
+
+**Conflicts** (`conflicts.py`, computed on every activity read as `activity.conflicts`, `summary.open_conflicts`):
+program rules only. `value`: the same field has different values in records of the same activity / date / group
+(participant count, hours, people), or a clue differs from the records (attendance, hours, dates), or clues disagree
+on online / on site. `logic`: questionnaire responses > attendance; person-hours ≠ people × hours; a lecturer's hours >
+the activity's hours; questionnaire answered before the activity date; activity dates outside a parseable reporting
+period (two dates, or a year). `name`: two lecturer / organization names that differ in one character. A clue
+marked approximate within 10% of the records is `approx` (information, not open). The program never picks a value.
+Review › Data conflicts shows the values side by side with their sources; a person adopts one (the others are
+marked not adopted, nothing is deleted), edits the record, or marks both right with a note (editable later).
+Decisions (`conflict_decisions`) are keyed by the conflict's content (rule + item references + values): changed data
+produce a new open conflict, fixed data make it disappear; every decision can be undone.
+`PATCH /api/activities/{id}/conflicts` body `{key, decision: "adopt"|"both"|null, choice, note}`.
+
+**Clues** (`clues.py`, table `clues`): facts quoted from confirmed transcripts and prepared documents (not
+questionnaires, attendance sheets or open answers). `POST /api/files/{id}/clues` (also run automatically when the
+content is confirmed) sends the masked segments to the model for: participant counts with their measure
+(registration / attendance / online / responses), dates (YYYY-MM-DD only when the year is stated), sessions, hours,
+staff counts and hours, online / on site, person and organization names. A clue is kept only when its quote is in
+its segment and, for numbers and names, the value is in the quote. Clues belong to one preparation revision and are
+hidden when the content changes or is un-confirmed. The Evidence drawer lists them; a registration / attendance /
+online count can become a pending Outputs record (`POST /api/clues/{id}/record`) that keeps the quote. Each
+extraction is logged in `impact_ai_runs` (kind `clues`). The slide table marks cells touched by open conflicts.
+
 ## 8 Report and export
 
 **Slide table** (`slide_report.py`, Report tab, top): the client's one-slide summary of one activity — one table, four

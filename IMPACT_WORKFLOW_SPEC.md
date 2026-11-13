@@ -225,6 +225,10 @@ citation at the last cursor position. Evaluation method holds the real method (d
 kinds, e.g. 問卷、錄音逐字稿); the AI model stays in `ai_draft`. The evidence-reference field is generated from
 the citations on save and not shown. At most 100 sources can be saved per draft.
 
+Contradicting evidence (prompt v4): the model must not pick one side; it states both with citations or writes the
+contradiction into limitations, and lists it in `conflicts` (description + S labels). Entries without a real S label
+are dropped; the rest are stored in `ai_draft.conflicts` and shown on the desk with the cited sources.
+
 Draft with AI: topics dialog → full-width "確認要送出的資料" page (back button to the topics) where the person ticks
 files or columns; nothing is ticked automatically. Drafting with AI starts only from the Impact tab and always
 creates new drafts; it never overwrites an open draft (the desk has no AI button).

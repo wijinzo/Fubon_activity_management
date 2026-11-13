@@ -21,6 +21,8 @@ from workspace import enrich_activity
 import impact_workflow
 import impact_ai
 import slide_report
+import conflicts
+import clues
 import sheet_review
 
 ROOT = Path(__file__).resolve().parent
@@ -113,6 +115,8 @@ def init_db():
         impact_workflow.init_db(db)
         impact_ai.init_db(db)
         slide_report.init_db(db)
+        conflicts.init_db(db)
+        clues.init_db(db)
         columns = {row[1] for row in db.execute("PRAGMA table_info(activities)")}
         for column in ("organization_name", "reporting_period", "project_id"):
             if column not in columns:
@@ -323,7 +327,11 @@ def get_activity(db, activity_id):
     result["project"] = dict(project) if project else None
     result["custom_fields"] = project_fields(db, result["project_id"]) if project else []
     result["field_labels"] = {f["key"]: f["label"] for f in result["custom_fields"]}
-    return enrich_activity(impact_ai.enrich(db, impact_workflow.enrich(db, result)))
+    activity = enrich_activity(impact_ai.enrich(db, impact_workflow.enrich(db, result)))
+    activity["clues"] = clues.current(db, activity_id)
+    activity["conflicts"] = conflicts.compute(db, activity)
+    activity["summary"]["open_conflicts"] = sum(c["open"] for c in activity["conflicts"])
+    return activity
 
 
 def record_event(db, activity_id, record_id, action):
@@ -534,10 +542,16 @@ def dispatch(method, path, body, query=None):
     ai_result = impact_ai.dispatch(method, path, body, sys.modules[__name__])
     if ai_result is not None:
         return ai_result
+    clue_result = clues.dispatch(method, path, body, sys.modules[__name__])
+    if clue_result is not None:
+        return clue_result
     with connect() as db:
         workflow_result = impact_workflow.dispatch(db, method, path, body, sys.modules[__name__])
         if workflow_result is not None:
             return workflow_result
+        conflict_result = conflicts.dispatch(db, method, path, body, sys.modules[__name__])
+        if conflict_result is not None:
+            return conflict_result
         slide_result = slide_report.dispatch(db, method, path, body, query, sys.modules[__name__])
         if slide_result is not None:
             return slide_result

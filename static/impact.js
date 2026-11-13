@@ -107,7 +107,7 @@ function prepareFile(file){
   $('#preparation-form').onsubmit=async e=>{
     e.preventDefault();const status=e.submitter?.hasAttribute('data-prep-confirm')?'confirmed':'pending_review';
     const payload={text:$('#prep-text').value,location:$('#prep-location').value,attendance_rows:collectAttendance(),survey_rows:[...modal.querySelectorAll('[data-survey-row]')].map(row=>({question:row.querySelector('[data-question]').value,answer:row.querySelector('[data-answer]').value,response_ref:row.querySelector('[data-response-ref]').value}))};
-    await formSubmit(e.target,async()=>{activity=await api(`/files/${file.id}/preparation`,'PATCH',{purpose,payload,revision:p?.revision||0,review_status:status});preparationDirty=false;modal.close();renderWorkspace();toast(status==='confirmed'?t('imp.prep.toast_confirmed'):t('imp.prep.toast_saved'));});
+    await formSubmit(e.target,async()=>{activity=await api(`/files/${file.id}/preparation`,'PATCH',{purpose,payload,revision:p?.revision||0,review_status:status});preparationDirty=false;modal.close();renderWorkspace();toast(status==='confirmed'?t('imp.prep.toast_confirmed'):t('imp.prep.toast_saved'));if(status==='confirmed')extractClues(file.id,true);});
   };
 }
 
@@ -258,6 +258,13 @@ function deskChecksHtml(checks){
   const flagged=checks.map((c,i)=>[c,i]).filter(([c])=>c.messages.length);
   return flagged.length?`<ul class="desk-checks">${flagged.map(([c,i])=>`<li><button type="button" class="text-link" data-desk-open="${i}">${t('desk.check_item',{n:i+1})}</button> ${esc(c.messages[0])}${c.fixes.length?` <span class="badge green">${t('desk.fix.available')}</span>`:''}</li>`).join('')}</ul>`:'';
 }
+// Contradictions the AI reported between pieces of evidence (it must not silently pick one side).
+function deskAiConflictsHtml(editor){
+  const list=aiRecord(editor)?.ai_draft?.conflicts||[],keys=deskKeys(editor);
+  if(!list.length)return '';
+  const ref=k=>{const n=keys.indexOf(k)+1,s=editor.sources.find(x=>x.key===k)||editor.selected.get(k);return n?`<span class="cite-chip" data-cite-key="${esc(k)}" role="button" tabindex="0">${n}</span>`:`<button type="button" class="text-link" data-cite-key="${esc(k)}">${esc(s?.location||s?.title||k)}</button>`;};
+  return `<div class="desk-ai-conflicts"><strong>${t('desk.ai_conflicts')}</strong><ul>${list.map(c=>`<li>${esc(c.description)} ${c.keys.map(ref).join(' ')}</li>`).join('')}</ul><p class="helper">${t('desk.ai_conflicts_help')}</p></div>`;
+}
 function deskPaintActions(editor){
   const save=$('#desk-save'),conf=$('.impact-desk-bar [data-impact="confirm"]');
   if(save)save.classList.toggle('primary',editor.dirty||!editor.id);
@@ -268,6 +275,7 @@ function deskRefresh(editor){
   const prose=$('#impact-prose');if(prose)prose.innerHTML=deskProseHtml(editor,checks);
   const panel=$('#impact-cited');if(panel)panel.innerHTML=deskCitedHtml(editor);
   const list=$('#desk-checks');if(list)list.innerHTML=deskChecksHtml(checks);
+  const found=$('#desk-ai-conflicts');if(found)found.innerHTML=deskAiConflictsHtml(editor);
   const count=$('#desk-check-count'),n=checks.filter(c=>c.messages.length).length;if(count){count.hidden=!n;count.textContent=t('ai.view.to_check',{n});}
   paintImpactSaveState();deskPaintActions(editor);
 }
@@ -318,7 +326,7 @@ function impactEditorPanel(editor){
   if(/^AI (草稿|整合)（/.test(editor.fields.evaluation_method||''))editor.fields.evaluation_method=deskMethod(editor);
   const badges=[ai?`<span class="badge ${ai.kind==='final'?'green':'outline'}">${ai.kind==='final'?t('ai.kind_final'):t('ai.kind_topic')}</span>`:'',ai?.topic&&ai.kind!=='final'?`<span class="badge outline">${t('ai.view.topic',{topic:esc(ai.topic)})}</span>`:'',record?.review_status==='integrated'?`<span class="badge">${t('label.integrated')}</span>`:'',`<span class="badge amber" id="desk-check-count" hidden></span>`,record?.citations_stale?`<span class="badge amber">${t('imp.list.sources_changed')}</span>`:''].join('');
   const area=(id,key,rows)=>`<textarea id="${id}" rows="${rows}" maxlength="10000">${esc(editor.fields[key]||'')}</textarea>`;
-  return `${impactDeskBar(editor)}<div class="impact-editor"><section class="impact-writing"><div class="desk-meta">${badges}</div><form id="impact-form"><label for="impact-title">${t('desk.title')}</label><input id="impact-title" maxlength="180" required value="${esc(editor.title)}"><label id="impact-prose-label" for="impact-prose">${t('desk.content')} <span class="helper inline">${t('desk.content_help')}</span></label><div id="impact-prose" class="desk-prose" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="impact-prose-label" spellcheck="false"></div><div id="desk-checks"></div><label for="impact-results">${t('label.quantitative_results')}</label>${area('impact-results','quantitative_results',2)}<label for="impact-method">${t('label.evaluation_method')}</label><input id="impact-method" maxlength="500" placeholder="${t('desk.method_placeholder')}" value="${esc(editor.fields.evaluation_method||'')}"><label for="impact-limitations">${t('label.limitations')}</label>${area('impact-limitations','limitations',2)}<p id="impact-error" class="form-error" role="alert"></p></form>${ai?.dropped?.length?`<p class="helper">${t('ai.view.dropped',{n:ai.dropped.length})}</p>`:''}</section><aside class="impact-evidence" id="impact-cited"></aside></div>`;
+  return `${impactDeskBar(editor)}<div class="impact-editor"><section class="impact-writing"><div class="desk-meta">${badges}</div><form id="impact-form"><label for="impact-title">${t('desk.title')}</label><input id="impact-title" maxlength="180" required value="${esc(editor.title)}"><label id="impact-prose-label" for="impact-prose">${t('desk.content')} <span class="helper inline">${t('desk.content_help')}</span></label><div id="impact-prose" class="desk-prose" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="impact-prose-label" spellcheck="false"></div><div id="desk-checks"></div><div id="desk-ai-conflicts"></div><label for="impact-results">${t('label.quantitative_results')}</label>${area('impact-results','quantitative_results',2)}<label for="impact-method">${t('label.evaluation_method')}</label><input id="impact-method" maxlength="500" placeholder="${t('desk.method_placeholder')}" value="${esc(editor.fields.evaluation_method||'')}"><label for="impact-limitations">${t('label.limitations')}</label>${area('impact-limitations','limitations',2)}<p id="impact-error" class="form-error" role="alert"></p></form>${ai?.dropped?.length?`<p class="helper">${t('ai.view.dropped',{n:ai.dropped.length})}</p>`:''}</section><aside class="impact-evidence" id="impact-cited"></aside></div>`;
 }
 async function openImpact(record=null,{push=true}={}){
   const existing=activeImpactEditor();
@@ -584,9 +592,10 @@ document.addEventListener('click',e=>{
     if(e.target.closest('[data-work]'))setTimeout(closeAiPopover);
     return;
   }
-  const chip=e.target.closest('#impact-prose [data-cite-n],#impact-cited [data-cite-key]'),sentenceEl=e.target.closest('#impact-prose [data-desk-s]'),open=e.target.closest('[data-desk-open]');
+  const chip=e.target.closest('#impact-prose [data-cite-n],#impact-cited [data-cite-key],#desk-ai-conflicts [data-cite-key]'),sentenceEl=e.target.closest('#impact-prose [data-desk-s]'),open=e.target.closest('[data-desk-open]');
   if(chip&&editor){
     const keys=deskKeys(editor),key=chip.dataset.citeKey||keys[Number(chip.dataset.citeN)-1],host=chip.closest('[data-desk-s]');
+    if(!editor.selected.get(key)&&!editor.sources.find(s=>s.key===key))return;
     const check=host?editor.checks[Number(host.dataset.deskS)]:editor.checks?.find(c=>c.cited.includes(key));
     showAiPopover(chip,citationPopover(editor,check?.ai||{},key,keys.indexOf(key)+1));return;
   }
@@ -757,5 +766,45 @@ document.addEventListener('click',async e=>{
     if(action==='example-delete'){if(!confirm(t('ai.ex.confirm_delete')))return;await aiExamples(await api(`/impact-examples/${id}`,'DELETE'));}
     if(action==='example-from-record'){setButtonBusy(button,true);await api('/impact-examples','POST',{record_id:activeImpactEditor().id});setButtonBusy(button,false);toast(t('ai.ex.added_library'));}
   }catch(error){const message=$('#form-error')||$('#impact-error');if(message)message.textContent=error.message;else toast(error.message);if(button.isConnected)setButtonBusy(button,false);}
+});
+
+// ---- Clues (server: clues.py): facts quoted from confirmed transcripts / documents, compared with the records.
+const clueTypes={participant_count:'clue.type.participant_count',date:'clue.type.date',sessions:'clue.type.sessions',duration_hours:'clue.type.duration_hours',staff_count:'clue.type.staff_count',staff_hours:'clue.type.staff_hours',mode:'clue.type.mode',person:'clue.type.person',organization:'clue.type.organization'};
+const clueMeasures={registration:'clue.measure.registration',attendance:'clue.measure.attendance',online:'clue.measure.online',responses:'clue.measure.responses'};
+const clueUnits={participant_count:'clue.unit.people',sessions:'clue.unit.sessions',duration_hours:'clue.unit.hours',staff_count:'clue.unit.people',staff_hours:'clue.unit.hours'};
+function clueValue(c){
+  if(c.type==='mode')return c.value_text==='online'?t('clue.mode.online'):t('clue.mode.onsite');
+  if(c.value!=null)return `${c.approx?t('clue.about'):''}${fmtNumber(c.value)} ${t(clueUnits[c.type])}`;
+  return c.value_text;
+}
+function canExtractClues(file){const p=file?.preparation;return !!(activity.ai_enabled&&p?.review_status==='confirmed'&&!['survey','attendance'].includes(filePurpose(file)));}
+function clueSection(file){
+  const list=(activity.clues||[]).filter(c=>c.file_id===file.id);
+  if(!list.length&&!canExtractClues(file))return '';
+  const item=c=>{const convertible=c.type==='participant_count'&&['attendance','online','registration'].includes(c.measure),made=c.record_id&&activity.records.some(r=>r.id===c.record_id);
+    return `<li><div class="clue-head"><span class="badge outline">${t(clueTypes[c.type])}${clueMeasures[c.measure]?` · ${t(clueMeasures[c.measure])}`:''}</span><strong>${esc(clueValue(c))}</strong></div><q>${esc(c.quote)}</q><small>${esc(c.location)}</small>${made?`<span class="muted small">${t('clue.made_record')}</span>`:convertible?`<button type="button" class="btn small" data-clue="record" data-id="${c.id}">${t('clue.to_record')}</button>`:''}</li>`;};
+  return `<section class="drawer-section clue-section"><div class="section-head"><h3>${t('clue.title')}</h3>${canExtractClues(file)?`<button type="button" class="btn small" data-clue="extract" data-id="${file.id}">${list.length?t('clue.re_extract'):t('clue.extract')}</button>`:''}</div><p class="helper">${t('clue.help')}</p>${list.length?`<ul class="clue-list">${list.map(item).join('')}</ul>`:`<p class="muted">${t('clue.none')}</p>`}</section>`;
+}
+async function extractClues(fileId,quiet=false){
+  const file=activity.files.find(f=>f.id===fileId);if(!canExtractClues(file))return;
+  try{
+    const r=await api(`/files/${fileId}/clues`,'POST',{});activity=r.activity;renderWorkspace();
+    if(modal.open&&modal.classList.contains('detail-drawer')&&$('#modal-title')?.textContent===file.name)evidenceDetail(activity.files.find(f=>f.id===fileId));
+    toast(t('clue.extracted',{n:r.kept,open:activity.summary.open_conflicts||0}));
+  }catch(error){if(!quiet)throw error;toast(t('clue.failed',{message:error.message}));}
+}
+const baseEvidenceDetailClues=evidenceDetail;
+evidenceDetail=function(file){
+  baseEvidenceDetailClues(file);if(!file)return;
+  const html=clueSection(file);if(!html)return;
+  const anchor=modal.querySelector('.drawer-section');anchor?anchor.insertAdjacentHTML('beforebegin',html):$('#modal-content').insertAdjacentHTML('beforeend',html);
+};
+document.addEventListener('click',async e=>{
+  const button=e.target.closest('[data-clue]');if(!button||button.disabled)return;
+  e.preventDefault();setButtonBusy(button,true);
+  try{
+    if(button.dataset.clue==='extract')await extractClues(button.dataset.id);
+    if(button.dataset.clue==='record'){activity=await api(`/clues/${button.dataset.id}/record`,'POST',{});renderWorkspace();const c=activity.clues.find(x=>x.id===button.dataset.id);if(c)evidenceDetail(activity.files.find(f=>f.id===c.file_id));toast(t('clue.record_made'));}
+  }catch(error){toast(error.message);if(button.isConnected)setButtonBusy(button,false);}
 });
 route();
