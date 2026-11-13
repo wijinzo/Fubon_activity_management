@@ -117,6 +117,11 @@ def init_db():
         slide_report.init_db(db)
         conflicts.init_db(db)
         clues.init_db(db)
+        events = {row[1] for row in db.execute("PRAGMA table_info(review_events)")}
+        if "details_json" not in events:  # change history: what changed (before / after) and on what
+            db.execute("ALTER TABLE review_events ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}'")
+            db.execute("ALTER TABLE review_events ADD COLUMN entity TEXT NOT NULL DEFAULT 'record'")
+            db.execute("ALTER TABLE review_events ADD COLUMN label TEXT NOT NULL DEFAULT ''")
         columns = {row[1] for row in db.execute("PRAGMA table_info(activities)")}
         for column in ("organization_name", "reporting_period", "project_id"):
             if column not in columns:
@@ -311,9 +316,13 @@ def get_activity(db, activity_id):
     links = {}
     for link in db.execute("SELECT e.* FROM evidence_links e JOIN records r ON r.id=e.record_id WHERE r.activity_id=?", (activity_id,)):
         links.setdefault(link["record_id"], []).append(link["file_id"])
-    history = {}
+    history, change_log = {}, []
     for event in db.execute("SELECT * FROM review_events WHERE activity_id=? ORDER BY id DESC", (activity_id,)):
-        history.setdefault(event["record_id"], []).append(dict(event))
+        item = dict(event)
+        item["details"] = json.loads(item.pop("details_json") or "{}")
+        history.setdefault(event["record_id"], []).append(item)
+        if len(change_log) < 500:
+            change_log.append(item)
     for record in result["records"]:
         record["evidence_ids"] = links.get(record["id"], [])
         record["history"] = history.get(record["id"], [])
@@ -325,6 +334,7 @@ def get_activity(db, activity_id):
         record["source_label"] = localization.localize_text(str(record["source"].get("label") or t("source.manual", "en")))
     project = db.execute("SELECT id, name FROM projects WHERE id=?", (result["project_id"],)).fetchone() if result["project_id"] else None
     result["project"] = dict(project) if project else None
+    result["change_log"] = change_log
     result["custom_fields"] = project_fields(db, result["project_id"]) if project else []
     result["field_labels"] = {f["key"]: f["label"] for f in result["custom_fields"]}
     activity = enrich_activity(impact_ai.enrich(db, impact_workflow.enrich(db, result)))
@@ -334,10 +344,38 @@ def get_activity(db, activity_id):
     return activity
 
 
-def record_event(db, activity_id, record_id, action):
-    if action in ("edited", "batch-edit", "evidence_updated"):
+HISTORY_TEXT = 2000  # characters kept per value in the change history
+
+
+def history_value(value):
+    if isinstance(value, str) and len(value) > HISTORY_TEXT:
+        return value[:HISTORY_TEXT] + "…"
+    return value
+
+
+def field_changes(before, after):
+    """[{field, before, after}] for keys whose value differs (long text shortened)."""
+    return [{"field": key, "before": history_value(before.get(key)), "after": history_value(after.get(key))}
+            for key in dict.fromkeys([*before, *after]) if before.get(key) != after.get(key)]
+
+
+def record_snapshot(row):
+    record = unpack(row) if not isinstance(row, dict) else row
+    return {"title": record["title"], "category": record["category"], "status": record["review_status"],
+            "fields": {k: history_value(v) for k, v in record["fields"].items()}}
+
+
+def record_event(db, activity_id, record_id, action, details=None, entity="record", label=""):
+    """Change history (shown in the drawers and in Review › Change history). details: what changed — usually
+    {"changes": [{field, before, after}]} or a snapshot of something created / deleted. label: the name at the
+    time, so deleted things stay readable. The server has one shared login, so who made a change is not known."""
+    if entity == "record" and action in ("edited", "batch-edit", "evidence_updated"):
         db.execute("UPDATE impact_drafts SET version=version+1 WHERE record_id=?", (record_id,))
-    db.execute("INSERT INTO review_events(activity_id,record_id,action,created_at) VALUES (?,?,?,?)", (activity_id, record_id, action, now()))
+    if entity == "record" and not label:
+        row = db.execute("SELECT title FROM records WHERE id=?", (record_id,)).fetchone()
+        label = row["title"] if row else (details or {}).get("title", "")
+    db.execute("INSERT INTO review_events(activity_id,record_id,action,created_at,details_json,entity,label) VALUES (?,?,?,?,?,?,?)",
+               (activity_id, record_id, action, now(), json.dumps(details or {}, ensure_ascii=False), entity, label or ""))
     db.execute("UPDATE activities SET updated_at=? WHERE id=?", (now(), activity_id))
 
 
@@ -379,7 +417,8 @@ def add_record(db, activity_id, body, status="pending_review"):
     record_id = "rec_" + uuid.uuid4().hex
     db.execute("INSERT INTO records VALUES (?,?,?,?,?,?,?,?)", (record_id, activity_id, body["category"], title, json.dumps(fields, ensure_ascii=False), json.dumps(source, ensure_ascii=False), status, now()))
     db.execute("UPDATE activities SET updated_at=? WHERE id=?", (now(), activity_id))
-    record_event(db, activity_id, record_id, "created" if source.get("kind") == "manual" else "imported")
+    record_event(db, activity_id, record_id, "created" if source.get("kind") == "manual" else "imported",
+                 {"after": {"title": title, "fields": {k: history_value(v) for k, v in fields.items()}}}, label=title)
     return record_id
 
 
@@ -491,6 +530,7 @@ def delete_file(db, file):
     fid, aid = file["id"], file["activity_id"]
     imported = [r["id"] for r in db.execute("SELECT id, source_json FROM records WHERE activity_id=?", (aid,))
                 if json.loads(r["source_json"]).get("file_id") == fid]
+    snapshots = {r["id"]: record_snapshot(r) for r in db.execute("SELECT * FROM records WHERE activity_id=?", (aid,)) if r["id"] in set(imported)}
     for start in range(0, len(imported), 500):
         chunk = imported[start:start + 500]
         marks = ",".join("?" for _ in chunk)
@@ -498,16 +538,18 @@ def delete_file(db, file):
                               ("impact_drafts", "record_id")):
             db.execute(f"DELETE FROM {table} WHERE {column} IN ({marks})", chunk)
     for rid in imported:
-        record_event(db, aid, rid, "deleted")
+        record_event(db, aid, rid, "deleted", {"before": snapshots.get(rid), "reason": "file_deleted", "file": file["name"]},
+                     label=(snapshots.get(rid) or {}).get("title", ""))
     linked = [row["record_id"] for row in db.execute("SELECT record_id FROM evidence_links WHERE file_id=?", (fid,))]
     db.execute("DELETE FROM evidence_links WHERE file_id=?", (fid,))
     for rid in linked:
         # Same effect as editing the record's evidence links: back to review, draft version advances.
         db.execute("UPDATE records SET review_status='pending_review',updated_at=? WHERE id=?", (now(), rid))
-        record_event(db, aid, rid, "evidence_updated")
+        record_event(db, aid, rid, "evidence_updated", {"removed_files": [file["name"]]})
     for table in ("sheet_row_decisions", "sheet_column_settings", "sheet_resolutions", "survey_column_stats", "file_preparations"):
         db.execute(f"DELETE FROM {table} WHERE file_id=?", (fid,))
     db.execute("DELETE FROM files WHERE id=?", (fid,))
+    record_event(db, aid, fid, "file_deleted", {"records_deleted": len(imported)}, entity="file", label=file["name"])
     for record in get_activity(db, aid)["records"]:
         if record.get("citations_stale"):
             db.execute("UPDATE records SET review_status='pending_review' WHERE id=? AND review_status='confirmed'", (record["id"],))
@@ -612,6 +654,7 @@ def dispatch(method, path, body, query=None):
             get_activity(db, aid)
             record_ids, placeholders = validate_record_selection(db, aid, body)
             timestamp = now()
+            before = {r["id"]: record_snapshot(r) for r in db.execute(f"SELECT * FROM records WHERE activity_id=? AND id IN ({placeholders})", (aid, *record_ids))}
             if action == "confirm":
                 check_confirmation(db, aid, record_ids)
                 db.execute(f"UPDATE records SET review_status='confirmed',updated_at=? WHERE activity_id=? AND id IN ({placeholders})", (timestamp, aid, *record_ids))
@@ -634,8 +677,16 @@ def dispatch(method, path, body, query=None):
                 db.execute(f"DELETE FROM records WHERE activity_id=? AND id IN ({placeholders})", (aid, *record_ids))
                 db.execute(f"DELETE FROM evidence_links WHERE record_id IN ({placeholders})", record_ids)
                 db.execute(f"DELETE FROM review_decisions WHERE record_id IN ({placeholders})", record_ids)
+            after = {r["id"]: record_snapshot(r) for r in db.execute(f"SELECT * FROM records WHERE activity_id=? AND id IN ({placeholders})", (aid, *record_ids))}
             for rid in record_ids:
-                record_event(db, aid, rid, action)
+                old, new = before.get(rid) or {}, after.get(rid)
+                if new is None:
+                    details = {"before": old}
+                elif action == "batch-edit":
+                    details = {"changes": field_changes(old.get("fields", {}), new["fields"])}
+                else:
+                    details = {"changes": field_changes({"status": old.get("status")}, {"status": new["status"]})}
+                record_event(db, aid, rid, action, details, label=old.get("title", ""))
             db.execute("UPDATE activities SET updated_at=? WHERE id=?", (timestamp, aid))
             return get_activity(db, aid)
         match = re.fullmatch(r"/api/activities/(act_[a-f0-9]+)(?:/(records|files|report|export))?", path)
@@ -645,12 +696,18 @@ def dispatch(method, path, body, query=None):
             if not action and method == "GET":
                 return activity
             if not action and method == "PATCH":
+                keys = ("activity_name", "project_name", "activity_date", "notes", "organization_name", "reporting_period", "project_id")
+                before = {k: activity.get(k) for k in keys}
                 db.execute("UPDATE activities SET activity_name=?,project_name=?,activity_date=?,notes=?,updated_at=? WHERE id=?", (*activity_values(body), now(), aid))
                 save_activity_extras(db, aid, body)
                 if "project_id" in body:
                     assign_project(db, aid, body)
                 elif activity["project_id"]:
                     assign_project(db, aid, {"project_id": activity["project_id"]})
+                row = dict(db.execute("SELECT * FROM activities WHERE id=?", (aid,)).fetchone())
+                changes = field_changes(before, {k: row.get(k) for k in keys})
+                if changes:
+                    record_event(db, aid, aid, "activity_edited", {"changes": changes}, entity="activity", label=row["activity_name"])
                 return get_activity(db, aid)
             if action == "records" and method == "POST":
                 add_record(db, aid, body)
@@ -684,6 +741,7 @@ def dispatch(method, path, body, query=None):
                 target = DATA / "uploads" / stored
                 target.write_bytes(content)
                 db.execute("INSERT INTO files VALUES (?,?,?,?,?,?,?,?,?)", (fid, aid, name, ALLOWED[ext], len(content), stored, "processing", "", now()))
+                record_event(db, aid, fid, "file_uploaded", {"size": len(content), "purpose": purpose}, entity="file", label=name)
                 if purpose is not None and not (purpose == "survey" and file_type == "questionnaire"):
                     impact_workflow.create_preparation(db, fid, purpose, now())
                 if file_type == "questionnaire":
@@ -741,11 +799,11 @@ def dispatch(method, path, body, query=None):
             if action == "confirm" and method == "POST":
                 check_confirmation(db, row["activity_id"], [rid])
                 db.execute("UPDATE records SET review_status='confirmed',updated_at=? WHERE id=?", (now(), rid))
-                record_event(db, row["activity_id"], rid, "confirmed")
+                record_event(db, row["activity_id"], rid, "confirmed", {"changes": [{"field": "status", "before": row["review_status"], "after": "confirmed"}]})
                 return get_activity(db, row["activity_id"])
             if action == "reopen" and method == "POST":
                 db.execute("UPDATE records SET review_status='pending_review',updated_at=? WHERE id=?", (now(), rid))
-                record_event(db, row["activity_id"], rid, "returned_to_review")
+                record_event(db, row["activity_id"], rid, "returned_to_review", {"changes": [{"field": "status", "before": row["review_status"], "after": "pending_review"}]})
                 return get_activity(db, row["activity_id"])
             if action == "evidence" and method == "POST":
                 file_ids = body.get("file_ids")
@@ -754,10 +812,12 @@ def dispatch(method, path, body, query=None):
                 for fid in file_ids:
                     if not db.execute("SELECT 1 FROM files WHERE id=? AND activity_id=?", (fid, row["activity_id"])).fetchone():
                         raise RequestError("err.evidence_not_in_activity")
+                names = {f["id"]: f["name"] for f in db.execute("SELECT id, name FROM files WHERE activity_id=?", (row["activity_id"],))}
+                linked = [r["file_id"] for r in db.execute("SELECT file_id FROM evidence_links WHERE record_id=?", (rid,))]
                 db.execute("DELETE FROM evidence_links WHERE record_id=?", (rid,))
                 db.executemany("INSERT INTO evidence_links VALUES (?,?)", [(rid, fid) for fid in file_ids])
                 db.execute("UPDATE records SET review_status='pending_review',updated_at=? WHERE id=?", (now(), rid))
-                record_event(db, row["activity_id"], rid, "evidence_updated")
+                record_event(db, row["activity_id"], rid, "evidence_updated", {"changes": [{"field": "evidence", "before": [names.get(f, f) for f in linked], "after": [names.get(f, f) for f in file_ids]}]})
                 return get_activity(db, row["activity_id"])
             if action == "keep-separate" and method == "POST":
                 db.execute("INSERT OR IGNORE INTO review_decisions VALUES (?, 'duplicate')", (rid,))
@@ -772,7 +832,7 @@ def dispatch(method, path, body, query=None):
                     db.execute(f"DELETE FROM {table} WHERE record_id=?", (rid,))
                 db.execute("DELETE FROM evidence_links WHERE record_id=?", (rid,))
                 db.execute("DELETE FROM review_decisions WHERE record_id=?", (rid,))
-                record_event(db, row["activity_id"], rid, "deleted")
+                record_event(db, row["activity_id"], rid, "deleted", {"before": record_snapshot(row)}, label=row["title"])
                 return get_activity(db, row["activity_id"])
             if not action and method == "PATCH":
                 original = unpack(row)
@@ -782,7 +842,7 @@ def dispatch(method, path, body, query=None):
                 title, fields, source = validate_record({**original, **body, "source": original["source"], "category": original["category"]}, activity_fields(db, row["activity_id"]))
                 db.execute("UPDATE records SET title=?,fields_json=?,review_status='pending_review',updated_at=? WHERE id=?", (title, json.dumps(fields, ensure_ascii=False), now(), rid))
                 db.execute("DELETE FROM review_decisions WHERE record_id=?", (rid,))
-                record_event(db, row["activity_id"], rid, "edited")
+                record_event(db, row["activity_id"], rid, "edited", {"changes": field_changes({"title": original["title"], **original["fields"]}, {"title": title, **fields})}, label=title)
                 return get_activity(db, row["activity_id"])
         match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)/(rows|columns|resolutions)", path)
         if match and method == "POST":
@@ -825,6 +885,13 @@ def dispatch(method, path, body, query=None):
                     db.execute("INSERT OR REPLACE INTO sheet_resolutions VALUES (?,?,?,?,?)", (file["id"], sheet_name, key, kind, now()))
                 else:
                     db.execute("DELETE FROM sheet_resolutions WHERE file_id=? AND sheet_name=? AND item_key=?", (file["id"], sheet_name, key))
+            if match[2] == "rows":
+                details = {"sheet": sheet_name, "rows": numbers[:200], "count": len(numbers), "reason": body.get("reason"), "note": body.get("note", "")}
+                record_event(db, file["activity_id"], file["id"], "rows_" + ("restored" if action == "restore" else "excluded"), details, entity="file", label=file["name"])
+            elif match[2] == "columns":
+                record_event(db, file["activity_id"], file["id"], "column_setting", {"sheet": sheet_name, "column": column, "setting": setting, "value": value}, entity="file", label=file["name"])
+            else:
+                record_event(db, file["activity_id"], file["id"], "checklist_" + (kind if value else "undone"), {"sheet": sheet_name, "item": item.get("message", key)}, entity="file", label=file["name"])
             return preview_payload(db, file)
         match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)/survey", path)
         if match and method in ("GET", "POST"):
@@ -874,6 +941,9 @@ def dispatch(method, path, body, query=None):
             db.execute("INSERT OR REPLACE INTO survey_column_stats VALUES (?,?,?,?)",
                        (file["id"], sheet_name, json.dumps(statistics, ensure_ascii=False), now()))
             db.execute("UPDATE files SET status='needs_review',warning=? WHERE id=?", (localization.encode_messages(warnings), file["id"]))
+            record_event(db, file["activity_id"], file["id"], "survey_imported", {"sheet": sheet_name, "records": len(records),
+                         "columns": [{"column": c.get("column"), "type": c.get("type")} for c in (body.get("columns") or []) if isinstance(c, dict)][:200]},
+                         entity="file", label=file["name"])
             return get_activity(db, file["activity_id"])
         match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)/(preview|map)", path)
         if match and method == "POST" and match[2] == "map":

@@ -14,7 +14,7 @@ SCRIPTS = ["app.js", "workspace.js", "impact.js", "audio.js"]
 NODE = shutil.which("node")
 GLOSSARY = {"label.stakeholders": "利害關係人", "label.inputs": "投入", "label.outputs": "產出", "label.impact": "衝擊",
             "label.observations": "觀察紀錄", "shell.activities": "活動", "shell.projects": "專案", "label.evidence": "佐證資料",
-            "label.data": "資料", "label.review": "審核", "label.report": "報告", "label.overview": "總覽",
+            "label.data": "SROI 項目", "label.review": "審核", "label.report": "報告", "label.overview": "總覽",
             "label.pending_review": "待審核", "label.excluded": "已排除", "label.questionnaire": "問卷"}
 MAINLAND = ["數據", "保存", "設置", "視頻", "默認", "信息", "文件夾", "上傳文件", "用戶", "軟件", "鏈接", "質量"]
 

@@ -146,6 +146,8 @@ def extract(api, file_id):
                         item["value"], item["value_text"], int(bool(item.get("approx"))), str(item["quote"]).strip()[:120],
                         str(item.get("note") or "").strip()[:200], location, start, end, None, api.now()))
         impact_ai.log_run(db, api, file["activity_id"], "clues", file["name"], model, messages, content, usage, [])
+        api.record_event(db, file["activity_id"], file_id, "clues_extracted", {"found": len(content.get("clues") or []), "kept": len(kept),
+                         "clues": [f"{c['type']}: {c['value_text'] or c['value']}" for c in kept][:50]}, entity="file", label=file["name"])
         return {"activity": api.get_activity(db, file["activity_id"]), "found": len(content.get("clues") or []), "kept": len(kept)}
 
 

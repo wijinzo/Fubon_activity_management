@@ -352,6 +352,19 @@ The workbook view shows every row (1 … last row, 100 per page, "Go to row") an
 
 All three routes return the refreshed preview payload. Question types, rating scales, inferred values and attendance are not part of this checklist.
 
+## 7a Change history
+
+Every change is kept in `review_events` (columns `details_json`, `entity`, `label` added by migration): what changed
+(`changes: [{field, before, after}]`, long text shortened to 2,000 characters), or a snapshot of what was created or
+deleted, plus the name at the time so deleted things stay readable. Logged: SROI item create / import / edit /
+batch edit / confirm / return to review / exclude / delete (also when a file deletion removes imported records),
+evidence links, Impact draft saves (fields and citations), integration of drafts into final impacts, file upload and
+deletion, transcript / prepared-content saves, workbook row exclusions and restores, column settings, checklist
+decisions, questionnaire import, clue extraction, slide-table edits and resets, data-conflict decisions and undos,
+activity edits. The server has one shared login, so who made a change is not recorded. Shown in each record / file
+drawer (「修改紀錄」) and in Review › Change history (latest 500 events, filter by kind, including deleted items).
+The Data tab is labelled 「SROI 項目」 / "SROI items" so it is not read as raw data.
+
 ## 7b Data conflicts and clues
 
 **Conflicts** (`conflicts.py`, computed on every activity read as `activity.conflicts`, `summary.open_conflicts`):

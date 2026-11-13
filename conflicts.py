@@ -265,8 +265,15 @@ def dispatch(db, method, path, body, api):
     known = {c["key"]: c for c in activity.get("conflicts", [])}
     if key not in known:
         raise api.RequestError("conflict.err.unknown")
+    previous = known[key].get("decision")
+
+    def log(action, after):
+        api.record_event(db, activity["id"], key, action, {"message": known[key]["message"],
+                         "values": [i["value"] for i in known[key]["items"]],
+                         "changes": [{"field": "decision", "before": previous, "after": after}]}, entity="conflict", label=known[key]["message"])
     if decision is None:
         db.execute("DELETE FROM conflict_decisions WHERE activity_id=? AND conflict_key=?", (activity["id"], key))
+        log("conflict_undone", None)
         return api.get_activity(db, activity["id"])
     note = body.get("note") or ""
     choice = body.get("choice")
@@ -276,4 +283,5 @@ def dispatch(db, method, path, body, api):
         raise api.RequestError("conflict.err.invalid")
     db.execute("INSERT OR REPLACE INTO conflict_decisions VALUES (?,?,?,?,?,?)",
                (activity["id"], key, decision, choice if decision == "adopt" else None, note.strip(), api.now()))
+    log("conflict_decided", {"decision": decision, "adopted": known[key]["items"][choice]["value"] if decision == "adopt" else None, "note": note.strip()})
     return api.get_activity(db, activity["id"])

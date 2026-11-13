@@ -230,9 +230,15 @@ def dispatch(db, method, path, body, query, api):
             raise api.RequestError("slide.err.invalid")
         if isinstance(text, str) and len(text) > MAX_TEXT:
             raise api.RequestError("slide.err.too_long")
+        before = cells(db, activity)[cell]["text"]
         if text is None:
             db.execute("DELETE FROM slide_edits WHERE activity_id=? AND cell=?", (activity["id"], cell))
         else:
             db.execute("INSERT OR REPLACE INTO slide_edits VALUES (?,?,?,?)", (activity["id"], cell, text, api.now()))
+        after = cells(db, activity)[cell]["text"]
+        if before != after:
+            api.record_event(db, activity["id"], f"slide:{cell}", "slide_reset" if text is None else "slide_edited",
+                             {"changes": [{"field": HEADINGS[cell], "before": api.history_value(before), "after": api.history_value(after)}]},
+                             entity="slide", label=HEADINGS[cell])
         return {"cells": cells(db, activity), "order": list(CELLS), "headings": HEADINGS}
     raise api.RequestError("err.method_not_supported", 405)

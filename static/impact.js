@@ -806,6 +806,8 @@ async function extractClues(fileId,quiet=false){
 const baseEvidenceDetailClues=evidenceDetail;
 evidenceDetail=function(file){
   baseEvidenceDetailClues(file);if(!file)return;
+  // The file's change history (uploads, transcript / content edits, workbook decisions, questionnaire import, clues).
+  $('#modal-content').insertAdjacentHTML('beforeend',`<section class="drawer-section"><h3>${t('ws.review_history')}</h3>${historyList((activity.change_log||[]).filter(e=>e.record_id===file.id))}</section>`);
   const html=clueSection(file);if(!html)return;
   const anchor=modal.querySelector('.drawer-section');anchor?anchor.insertAdjacentHTML('beforebegin',html):$('#modal-content').insertAdjacentHTML('beforeend',html);
 };

@@ -991,6 +991,8 @@ def _integrate(api, aid, body):
                 else:  # a confirmed manual draft
                     db.execute("INSERT INTO impact_ai_drafts VALUES (?,?,?,?,?,?,?)",
                                (rid, "manual", "", "integrated", json.dumps(into), json.dumps({"kind": "manual"}), api.now()))
+                titles = {r["id"]: r["title"] for r in db.execute(f"SELECT id, title FROM records WHERE id IN ({','.join('?' * len(saved))})", saved)} if saved else {}
+                api.record_event(db, aid, rid, "integrated", {"into": [titles.get(x, x) for x in saved]})
         return {"saved": saved, "results": results, "run_id": run_id, "usage": usage, "elapsed_s": elapsed,
                 **_summary(context), "activity": api.get_activity(db, aid)}
 
