@@ -107,7 +107,7 @@ function prepareFile(file){
   $('#preparation-form').onsubmit=async e=>{
     e.preventDefault();const status=e.submitter?.hasAttribute('data-prep-confirm')?'confirmed':'pending_review';
     const payload={text:$('#prep-text').value,location:$('#prep-location').value,attendance_rows:collectAttendance(),survey_rows:[...modal.querySelectorAll('[data-survey-row]')].map(row=>({question:row.querySelector('[data-question]').value,answer:row.querySelector('[data-answer]').value,response_ref:row.querySelector('[data-response-ref]').value}))};
-    await formSubmit(e.target,async()=>{activity=await api(`/files/${file.id}/preparation`,'PATCH',{purpose,payload,revision:p?.revision||0,review_status:status});preparationDirty=false;modal.close();renderWorkspace();toast(status==='confirmed'?t('imp.prep.toast_confirmed'):t('imp.prep.toast_saved'));});
+    await formSubmit(e.target,async()=>{activity=await api(`/files/${file.id}/preparation`,'PATCH',{purpose,payload,revision:p?.revision||0,review_status:status});preparationDirty=false;modal.close();renderWorkspace();toast(status==='confirmed'?t('imp.prep.toast_confirmed'):t('imp.prep.toast_saved'));if(status==='confirmed')extractClues(file.id,true);});
   };
 }
 
@@ -241,7 +241,7 @@ function deskCaretOffset(prose){
   const r=document.createRange();r.setStart(prose,0);const end=sel.getRangeAt(0);r.setEnd(end.endContainer,end.endOffset);
   const box=document.createElement('div');box.appendChild(r.cloneContents());return deskSerialize(box).length;
 }
-const DESK_KINDS=[[k=>k.startsWith('audio:'),'ai.pop.audio','錄音逐字稿'],[k=>k.startsWith('stats:'),'ai.pop.stats','問卷'],[k=>/^(response|survey):/.test(k),'ai.pop.answer','問卷'],[k=>k.startsWith('summary:'),'ai.pop.summary','問卷'],[k=>k.startsWith('file:'),'ai.pop.document','文件資料'],[k=>k.startsWith('attendance:'),'ai.pop.attendance','出席紀錄']];
+const DESK_KINDS=[[k=>k.startsWith('audio:'),'ai.pop.audio','錄音逐字稿'],[k=>k.startsWith('stats:'),'ai.pop.stats','問卷'],[k=>/^(response|survey):/.test(k),'ai.pop.answer','問卷'],[k=>k.startsWith('summary:activity:'),'ai.pop.summary','活動紀錄'],[k=>k.startsWith('summary:'),'ai.pop.summary','問卷'],[k=>k.startsWith('file:'),'ai.pop.document','文件資料'],[k=>k.startsWith('attendance:'),'ai.pop.attendance','出席紀錄']];
 function deskKind(s){return DESK_KINDS.find(([test])=>test(s.key||''))||[null,'ai.pop.record','活動紀錄'];}
 // The real evaluation method from the cited source kinds (report text, Traditional Chinese like the AI output).
 function deskMethod(editor){return [...new Set(deskKeys(editor).map(k=>deskKind(editor.selected.get(k)||{key:k})[2]))].join('、');}
@@ -258,6 +258,23 @@ function deskChecksHtml(checks){
   const flagged=checks.map((c,i)=>[c,i]).filter(([c])=>c.messages.length);
   return flagged.length?`<ul class="desk-checks">${flagged.map(([c,i])=>`<li><button type="button" class="text-link" data-desk-open="${i}">${t('desk.check_item',{n:i+1})}</button> ${esc(c.messages[0])}${c.fixes.length?` <span class="badge green">${t('desk.fix.available')}</span>`:''}</li>`).join('')}</ul>`:'';
 }
+// Contradictions the AI reported between pieces of evidence (it must not silently pick one side).
+// Contradictions around this draft: (a) open data conflicts (program rules, conflicts.py) that touch a cited source —
+// reliable, no AI needed; (b) contradictions the AI itself reported. The AI must not silently pick one side.
+function deskOpenConflicts(editor){
+  const cited=deskKeys(editor).map(k=>editor.selected.get(k)||editor.sources.find(s=>s.key===k)).filter(Boolean);
+  const records=new Set(cited.filter(s=>s.key.startsWith('record:')).map(s=>s.key.slice(7))),files=new Set(cited.map(s=>s.file_id).filter(Boolean));
+  // Program summaries (summary:<file|activity>:<category>) stand for every record of that category they add up.
+  for(const s of cited){const m=/^summary:([^:]+):(\w+)$/.exec(s.key);if(m)activity.records.filter(r=>r.category===m[2]&&(m[1]==='activity'?!r.source?.file_id:r.source?.file_id===m[1])).forEach(r=>records.add(r.id));}
+  return (activity.conflicts||[]).filter(c=>c.open&&c.items.some(i=>(i.ref.record_id&&records.has(i.ref.record_id))||(i.ref.clue_id&&i.file_id&&files.has(i.file_id))));
+}
+function deskAiConflictsHtml(editor){
+  const reported=aiRecord(editor)?.ai_draft?.conflicts||[],open=deskOpenConflicts(editor),keys=deskKeys(editor);
+  if(!reported.length&&!open.length)return '';
+  const ref=k=>{const n=keys.indexOf(k)+1,s=editor.sources.find(x=>x.key===k)||editor.selected.get(k);return n?`<span class="cite-chip" data-cite-key="${esc(k)}" role="button" tabindex="0">${n}</span>`:`<button type="button" class="text-link" data-cite-key="${esc(k)}">${esc(s?.location||s?.title||k)}</button>`;};
+  return `<div class="desk-ai-conflicts">${open.length?`<strong>${t('desk.open_conflicts',{n:open.length})}</strong><ul>${open.map(c=>`<li>${esc(c.message)}</li>`).join('')}</ul><a class="text-link" href="#activity/${activity.id}/review" data-desk-review>${t('slide.go_review')}</a>`:''}${reported.length?`<strong>${t('desk.ai_conflicts')}</strong><ul>${reported.map(c=>`<li>${esc(c.description)} ${c.keys.map(ref).join(' ')}</li>`).join('')}</ul>`:''}<p class="helper">${t('desk.ai_conflicts_help')}</p></div>`;
+}
+document.addEventListener('click',e=>{if(e.target.closest('[data-desk-review]'))reviewQueue='conflict';},true);
 function deskPaintActions(editor){
   const save=$('#desk-save'),conf=$('.impact-desk-bar [data-impact="confirm"]');
   if(save)save.classList.toggle('primary',editor.dirty||!editor.id);
@@ -268,6 +285,7 @@ function deskRefresh(editor){
   const prose=$('#impact-prose');if(prose)prose.innerHTML=deskProseHtml(editor,checks);
   const panel=$('#impact-cited');if(panel)panel.innerHTML=deskCitedHtml(editor);
   const list=$('#desk-checks');if(list)list.innerHTML=deskChecksHtml(checks);
+  const found=$('#desk-ai-conflicts');if(found)found.innerHTML=deskAiConflictsHtml(editor);
   const count=$('#desk-check-count'),n=checks.filter(c=>c.messages.length).length;if(count){count.hidden=!n;count.textContent=t('ai.view.to_check',{n});}
   paintImpactSaveState();deskPaintActions(editor);
 }
@@ -318,7 +336,7 @@ function impactEditorPanel(editor){
   if(/^AI (草稿|整合)（/.test(editor.fields.evaluation_method||''))editor.fields.evaluation_method=deskMethod(editor);
   const badges=[ai?`<span class="badge ${ai.kind==='final'?'green':'outline'}">${ai.kind==='final'?t('ai.kind_final'):t('ai.kind_topic')}</span>`:'',ai?.topic&&ai.kind!=='final'?`<span class="badge outline">${t('ai.view.topic',{topic:esc(ai.topic)})}</span>`:'',record?.review_status==='integrated'?`<span class="badge">${t('label.integrated')}</span>`:'',`<span class="badge amber" id="desk-check-count" hidden></span>`,record?.citations_stale?`<span class="badge amber">${t('imp.list.sources_changed')}</span>`:''].join('');
   const area=(id,key,rows)=>`<textarea id="${id}" rows="${rows}" maxlength="10000">${esc(editor.fields[key]||'')}</textarea>`;
-  return `${impactDeskBar(editor)}<div class="impact-editor"><section class="impact-writing"><div class="desk-meta">${badges}</div><form id="impact-form"><label for="impact-title">${t('desk.title')}</label><input id="impact-title" maxlength="180" required value="${esc(editor.title)}"><label id="impact-prose-label" for="impact-prose">${t('desk.content')} <span class="helper inline">${t('desk.content_help')}</span></label><div id="impact-prose" class="desk-prose" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="impact-prose-label" spellcheck="false"></div><div id="desk-checks"></div><label for="impact-results">${t('label.quantitative_results')}</label>${area('impact-results','quantitative_results',2)}<label for="impact-method">${t('label.evaluation_method')}</label><input id="impact-method" maxlength="500" placeholder="${t('desk.method_placeholder')}" value="${esc(editor.fields.evaluation_method||'')}"><label for="impact-limitations">${t('label.limitations')}</label>${area('impact-limitations','limitations',2)}<p id="impact-error" class="form-error" role="alert"></p></form>${ai?.dropped?.length?`<p class="helper">${t('ai.view.dropped',{n:ai.dropped.length})}</p>`:''}</section><aside class="impact-evidence" id="impact-cited"></aside></div>`;
+  return `${impactDeskBar(editor)}<div class="impact-editor"><section class="impact-writing"><div class="desk-meta">${badges}</div><form id="impact-form"><label for="impact-title">${t('desk.title')}</label><input id="impact-title" maxlength="180" required value="${esc(editor.title)}"><label id="impact-prose-label" for="impact-prose">${t('desk.content')} <span class="helper inline">${t('desk.content_help')}</span></label><div id="impact-prose" class="desk-prose" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="impact-prose-label" spellcheck="false"></div><div id="desk-checks"></div><div id="desk-ai-conflicts"></div><label for="impact-results">${t('label.quantitative_results')}</label>${area('impact-results','quantitative_results',2)}<label for="impact-method">${t('label.evaluation_method')}</label><input id="impact-method" maxlength="500" placeholder="${t('desk.method_placeholder')}" value="${esc(editor.fields.evaluation_method||'')}"><label for="impact-limitations">${t('label.limitations')}</label>${area('impact-limitations','limitations',2)}<p id="impact-error" class="form-error" role="alert"></p></form>${ai?.dropped?.length?`<p class="helper">${t('ai.view.dropped',{n:ai.dropped.length})}</p>`:''}</section><aside class="impact-evidence" id="impact-cited"></aside></div>`;
 }
 async function openImpact(record=null,{push=true}={}){
   const existing=activeImpactEditor();
@@ -584,9 +602,10 @@ document.addEventListener('click',e=>{
     if(e.target.closest('[data-work]'))setTimeout(closeAiPopover);
     return;
   }
-  const chip=e.target.closest('#impact-prose [data-cite-n],#impact-cited [data-cite-key]'),sentenceEl=e.target.closest('#impact-prose [data-desk-s]'),open=e.target.closest('[data-desk-open]');
+  const chip=e.target.closest('#impact-prose [data-cite-n],#impact-cited [data-cite-key],#desk-ai-conflicts [data-cite-key]'),sentenceEl=e.target.closest('#impact-prose [data-desk-s]'),open=e.target.closest('[data-desk-open]');
   if(chip&&editor){
     const keys=deskKeys(editor),key=chip.dataset.citeKey||keys[Number(chip.dataset.citeN)-1],host=chip.closest('[data-desk-s]');
+    if(!editor.selected.get(key)&&!editor.sources.find(s=>s.key===key))return;
     const check=host?editor.checks[Number(host.dataset.deskS)]:editor.checks?.find(c=>c.cited.includes(key));
     showAiPopover(chip,citationPopover(editor,check?.ai||{},key,keys.indexOf(key)+1));return;
   }
@@ -757,5 +776,47 @@ document.addEventListener('click',async e=>{
     if(action==='example-delete'){if(!confirm(t('ai.ex.confirm_delete')))return;await aiExamples(await api(`/impact-examples/${id}`,'DELETE'));}
     if(action==='example-from-record'){setButtonBusy(button,true);await api('/impact-examples','POST',{record_id:activeImpactEditor().id});setButtonBusy(button,false);toast(t('ai.ex.added_library'));}
   }catch(error){const message=$('#form-error')||$('#impact-error');if(message)message.textContent=error.message;else toast(error.message);if(button.isConnected)setButtonBusy(button,false);}
+});
+
+// ---- Clues (server: clues.py): facts quoted from confirmed transcripts / documents, compared with the records.
+const clueTypes={participant_count:'clue.type.participant_count',date:'clue.type.date',sessions:'clue.type.sessions',duration_hours:'clue.type.duration_hours',staff_count:'clue.type.staff_count',staff_hours:'clue.type.staff_hours',mode:'clue.type.mode',person:'clue.type.person',organization:'clue.type.organization'};
+const clueMeasures={registration:'clue.measure.registration',attendance:'clue.measure.attendance',online:'clue.measure.online',responses:'clue.measure.responses'};
+const clueUnits={participant_count:'clue.unit.people',sessions:'clue.unit.sessions',duration_hours:'clue.unit.hours',staff_count:'clue.unit.people',staff_hours:'clue.unit.hours'};
+function clueValue(c){
+  if(c.type==='mode')return c.value_text==='online'?t('clue.mode.online'):t('clue.mode.onsite');
+  if(c.value!=null)return `${c.approx?t('clue.about'):''}${fmtNumber(c.value)} ${t(clueUnits[c.type])}`;
+  return c.value_text;
+}
+function canExtractClues(file){const p=file?.preparation;return !!(activity.ai_enabled&&p?.review_status==='confirmed'&&!['survey','attendance'].includes(filePurpose(file)));}
+function clueSection(file){
+  const list=(activity.clues||[]).filter(c=>c.file_id===file.id);
+  if(!list.length&&!canExtractClues(file))return '';
+  const item=c=>{const convertible=c.type==='participant_count'&&['attendance','online','registration'].includes(c.measure),made=c.record_id&&activity.records.some(r=>r.id===c.record_id);
+    return `<li><div class="clue-head"><span class="badge outline">${t(clueTypes[c.type])}${clueMeasures[c.measure]?` · ${t(clueMeasures[c.measure])}`:''}</span><strong>${esc(clueValue(c))}</strong></div><q>${esc(c.quote)}</q><small>${esc(c.location)}</small>${made?`<span class="muted small">${t('clue.made_record')}</span>`:convertible?`<button type="button" class="btn small" data-clue="record" data-id="${c.id}">${t('clue.to_record')}</button>`:''}</li>`;};
+  return `<section class="drawer-section clue-section"><div class="section-head"><h3>${t('clue.title')}</h3>${canExtractClues(file)?`<button type="button" class="btn small" data-clue="extract" data-id="${file.id}">${list.length?t('clue.re_extract'):t('clue.extract')}</button>`:''}</div><p class="helper">${t('clue.help')}</p>${list.length?`<ul class="clue-list">${list.map(item).join('')}</ul>`:`<p class="muted">${t('clue.none')}</p>`}</section>`;
+}
+async function extractClues(fileId,quiet=false){
+  const file=activity.files.find(f=>f.id===fileId);if(!canExtractClues(file))return;
+  try{
+    const r=await api(`/files/${fileId}/clues`,'POST',{});activity=r.activity;renderWorkspace();
+    if(modal.open&&modal.classList.contains('detail-drawer')&&$('#modal-title')?.textContent===file.name)evidenceDetail(activity.files.find(f=>f.id===fileId));
+    toast(t('clue.extracted',{n:r.kept,open:activity.summary.open_conflicts||0}));
+  }catch(error){if(!quiet)throw error;toast(t('clue.failed',{message:error.message}));}
+}
+const baseEvidenceDetailClues=evidenceDetail;
+evidenceDetail=function(file){
+  baseEvidenceDetailClues(file);if(!file)return;
+  // The file's change history (uploads, transcript / content edits, workbook decisions, questionnaire import, clues).
+  $('#modal-content').insertAdjacentHTML('beforeend',`<section class="drawer-section"><h3>${t('ws.review_history')}</h3>${historyList((activity.change_log||[]).filter(e=>e.record_id===file.id))}</section>`);
+  const html=clueSection(file);if(!html)return;
+  const anchor=modal.querySelector('.drawer-section');anchor?anchor.insertAdjacentHTML('beforebegin',html):$('#modal-content').insertAdjacentHTML('beforeend',html);
+};
+document.addEventListener('click',async e=>{
+  const button=e.target.closest('[data-clue]');if(!button||button.disabled)return;
+  e.preventDefault();setButtonBusy(button,true);
+  try{
+    if(button.dataset.clue==='extract')await extractClues(button.dataset.id);
+    if(button.dataset.clue==='record'){activity=await api(`/clues/${button.dataset.id}/record`,'POST',{});renderWorkspace();const c=activity.clues.find(x=>x.id===button.dataset.id);if(c)evidenceDetail(activity.files.find(f=>f.id===c.file_id));toast(t('clue.record_made'));}
+  }catch(error){toast(error.message);if(button.isConnected)setButtonBusy(button,false);}
 });
 route();

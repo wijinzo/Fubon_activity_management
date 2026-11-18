@@ -246,6 +246,7 @@ async function route() {
   try {
     if(view==='projects'){const data=await api('/projects');if(generation!==routeGeneration)return;activity=null;renderProjects(data);}
     else if(view==='project'&&id){const data=await api(`/projects/${encodeURIComponent(id)}`);if(generation!==routeGeneration)return;activity=null;renderProject(data);}
+    else if(view==='trash'){const data=await api('/activities?trash=1');if(generation!==routeGeneration)return;activity=null;renderTrash(data);}
     else if(['activity','report'].includes(view)&&id){const data=await api(`/activities/${encodeURIComponent(id)}`);if(generation!==routeGeneration)return;activity=data;view==='report'?renderReport():renderWorkspace();}
     else {const data=await api('/activities');if(generation!==routeGeneration)return;activities=data;activity=null;renderList();}
   }catch(e){main.innerHTML=`<div class="empty-state"><h1>${t('common.page_error')}</h1><p>${esc(e.message)}</p><a class="btn" href="#activities">${t('common.back_to_activities')}</a></div>`;}

@@ -86,3 +86,37 @@ dialog.survey-dialog #modal-content>.survey-form{flex:1 1 auto;min-height:0;disp
 .survey-detail .rating-editor label,.survey-detail .rating-confirm{display:inline-flex!important;align-items:center;gap:6px;margin:0;font-weight:400}
 .survey-detail input[type=checkbox]{width:auto;min-height:0;margin:0;flex:none}
 .survey-detail .rating-confirm{margin-top:12px;font-weight:700}
+/* Slide table (client format): green header, light green cells, editable text. */
+.slide-panel{padding:18px 20px;margin-bottom:22px}.slide-head{align-items:flex-start}.slide-head h2{margin:0 0 4px}.slide-head p{margin:0}
+.slide-table{width:100%;min-width:900px;border-collapse:collapse;table-layout:fixed;background:#eef7e8}
+.slide-table th{background:#7ccf3a;color:#fff;font-size:18px;letter-spacing:2px;padding:6px;border:1px solid #cfe9bd}
+.slide-table td{vertical-align:top;padding:0;border:1px solid #cfe9bd}
+.slide-table textarea{display:block;width:100%;box-sizing:border-box;min-height:220px;border:0;resize:vertical;background:transparent;padding:10px 12px;font:15px/1.6 inherit;font-family:inherit;color:inherit;overflow:hidden}
+.slide-table textarea:focus{outline:2px solid var(--accent);outline-offset:-2px;background:#fff}
+.slide-table textarea.missing{box-shadow:inset 3px 0 #e8a300}
+.slide-cell-foot{display:flex;gap:8px;align-items:center;justify-content:flex-end;padding:4px 10px 8px;font-size:12px}
+.slide-warning{margin:0 0 10px;padding:8px 12px;border:1px solid #f0d27a;background:#fffbea;border-radius:8px;font-size:13px}
+.report-appendix-title{margin:8px 0 10px;font-size:16px;color:var(--muted)}
+/* Data conflicts */
+.conflict-intro{margin:0 0 12px}.conflict-list{display:grid;gap:12px}
+.conflict-card{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--surface)}
+.conflict-card.open{border-color:#f0d27a;box-shadow:inset 3px 0 #e8a300}.conflict-card.kind-approx,.conflict-card.closed{opacity:.85}
+.conflict-card header{display:flex;gap:8px;align-items:center;margin-bottom:10px}.conflict-card header .badge{flex:none}
+.conflict-items{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.conflict-item{border:1px solid var(--line);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px}
+.conflict-item.adopted{border-color:#2e9e5b;background:#eef8f1}.conflict-item.dropped{opacity:.6}
+.conflict-value{font-size:20px;font-weight:700;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.conflict-src{display:flex;flex-direction:column;font-size:13px}.conflict-src span{color:var(--muted)}.conflict-src q{color:var(--muted);font-size:12.5px}
+.conflict-both,.conflict-decided{display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap}.conflict-both input,.conflict-decided input{flex:1;min-width:200px}
+.slide-conflict{padding:4px 10px;background:#fff1bf;color:#7a5600;font-size:12px;font-weight:700}.slide-warning.conflict ul{margin:4px 0;padding-left:18px}
+/* Change history */
+.history>li{display:flex;flex-direction:column;gap:4px}.history-changes li,.history-snapshot li{display:list-item;border:0;padding:2px 0;margin:0}.history-changes li::before,.history-snapshot li::before{display:none}.history-head{display:flex;gap:10px;align-items:baseline}
+.history-subject{font-size:13px}.history-changes{margin:2px 0;padding-left:18px;font-size:13px}
+.history-changes del{color:#9b2c2c;background:#fdecec;text-decoration:line-through;padding:0 3px;border-radius:3px;white-space:pre-wrap}
+.history-changes ins{color:#1d6b3e;background:#e3f4ea;text-decoration:none;padding:0 3px;border-radius:3px;white-space:pre-wrap}
+.history-snapshot{font-size:13px}.history-snapshot summary{cursor:pointer;color:var(--accent)}.history-snapshot ul{margin:4px 0;padding-left:18px}
+.history-extra{margin:0;font-size:12.5px;color:var(--muted)}
+.change-log-tools{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+.change-log-tools select{width:auto;min-width:160px}.change-log-tools label{margin:0;font-weight:600}
+.trash-banner{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-bottom:14px;padding:10px 14px;border:1px solid #f3b9a8;background:#fff3ef;border-radius:10px}
+.trash-log{margin-top:16px;padding:16px 18px}.trash-log h2{margin:0 0 8px}.trash-log ul{list-style:none;margin:0;padding:0;display:grid;gap:6px}.trash-log time{color:var(--muted);font-size:12px;margin-left:6px}

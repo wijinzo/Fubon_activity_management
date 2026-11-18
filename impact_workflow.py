@@ -317,6 +317,15 @@ def dispatch(db, method, path, body, api):
             timestamp = api.now()
             db.execute("INSERT OR REPLACE INTO file_preparations VALUES (?,?,?,?,?,?)",
                        (fid, purpose, json.dumps(data, ensure_ascii=False), status, revision + 1, timestamp))
+            old = json.loads(existing["payload_json"]) if existing else {}
+            changes = api.field_changes({"status": existing["review_status"] if existing else None, "purpose": existing["purpose"] if existing else None,
+                                         "text": old.get("text"), "location": old.get("location")},
+                                        {"status": status, "purpose": purpose, "text": data.get("text"), "location": data.get("location")})
+            if (old.get("attendance_rows") or []) != data["attendance_rows"]:
+                changes.append({"field": "attendance_rows", "before": len(old.get("attendance_rows") or []), "after": len(data["attendance_rows"])})
+            if (old.get("survey_rows") or []) != data["survey_rows"]:
+                changes.append({"field": "survey_rows", "before": len(old.get("survey_rows") or []), "after": len(data["survey_rows"])})
+            api.record_event(db, file["activity_id"], fid, "preparation_saved", {"changes": changes, "revision": revision + 1}, entity="file", label=file["name"])
             db.execute("UPDATE activities SET updated_at=? WHERE id=?", (timestamp, file["activity_id"]))
             updated = api.get_activity(db, file["activity_id"])
             for record in updated["records"]:
@@ -378,7 +387,14 @@ def dispatch(db, method, path, body, api):
         rid = record["id"]
         db.execute("UPDATE records SET title=?, fields_json=?, review_status='pending_review',updated_at=? WHERE id=?",
                    (title.strip(), json.dumps(fields, ensure_ascii=False), api.now(), rid))
-        api.record_event(db, aid, rid, "edited")
+        old_keys = [c["key"] for c in json.loads(draft["citations_json"])] if draft else []
+        new_keys = [c["key"] for c in citations]
+        changes = api.field_changes({"title": record["title"], **{k: v for k, v in record["fields"].items() if k != "evidence_reference"}},
+                                    {"title": title.strip(), **{k: v for k, v in fields.items() if k != "evidence_reference"}})
+        if old_keys != new_keys:
+            titles = {c["key"]: c["title"] for c in [*json.loads(draft["citations_json"] if draft else "[]"), *citations]}
+            changes.append({"field": "citations", "before": [titles.get(k, k) for k in old_keys], "after": [titles.get(k, k) for k in new_keys]})
+        api.record_event(db, aid, rid, "edited", {"changes": changes}, label=title.strip())
     else:
         rid = api.add_record(db, aid, {"category": "impact", "title": title, "fields": fields,
                                     "source": {"kind": "manual", "label": str(t("source.impact_workspace", "en"))}})

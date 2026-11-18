@@ -225,6 +225,10 @@ citation at the last cursor position. Evaluation method holds the real method (d
 kinds, e.g. 問卷、錄音逐字稿); the AI model stays in `ai_draft`. The evidence-reference field is generated from
 the citations on save and not shown. At most 100 sources can be saved per draft.
 
+Contradicting evidence (prompt v4): the model must not pick one side; it states both with citations or writes the
+contradiction into limitations, and lists it in `conflicts` (description + S labels). Entries without a real S label
+are dropped; the rest are stored in `ai_draft.conflicts` and shown on the desk with the cited sources.
+
 Draft with AI: topics dialog → full-width "確認要送出的資料" page (back button to the topics) where the person ticks
 files or columns; nothing is ticked automatically. Drafting with AI starts only from the Impact tab and always
 creates new drafts; it never overwrites an open draft (the desk has no AI button).
@@ -291,9 +295,8 @@ Uses `env_config` for `OPENAI_API_KEY` and `OPENAI_MODEL` (default `gpt-4o-mini`
 logged or returned; the browser only receives `activity.ai_enabled` (boolean) and `ai_capabilities`.
 
 **Context.** Sources are `impact_workflow.sources(activity)`, confirmed only unless "Include unconfirmed
-sources" is ticked. The writing-desk tree selection is respected: unchecked sources/columns are not sent as
-text (the client sends `source_keys`; if nothing is checked, Draft with AI first checks every visible source
-and asks the person to uncheck what must not be sent). Program-computed units (`summary:`, `stats:`,
+sources" is ticked. Only the files / columns ticked on the "確認要送出的資料" page are sent as text (the client
+sends `source_keys`; nothing is ticked automatically and Send is disabled until a column is ticked). Program-computed units (`summary:`, `stats:`,
 `attendance:`) are always sent, even for unchecked columns. Open-text `record:` units are skipped when the
 same answers are sent as individual `response:` units. When the rendered evidence fits `BUDGET_CHARS`
 (temporarily 3,000 characters for the retrieval trial, previously 60,000) every selected unit is sent whole (mode `whole`); otherwise the

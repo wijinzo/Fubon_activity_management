@@ -54,7 +54,7 @@ import impact_workflow
 
 API_URL = "https://api.openai.com/v1/chat/completions"
 DEFAULT_MODEL = "gpt-4o-mini"
-PROMPT_VERSION = "impact-ai-v3"
+PROMPT_VERSION = "impact-ai-v4"
 # Evidence characters (rendered user message) sent whole before switching to per-topic retrieval.
 # Temporary retrieval trial: lower than the roughly 10k-character questionnaire so BM25 is exercised.
 # This is an evidence-selection budget, not a token limit for the complete model request.
@@ -460,6 +460,7 @@ RULES = """證據說明：
 4. 引用填答者原話時用「」，「」內的文字必須與證據完全相同。
 5. 意向或打算（例如「想再參加」「接下來想做」）只是填答者自述，不可寫成已發生的行為改變；活動當下的自評也不代表長期改變。證據限制寫在 limitations。
 6. 使用繁體中文（臺灣用語）。heading 不超過 20 字，像範例一樣是一個成果短語。
+7. 證據互相矛盾時（例如不同來源給的人數、日期、時數或說法不同），不可只挑其中一個，也不可自行解釋成兩者都成立：在句子中並列兩種說法並各自引用，或寫進 limitations。只要不同來源的同類數字不一樣，就必須在 conflicts 列出（description 簡述矛盾，evidence 列出相關的 S 編號），即使你已寫進 limitations。沒有矛盾才回傳空陣列。
 7. text 中不要寫證據編號（編號只放在 evidence）；basis 不要加「」。不要用「顯著」「大幅」「明顯」等證據無法支持的程度詞；自評結果寫成「填答者表示／自評」。"""
 
 DRAFT_SYSTEM = ("你是基金會專案的社會影響（Impact）報告撰寫助理。請只依據提供的「證據」，針對指定主題撰寫一則衝擊草稿，供人工審閱。\n\n"
@@ -477,15 +478,18 @@ _SENTENCES = {"type": "array", "items": {"type": "object", "additionalProperties
                                          "properties": {"text": {"type": "string"},
                                                         "evidence": {"type": "array", "items": {"type": "string"}},
                                                         "basis": {"type": "string"}}}}
+_CONFLICTS = {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["description", "evidence"],
+                                         "properties": {"description": {"type": "string"},
+                                                        "evidence": {"type": "array", "items": {"type": "string"}}}}}
 DRAFT_SCHEMA = {"name": "impact_topic_draft", "strict": True, "schema": {
-    "type": "object", "additionalProperties": False, "required": ["heading", "sentences", "limitations"],
-    "properties": {"heading": {"type": "string"}, "sentences": _SENTENCES, "limitations": {"type": "string"}}}}
+    "type": "object", "additionalProperties": False, "required": ["heading", "sentences", "limitations", "conflicts"],
+    "properties": {"heading": {"type": "string"}, "sentences": _SENTENCES, "limitations": {"type": "string"}, "conflicts": _CONFLICTS}}}
 INTEGRATE_SCHEMA = {"name": "impact_final", "strict": True, "schema": {
     "type": "object", "additionalProperties": False, "required": ["impacts"],
     "properties": {"impacts": {"type": "array", "items": {
-        "type": "object", "additionalProperties": False, "required": ["heading", "sentences", "limitations", "drafts"],
+        "type": "object", "additionalProperties": False, "required": ["heading", "sentences", "limitations", "drafts", "conflicts"],
         "properties": {"heading": {"type": "string"}, "sentences": _SENTENCES, "limitations": {"type": "string"},
-                       "drafts": {"type": "array", "items": {"type": "string"}}}}}}}}
+                       "drafts": {"type": "array", "items": {"type": "string"}}, "conflicts": _CONFLICTS}}}}}}
 EXPAND_SYSTEM = ("你協助建立關鍵字檢索。使用者給一個社會影響主題名稱，請提供 8 到 12 個繁體中文查詢詞："
                  "填答者在問卷開放題或訪談中描述這個主題時可能使用的字詞（2 到 6 字）。只回傳詞語。")
 EXPAND_SCHEMA = {"name": "topic_query_words", "strict": True, "schema": {
@@ -709,6 +713,20 @@ def verify_sentences(sentences, labels):
     return kept, dropped
 
 
+def verify_conflicts(items, labels):
+    """Contradictions the model reports between pieces of evidence. Kept only with at least one real S label."""
+    out = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        cited = [str(e).strip().strip("[]").upper() for e in item.get("evidence") or []]
+        cited = [l for l in dict.fromkeys(cited) if l in labels]
+        text = str(item.get("description") or "").strip()[:200]
+        if cited and text:
+            out.append({"description": text, "labels": cited, "keys": [labels[l]["key"] for l in cited]})
+    return out[:10]
+
+
 def compose(kept):
     """Narrative text with [n] markers numbered by first appearance, and the cited keys in that order."""
     order = []
@@ -732,7 +750,8 @@ METHOD_NAMES = (("answer", "問卷"), ("statistics", "問卷"), ("summary", "問
 def evaluation_method(keys, current):
     """The real evaluation method, from the kinds of the cited sources (e.g. "問卷、錄音逐字稿").
     Which model wrote the draft is kept in ai_draft, not in this report field."""
-    kinds = {unit_kind(current[k]) for k in keys if k in current}
+    # Activity-record summaries (summary:activity:…) come from activity records, not from a questionnaire.
+    kinds = {"record" if k.startswith("summary:activity:") else unit_kind(current[k]) for k in keys if k in current}
     return "、".join(dict.fromkeys(name for kind, name in METHOD_NAMES if kind in kinds))
 
 
@@ -864,6 +883,7 @@ def _draft(api, aid, body):
         extras = {"kind": "topic", "topic": topic["name"], "query": topic["query"], "model": used_model,
                   "prompt_version": PROMPT_VERSION, "payload_hash": payload_hash(model, messages),
                   "sentences": kept, "dropped": dropped, "examples": [e["id"] for e in examples],
+                  "conflicts": verify_conflicts(content.get("conflicts"), context["labels"]),
                   "usage": usage, "elapsed_s": elapsed, "generated_at": api.now(), **_summary(context)}
         version = body.get("version") if type(body.get("version")) is int else None
         rid = save_draft(db, api, aid, heading, kept, limitations, extras, current, record_id, version)
@@ -951,6 +971,7 @@ def _integrate(api, aid, body):
                       "payload_hash": payload_hash(model, messages), "sentences": kept, "dropped": dropped,
                       "integrated_from": draft_ids, "drafts_used": list(dict.fromkeys(used)),
                       "examples": [e["id"] for e in examples], "usage": usage, "elapsed_s": elapsed,
+                      "conflicts": verify_conflicts(impact.get("conflicts"), context["labels"]),
                       "generated_at": api.now(), **_summary(context)}
             rid = save_draft(db, api, aid, heading, kept, str(impact.get("limitations") or "").strip()[:2000], extras, current)
             saved.append(rid)
@@ -970,6 +991,8 @@ def _integrate(api, aid, body):
                 else:  # a confirmed manual draft
                     db.execute("INSERT INTO impact_ai_drafts VALUES (?,?,?,?,?,?,?)",
                                (rid, "manual", "", "integrated", json.dumps(into), json.dumps({"kind": "manual"}), api.now()))
+                titles = {r["id"]: r["title"] for r in db.execute(f"SELECT id, title FROM records WHERE id IN ({','.join('?' * len(saved))})", saved)} if saved else {}
+                api.record_event(db, aid, rid, "integrated", {"into": [titles.get(x, x) for x in saved]})
         return {"saved": saved, "results": results, "run_id": run_id, "usage": usage, "elapsed_s": elapsed,
                 **_summary(context), "activity": api.get_activity(db, aid)}
 

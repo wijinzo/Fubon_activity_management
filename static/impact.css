@@ -173,3 +173,9 @@
 .cite-item-main{order:0}.cite-item-actions{order:1}.cite-item .warning-text{order:2}
 #desk-check-count[hidden]{display:none}.flow-summary{top:84px}
 .impact-row.last-viewed{background:var(--accent-light);box-shadow:inset 3px 0 var(--accent)}
+/* Clues in the Evidence drawer */
+.clue-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.clue-list li{border:1px solid var(--line);border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:4px}
+.clue-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.clue-list q{font-size:13px;color:var(--ink)}.clue-list small{color:var(--muted)}
+.clue-list .btn{align-self:flex-start}
+.desk-ai-conflicts{margin-top:8px;padding:10px 12px;border:1px solid #f3b9a8;background:#fff3ef;border-radius:8px;font-size:13px}.desk-ai-conflicts ul{margin:6px 0;padding-left:18px}
