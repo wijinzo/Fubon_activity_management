@@ -140,7 +140,7 @@ class RequestLanguageTests(unittest.TestCase):
             stored = db.execute("SELECT warning FROM files").fetchone()[0]
         self.assertIn("file.document_saved", stored)
         zh, en = self.call(f"/api/activities/{aid}")["json"], self.call(f"/api/activities/{aid}", lang="en")["json"]
-        self.assertEqual(zh["files"][0]["warning"], "已儲存為佐證資料，未自動擷取檔案內容。")
+        self.assertEqual(zh["files"][0]["warning"], "已儲存為上傳資料，未自動擷取檔案內容。")
         self.assertEqual(en["files"][0]["warning"], "Saved as supporting evidence. No automatic document extraction was performed.")
         self.assertEqual(en["files"][0]["warning_items"][0]["code"], "file.document_saved")
         self.assertIn("未提供：參與對象", [i["message"] for i in zh["records"][0]["issues"]])

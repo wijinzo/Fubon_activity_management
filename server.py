@@ -278,7 +278,7 @@ def validate_record(body, custom_fields=()):
             import math
             if not math.isfinite(value):
                 raise RequestError("err.finite_number")
-        if key in ("personnel_count", "participant_count") and value is not None and (type(value) is not int or value < 0):
+        if key in ("personnel_count", "participant_count", "unique_participant_count") and value is not None and (type(value) is not int or value < 0):
             raise RequestError("err.non_negative_integer", label=field_label(key))
         if key in ("working_hours", "total_person_hours", "resource_quantity", "activity_duration_hours") and value is not None and (type(value) not in (int, float) or value < 0):
             raise RequestError("err.non_negative_number", label=field_label(key))
@@ -524,7 +524,7 @@ def delete_activity(db, activity):
         marks = ",".join("?" for _ in chunk)
         for table in ("evidence_links", "review_decisions", "impact_drafts", "impact_ai_drafts"):
             db.execute(f"DELETE FROM {table} WHERE record_id IN ({marks})", chunk)
-    for table in ("records", "review_events", "impact_ai_runs", "slide_edits", "conflict_decisions", "clues"):
+    for table in ("records", "review_events", "impact_ai_runs", "slide_edits", "conflict_decisions", "conflict_overrides", "clues"):
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
             db.execute(f"DELETE FROM {table} WHERE activity_id=?", (aid,))
     db.execute("DELETE FROM activities WHERE id=?", (aid,))
@@ -1115,7 +1115,7 @@ def _application(environ, start_response):
                     extra.append(("Content-Disposition", 'attachment; filename="activity-report.html"'))
             else:
                 content, mime = json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8"
-        elif method == "GET" and path in ("/", "/i18n.js", "/app.js", "/workspace.js", "/impact.js", "/audio.js", "/attendance.js", "/photo.js", "/attendance.css", "/style.css", "/workspace.css", "/impact.css", "/zh.css"):
+        elif method == "GET" and path in ("/", "/i18n.js", "/app.js", "/workspace.js", "/impact.js", "/audio.js", "/attendance.js", "/photo.js", "/document.js", "/upload_usage.js", "/attendance.css", "/style.css", "/workspace.css", "/impact.css", "/zh.css"):
             name = "index.html" if path == "/" else path[1:]
             content = (ROOT / "static" / name).read_bytes()
             mime = ("text/html" if name.endswith(".html") else "text/javascript" if name.endswith(".js") else "text/css") + "; charset=utf-8"

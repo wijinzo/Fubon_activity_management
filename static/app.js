@@ -1,5 +1,14 @@
 'use strict';
 const $ = s => document.querySelector(s);
+// Keep the input node intact while an IME candidate (Zhuyin/Pinyin/etc.) is being composed.
+function bindSearchInput(input,apply){
+  if(!input)return;
+  let composing=false,last=input.value;
+  const commit=()=>{if(input.value===last)return;last=input.value;apply(input.value);};
+  input.addEventListener('compositionstart',()=>{composing=true;});
+  input.addEventListener('compositionend',()=>{composing=false;commit();});
+  input.addEventListener('input',event=>{if(!composing&&!event.isComposing)commit();});
+}
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Compatibility objects: labels now come from the catalog (label.* keys in i18n.js).
 const LABELS = {};
@@ -11,6 +20,7 @@ const displayValue = (key, value, demo=false) => ['personnel_type','contribution
 const sourceText = value => value;
 const recordSourceLabel = record => record.source_label || record.source?.label;
 const paths = {
+  archive:'M3 3h18v5H3zM5 8v13h14V8M9 12h6',
   plus:'M12 5v14M5 12h14', arrow:'M5 12h14m-5-5 5 5-5 5', back:'M19 12H5m5-5-5 5 5 5',
   file:'M14 2H5v20h14V7l-5-5Zm0 0v5h5M8 12h8M8 16h8', folder:'M3 7V4h6l2 3h10v13H3V7Z',
   upload:'M12 16V3m-5 5 5-5 5 5M4 14v7h16v-7', search:'M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
@@ -77,7 +87,7 @@ function renderList() {
   const pending=activities.reduce((s,a)=>s+a.pending_count,0);
   main.innerHTML=`<div class="page-heading"><div><h1>${t('shell.activities')}</h1><p>${t('app.activities_count',{n:activities.length})}<span class="meta-divider">／</span>${t('app.pending_review_count',{n:pending})}</p></div><button class="btn primary" data-action="new">${icon('plus')} ${t('app.new_activity')}</button></div>
   <section><div class="list-toolbar"><div class="search">${icon('search')}<input id="activity-search" type="search" aria-label="${esc(t('app.search_aria'))}" placeholder="${esc(t('app.search_placeholder'))}"></div><button class="btn text" data-action="demo">${t('app.open_sample')}</button></div><div class="panel" id="activity-list"></div></section>`;
-  listRows('');$('#activity-search').addEventListener('input',e=>listRows(e.target.value));
+  listRows('');bindSearchInput($('#activity-search'),value=>listRows(value));
 }
 
 function listRows(query) {
@@ -240,7 +250,7 @@ function renderReport() {
 async function route() {
   const generation=++routeGeneration;
   const [view,id]=location.hash.replace('#','').split('/');
-  const section=['projects','project'].includes(view)?'#projects':'#activities';
+  const section=view==='trash'?'#trash':['projects','project'].includes(view)?'#projects':'#activities';
   document.querySelectorAll('.nav-link').forEach(link=>link.classList.toggle('active',link.getAttribute('href')===section));
   main.innerHTML=`<div class="loading-state">${t('common.loading')}</div>`;
   try {

@@ -120,3 +120,9 @@ dialog.survey-dialog #modal-content>.survey-form{flex:1 1 auto;min-height:0;disp
 .change-log-tools select{width:auto;min-width:160px}.change-log-tools label{margin:0;font-weight:600}
 .trash-banner{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-bottom:14px;padding:10px 14px;border:1px solid #f3b9a8;background:#fff3ef;border-radius:10px}
 .trash-log{margin-top:16px;padding:16px 18px}.trash-log h2{margin:0 0 8px}.trash-log ul{list-style:none;margin:0;padding:0;display:grid;gap:6px}.trash-log time{color:var(--muted);font-size:12px;margin-left:6px}
+#count-fix-form [hidden]{display:none}
+#activity-list .batch-toolbar>.actions{margin-left:auto}
+#activity-list .activity-row.selected{background:var(--accent-light)}
+#activity-list [data-archive-select],#activity-list [data-archive-all]{accent-color:var(--accent)}
+.btn[data-archive-picker],.btn[data-archive-submit]{background:#fff;color:var(--red);border-color:var(--red)}
+#document-preview[hidden]{display:none}
