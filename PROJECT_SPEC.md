@@ -52,9 +52,11 @@ does not create report records, and is excluded from actual-count clue extractio
 text on the server. No actual Inputs/Outputs or achieved Impact are inferred. Raw requests are not added to AI-run logs.
 
 Planning field application (2026-11-20): document use-location details list each extracted item and its destination.
-Extraction automatically fills empty activity_date/activity_time/location fields from a unique explicit date/time/venue.
+Extraction automatically fills empty activity_date/activity_time/location fields without per-field Apply actions.
+Time/location require a unique explicit candidate; dates follow the earliest-day rule below.
 Dates select the earliest valid stated day across ranges or multiple extracted date items; abbreviated endpoints
-use the year/month explicitly supplied in the same date expression. The full period remains in the source snapshot.
+use the year/month explicitly supplied in the same date expression. For example, “2026 年 8 月 4 日至 8 月 7 日”
+becomes `2026-08-04`. The full period, original quotation and page remain in the source snapshot.
 Missing years, invalid dates, conflicting non-date candidates and overlong values stay unfilled.
 Existing values are never overwritten automatically; differences are shown beside the source. Automatic metadata has
 an automatic:true source snapshot and remains labelled pending source review until its preparation is confirmed.
@@ -69,6 +71,8 @@ identified when viewing that snapshot. Manual activity edits clear attribution f
 actual Inputs/Outputs or achieved Impact, and does not alter the planning source. Other extracted items remain labelled
 planning references to the relevant category, rather than an undifferentiated Impact destination. Existing documents
 can be manually supplemented or regenerated to extract time/location; existing stored items stay supported.
+Restart Python and refresh the browser after updating. Existing documents are not automatically re-extracted
+when code changes; use an explicit extraction action to regenerate them.
 
 Archive wording/layout (2026-11-20): the archive **destination** is labelled 「封存區」 / Archive and appears below
 Projects in the left navigation, with a storage-box icon and correct active navigation state. The list heading has a

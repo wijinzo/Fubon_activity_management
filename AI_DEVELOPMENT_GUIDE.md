@@ -3,7 +3,24 @@
 > Current human decision (2026-11-05): the A/B/C split below is obsolete. Do not ask
 > for a role or enforce its ownership/coordination boundaries. Scope work by the human's
 > requested feature. Existing privacy, validation, preservation and test rules still apply.
-> See IMPACT_WORKFLOW_SPEC.md for current Evidence/Impact contracts and AI placeholders.
+> See PROJECT_SPEC.md and IMPACT_WORKFLOW_SPEC.md for current extraction and AI contracts.
+
+## Current handoff rules (2026-11-20)
+
+These rules supersede conflicting historical role and coordination instructions below:
+
+- Follow the requested feature; do not ask for an A/B/C role or enforce former file ownership.
+- At each handoff, inspect Git for the current branch, commit and working-tree state. Preserve all
+  uncommitted and untracked files; review which tests to include before any requested commit.
+- Commit only on request. Never push unless explicitly requested. Never commit real questionnaires,
+  uploaded source data, databases or API keys.
+- Document extraction fills blank date/time/location fields automatically. Preserve existing values;
+  show differences for confirmation. Use the earliest stated day across date ranges or multiple dates,
+  retain the full period/quote/page, and do not guess missing years. Automatically filled metadata is
+  pending source review, not proof of actual execution or achieved outcomes.
+- Restart Python and refresh the browser after changes. Code updates do not re-extract existing documents.
+- The user reported a prior full regression of 162 tests with 1 skipped, followed by passing document
+  and browser tests for the earliest-date change. Do not present these historical results as a fresh run.
 
 Read this file before planning or editing this project. It is an operating guide for an AI coding assistant, not a request to implement every feature.
 

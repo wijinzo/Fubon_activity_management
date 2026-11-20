@@ -1,5 +1,34 @@
 # Activity Manager Development Guide
 
+## Current handoff baseline — 2026-11-20
+
+This section supersedes the historical status and A/B/C ownership notes below. Work by the requested
+feature without the former file-ownership restrictions. Use the latest PROJECT_SPEC.md updates and
+IMPACT_WORKFLOW_SPEC.md for detailed contracts.
+
+- AI Impact drafting/integration, photo descriptions, image/PDF attendance recognition, Groq audio
+  transcription and planning-document extraction are integrated. Older claims that AI is disconnected
+  or documents are only stored are historical. Questionnaire setup can update and recalculate an
+  imported sheet in place without prior deletion.
+- Document extraction automatically fills blank activity date, time and location fields; no per-field
+  Apply action is needed. Existing values are preserved; differences require human confirmation.
+- Date ranges or multiple activity dates use the earliest day: “2026 年 8 月 4 日至 8 月 7 日” becomes
+  `2026-08-04`. The full period, original quotation and page remain available. Missing years are not guessed.
+- Automatically filled fields remain marked pending source review. Planning does not establish that
+  an activity happened; planned participants, inputs and outcomes are not actual results.
+- User-reported prior validation covered automatic filling, existing-value preservation, provenance
+  and earliest dates. The latest full regression was 162 tests with 1 skipped; subsequent earliest-date
+  changes passed document and browser tests separately. These are historical results, not a fresh run
+  whenever this document is read or edited.
+- Restart Python and refresh the browser after changes. Existing documents are not re-extracted by a
+  code update; extraction must be requested separately.
+- Recheck branch, commit and working-tree state with Git at each handoff; snapshot names/counts are
+  not live state. Preserve uncommitted and untracked files. Review which tests belong in a commit.
+- Commit only on request and never push without an explicit request. Do not commit real questionnaires,
+  uploads, databases or API keys.
+
+The sections below are historical records; their gaps, test counts, UI names and ownership may be outdated.
+
 ## Evidence drawer, file deletion and source tree — 2026-11-06
 
 - Evidence: clicking a file row opens a side drawer (file details, purpose, preparation/review status,
