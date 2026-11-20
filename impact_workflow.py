@@ -44,7 +44,8 @@ def preparation(row):
     data = json.loads(row["payload_json"])
     return {"purpose": row["purpose"], "payload": data,
             "review_status": row["review_status"], "revision": row["revision"], "updated_at": row["updated_at"],
-            "processing_status": "photo_described" if data.get('photo_extraction') else
+            "processing_status": "proposal_prepared" if data.get('proposal_extraction') else
+            "photo_described" if data.get('photo_extraction') else
             "transcribed" if data.get("transcription") else
             "attendance_recognized" if data.get('attendance_extraction') else
             "manual_ready" if data["text"] or data["attendance_rows"] or data["survey_rows"] or data.get('attendance_table', {}).get('rows') else
@@ -263,7 +264,7 @@ def enrich(db, activity):
 def validate_payload(body, purpose, api):
     payload = body.get("payload")
     if not isinstance(payload, dict) or set(payload) - {"text", "location", "attendance_rows", "survey_rows",
-                                                        "transcript_segments", "transcription", "attendance_table", "attendance_extraction", "photo_extraction"}:
+                                                        "transcript_segments", "transcription", "attendance_table", "attendance_extraction", "photo_extraction", "proposal_items", "proposal_extraction"}:
         raise api.RequestError("prep.err.payload")
     result = {"text": api.clean_text(payload.get("text", ""), "prepared_text", 50000),
               "location": api.clean_text(payload.get("location", ""), "source_location", 300),
@@ -292,12 +293,22 @@ def validate_payload(body, purpose, api):
         if purpose != 'attendance' or result['attendance_rows']:
             raise api.RequestError('attendance.err.table')
         result['attendance_table'] = attendance.validate(payload['attendance_table'], api)
+    if 'proposal_items' in payload:
+        import proposal
+        if purpose!='document':raise api.RequestError('proposal.err.items')
+        result['proposal_items']=proposal.validate_items(payload['proposal_items'],api)
+        result['text']=proposal.as_text(result['proposal_items'])
     if len(json.dumps(result, ensure_ascii=False)) > 500000:
         raise api.RequestError("prep.err.too_large")
     return result
 
 
 def dispatch(db, method, path, body, api):
+    document_match=re.fullmatch(r'/api/files/(file_[a-f0-9]+)/document-pages(?:/(\d{1,3}))?',path)
+    if document_match:
+        if method!='GET':raise api.RequestError('err.method_not_supported',405)
+        import proposal
+        return proposal.preview(db,document_match[1],int(document_match[2]) if document_match[2] else None,api)
     pdf_match = re.fullmatch(r'/api/files/(file_[a-f0-9]+)/attendance-pages(?:/(\d{1,3}))?', path)
     if pdf_match:
         if method != 'GET':
@@ -315,6 +326,9 @@ def dispatch(db, method, path, body, api):
             import attendance
             return attendance.export(db, file, existing, body, api)
         if action == "process" and method == "POST":
+            import proposal
+            handled=proposal.process(db,file,existing,body,api)
+            if handled is not None:return handled
             import photo
             handled = photo.process(db, file, existing, body, api)
             if handled is not None:
@@ -339,6 +353,9 @@ def dispatch(db, method, path, body, api):
                 raise api.RequestError("prep.err.changed", 409)
             purpose = validate_purpose(body.get("purpose"), api.Path(file["name"]).suffix.lower(), api)
             data = validate_payload(body, purpose, api)
+            if purpose=='document' and existing and existing['purpose']=='document':
+                provenance=json.loads(existing['payload_json']).get('proposal_extraction')
+                if provenance:data['proposal_extraction']=provenance
             if purpose == 'photo' and existing and existing['purpose'] == 'photo':
                 provenance = json.loads(existing['payload_json']).get('photo_extraction')
                 if provenance:

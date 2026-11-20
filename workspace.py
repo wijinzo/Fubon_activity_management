@@ -13,6 +13,8 @@ def present(value):
 
 def suggested_fields(record):
     fields = record["fields"]
+    if record.get('source',{}).get('kind')=='manual_count':
+        return ['participant_group','notes','unique_participant_count' if record['source'].get('measure')=='unique_people' else 'participant_count']+(['activity_date'] if record['source'].get('measure')=='session' else [])
     return {
         "stakeholders": ["participant_group", "organization_name"],
         "inputs": (["resource_item", "resource_quantity", "resource_unit"]
@@ -78,6 +80,8 @@ def enrich_activity(activity):
         "field_coverage": round(100 * populated / expected) if expected else None,
         "field_coverage_basis": t("summary.coverage_basis"),
         "participant_attendances": metric("outputs", "participant_count"),
+        "reviewed_unique_counts": [{"scope":r['source'].get('activity_name'),"value":r['fields']['unique_participant_count']}
+            for r in confirmed if r.get('source',{}).get('kind')=='manual_count' and type(r['fields'].get('unique_participant_count')) is int],
         "personnel_hours": metric("inputs", "total_person_hours"),
         "recorded_participant_attendances": metric("outputs", "participant_count", active),
         "recorded_personnel_hours": metric("inputs", "total_person_hours", active),

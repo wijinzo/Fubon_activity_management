@@ -14,6 +14,11 @@ This is a **loopback-only demo server**: no accounts, malware scanning, backgrou
 
 ## What it does
 
+- **Planning documents**: purpose Brief / document can automatically prepare PDF, DOCX, TXT and image content after
+  upload. Review goals, planned participants/dates/resources, activities and expected outcomes against source quotations.
+  Confirmed content stays planning reference, never actual attendance or achieved Impact. Requires `OPENAI_API_KEY`;
+  optional `OPENAI_DOCUMENT_MODEL` defaults to `gpt-4.1-mini`. PDF uses the same Poppler setup and 10-page limit.
+
 - **Evidence preparation**: choose a file purpose, review the original, manually prepare text,
   questionnaire answers or attendance rows, and save/confirm. Attendance image recognition and
   audio transcription are optional API integrations; attendance counts are calculated by the application.

@@ -328,7 +328,7 @@ function deskAddSourceDialog(editor){
   openModal(t('desk.add_source'),`<p class="helper">${t('desk.add_source_dialog_help')}</p><input id="desk-source-query" type="search" placeholder="${t('imp.editor.find')}" aria-label="${t('imp.editor.find')}"><label class="inline-check"><input type="checkbox" id="desk-source-pending" ${editor.showPending?'checked':''}> ${t('imp.editor.include_pending')}</label><div id="desk-source-tree" class="desk-source-tree"></div>`);
   modal.classList.add('ai-dialog','desk-source-dialog');
   const paint=()=>{$('#desk-source-tree').innerHTML=deskSourceTreeHtml(editor,$('#desk-source-query').value);};
-  $('#desk-source-query').oninput=paint;$('#desk-source-pending').onchange=e=>{editor.showPending=e.target.checked;paint();};paint();$('#desk-source-query').focus();
+  bindSearchInput($('#desk-source-query'),paint);$('#desk-source-pending').onchange=e=>{editor.showPending=e.target.checked;paint();};paint();$('#desk-source-query').focus();
 }
 function impactEditorPanel(editor){
   const record=aiRecord(editor),ai=record?.ai_draft;
@@ -787,7 +787,7 @@ function clueValue(c){
   if(c.value!=null)return `${c.approx?t('clue.about'):''}${fmtNumber(c.value)} ${t(clueUnits[c.type])}`;
   return c.value_text;
 }
-function canExtractClues(file){const p=file?.preparation;return !!(activity.ai_enabled&&p?.review_status==='confirmed'&&!['survey','attendance'].includes(filePurpose(file)));}
+function canExtractClues(file){const p=file?.preparation;return !!(activity.ai_enabled&&p?.review_status==='confirmed'&&!p.payload?.proposal_items&&!['survey','attendance'].includes(filePurpose(file)));}
 function clueSection(file){
   const list=(activity.clues||[]).filter(c=>c.file_id===file.id);
   if(!list.length&&!canExtractClues(file))return '';

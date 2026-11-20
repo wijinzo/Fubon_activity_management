@@ -33,6 +33,7 @@ def init_db(db):
     db.execute("CREATE TABLE IF NOT EXISTS conflict_decisions (activity_id TEXT NOT NULL, conflict_key TEXT NOT NULL, "
                "decision TEXT NOT NULL, choice INTEGER, note TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL, "
                "PRIMARY KEY(activity_id, conflict_key))")
+    db.execute('CREATE TABLE IF NOT EXISTS conflict_overrides (activity_id TEXT NOT NULL, conflict_key TEXT NOT NULL, payload_json TEXT NOT NULL, PRIMARY KEY(activity_id,conflict_key))')
 
 
 def _text(value):
@@ -244,6 +245,9 @@ def _name_conflicts(activity, clues):
 
 def compute(db, activity):
     clues = activity["clues"] if "clues" in activity else load_clues(db, activity["id"])
+    overrides = [json.loads(r['payload_json']) for r in db.execute('SELECT payload_json FROM conflict_overrides WHERE activity_id=?',(activity['id'],))]
+    rejected = {i['ref']['clue_id'] for o in overrides for i in o['conflict']['items'] if i['ref'].get('clue_id')}
+    clues = [c for c in clues if c['id'] not in rejected]
     found = _value_conflicts(activity, clues) + _logic_conflicts(activity, clues) + _name_conflicts(activity, clues)
     decisions = {row["conflict_key"]: dict(row) for row in db.execute("SELECT * FROM conflict_decisions WHERE activity_id=?", (activity["id"],))}
     for conflict in found:
@@ -253,6 +257,10 @@ def compute(db, activity):
         conflict["decision"] = {"decision": decision["decision"], "choice": decision["choice"], "note": decision["note"],
                                 "updated_at": decision["updated_at"]} if decision else None
         conflict["open"] = conflict["kind"] != "approx" and not decision
+    for override in overrides:
+        saved = override['conflict']
+        saved.update(open=False,decision={**override['decision'],'updated_at':override['timestamp']})
+        if not any(c['key']==saved['key'] for c in found):found.append(saved)
     return found
 
 
@@ -266,6 +274,9 @@ def dispatch(db, method, path, body, api):
     if key not in known:
         raise api.RequestError("conflict.err.unknown")
     previous = known[key].get("decision")
+    if decision in ('reject','manual') or (decision is None and previous and previous['decision'] in ('reject','manual')):
+        return resolve_counts(db,activity,known[key],body,api)
+    if previous_count_decision(known[key]):raise api.RequestError('count_fix.undo_first',409)
 
     def log(action, after):
         api.record_event(db, activity["id"], key, action, {"message": known[key]["message"],
@@ -285,3 +296,73 @@ def dispatch(db, method, path, body, api):
                (activity["id"], key, decision, choice if decision == "adopt" else None, note.strip(), api.now()))
     log("conflict_decided", {"decision": decision, "adopted": known[key]["items"][choice]["value"] if decision == "adopt" else None, "note": note.strip()})
     return api.get_activity(db, activity["id"])
+
+
+def resolve_counts(db,activity,conflict,body,api):
+    key=conflict['key'];decision=body.get('decision')
+    old=db.execute('SELECT payload_json FROM conflict_overrides WHERE activity_id=? AND conflict_key=?',(activity['id'],key)).fetchone()
+    if decision is None:
+        saved=json.loads(old['payload_json']) if old else None
+        if not saved:raise api.RequestError('conflict.err.unknown')
+        for original in saved['originals']:
+            row=db.execute('SELECT * FROM records WHERE id=?',(original['id'],)).fetchone()
+            if not row or row['review_status']!='excluded' or row['fields_json']!=original['fields_json'] or row['source_json']!=original['source_json']:
+                raise api.RequestError('count_fix.changed',409)
+        rid=saved.get('record_id')
+        if rid:
+            row=db.execute('SELECT * FROM records WHERE id=?',(rid,)).fetchone()
+            if not row or row['fields_json']!=saved['correction_fields'] or row['source_json']!=saved['correction_source']:
+                raise api.RequestError('count_fix.changed',409)
+            db.execute('DELETE FROM evidence_links WHERE record_id=?',(rid,))
+            db.execute('DELETE FROM review_decisions WHERE record_id=?',(rid,))
+            db.execute('DELETE FROM records WHERE id=?',(rid,))
+        for original in saved['originals']:
+            db.execute('UPDATE records SET review_status="pending_review",updated_at=? WHERE id=?',(api.now(),original['id']))
+        db.execute('DELETE FROM conflict_overrides WHERE activity_id=? AND conflict_key=?',(activity['id'],key))
+        api.record_event(db,activity['id'],key,'count_resolution_undone',{},entity='conflict',label=conflict['message'])
+        return api.get_activity(db,activity['id'])
+    if old or previous_count_decision(conflict):raise api.RequestError('count_fix.undo_first',409)
+    if conflict['field']!='participant_count':raise api.RequestError('conflict.err.invalid')
+    note=api.clean_text(body.get('note',''),'basis',500,True)
+    spec={'decision':decision,'note':note}
+    if decision=='manual':
+        measure=body.get('measure');value=body.get('value')
+        if measure not in ('attendances','unique_people','session') or type(value) is not int or not 0<=value<=100000000:
+            raise api.RequestError('count_fix.invalid')
+        scope=api.clean_text(body.get('scope',''),'scope',160,True)
+        date=api.clean_text(body.get('date',''),'date',10)
+        if measure=='session':
+            import datetime
+            try:
+                if datetime.date.fromisoformat(date).isoformat()!=date:raise ValueError()
+            except ValueError:raise api.RequestError('count_fix.date')
+        spec.update(measure=measure,value=value,scope=scope,date=date)
+    originals=[]
+    for rid in {i['ref']['record_id'] for i in conflict['items'] if i['ref'].get('record_id')}:
+        row=db.execute('SELECT * FROM records WHERE id=? AND activity_id=?',(rid,activity['id'])).fetchone()
+        if row and row['category']=='outputs' and row['review_status']!='excluded':
+            originals.append({k:row[k] for k in ('id','fields_json','source_json','review_status')})
+    if not originals and not any(i['ref'].get('clue_id') for i in conflict['items']):raise api.RequestError('count_fix.no_outputs')
+    for original in originals:
+        db.execute('UPDATE records SET review_status="excluded",updated_at=? WHERE id=?',(api.now(),original['id']))
+        api.record_event(db,activity['id'],original['id'],'count_not_adopted',{'basis':note},label=conflict['message'])
+    saved={'conflict':conflict,'decision':spec,'originals':originals,'timestamp':api.now(),'record_id':None}
+    if decision=='manual':
+        fields={'participant_group':scope,'activity_name':scope,'participant_count':value if measure!='unique_people' else None,
+                'unique_participant_count':value if measure=='unique_people' else None,
+                'activity_date':date if measure=='session' else None,'notes':note}
+        rid=api.add_record(db,activity['id'],{'category':'outputs','title':str(t('count_fix.title',scope=scope))[:180],
+            'fields':fields,'source':{'kind':'manual_count','label':str(t('count_fix.source')),'activity_name':scope,
+                                    'activity_date':date if measure=='session' else None,'measure':measure,'conflict_key':key,'basis':note}})
+        row=db.execute('SELECT fields_json,source_json FROM records WHERE id=?',(rid,)).fetchone()
+        saved.update(record_id=rid,correction_fields=row['fields_json'],correction_source=row['source_json'])
+        spec['record_id']=rid
+    db.execute('INSERT INTO conflict_overrides VALUES (?,?,?)',(activity['id'],key,json.dumps(saved,ensure_ascii=False)))
+    db.execute('DELETE FROM conflict_decisions WHERE activity_id=? AND conflict_key=?',(activity['id'],key))
+    api.record_event(db,activity['id'],key,'count_resolved',spec,entity='conflict',label=conflict['message'])
+    db.execute('UPDATE activities SET updated_at=? WHERE id=?',(api.now(),activity['id']))
+    return api.get_activity(db,activity['id'])
+
+
+def previous_count_decision(conflict):
+    return (conflict.get('decision') or {}).get('decision') in ('reject','manual')

@@ -141,6 +141,9 @@ def outputs(activity):
     records = _confirmed(activity, "outputs")
     series = {}
     for record in records:
+        if record.get('source',{}).get('kind')=='manual_count':
+            series.setdefault('__manual__'+record['id'],[]).append(record)
+            continue
         if ((record.get("source") or {}).get("survey") and
                 all(record["fields"].get(k) is None for k in ("participant_count", "activity_duration_hours"))):
             continue
@@ -148,6 +151,13 @@ def outputs(activity):
         series.setdefault(name, []).append(record)
     parts = []
     for name, group in series.items():
+        if name.startswith('__manual__'):
+            record=group[0];f=record['fields'];unique=record['source'].get('measure')=='unique_people'
+            value=f.get('unique_participant_count') if unique else f.get('participant_count')
+            title=_text(record['source'].get('activity_name')) or _text(record['title'])
+            date=_text(f.get('activity_date'))
+            parts.append(f"{title}"+(f"（{date}）" if date else '')+f"\n- 人工核定：{value}{'位不重複參與者' if unique else '人次參與'}。\n- 核定依據：{_text(f.get('notes'))}")
+            continue
         counts = [r["fields"].get("participant_count") for r in group]
         attendances = (_num(_sum(counts)) if all(type(v) in (int, float) for v in counts) else None) or BLANK
         hours, notes = _session_hours(group)

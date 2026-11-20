@@ -123,7 +123,7 @@ def extract(api, file_id):
         prep = db.execute("SELECT * FROM file_preparations WHERE file_id=?", (file_id,)).fetchone()
         if not prep or prep["review_status"] != "confirmed":
             raise AIError("clues.err.not_confirmed")
-        if prep["purpose"] in ("survey", "attendance"):
+        if prep["purpose"] in ("survey", "attendance") or json.loads(prep['payload_json']).get('proposal_items'):
             raise AIError("clues.err.not_supported")
         activity = api.get_activity(db, file["activity_id"])
         names, _ = impact_ai.identity_names(db, api, activity)

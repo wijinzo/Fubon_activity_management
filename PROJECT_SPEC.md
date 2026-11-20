@@ -9,6 +9,62 @@ Integration baseline (2026-11-06): main's Projects/custom fields/Impact workspac
 
 **Current** means implemented in this checkout. **Placeholder** means the entry point exists but returns no data. **Open decision** means not implemented or agreed; do not build it automatically.
 
+Planning documents (2026-11-20): purpose `document` supports automatic preparation after upload (optional checkbox),
+or extraction from an existing file. PDF/images use the OpenAI vision API, one page per request (PDF up to 10 pages,
+existing Poppler setup). DOCX main-body text is read via stdlib ZIP/XML; UTF-8/UTF-16 TXT is decoded locally. Empty,
+unreadable, encrypted, oversized or unsupported content fails without overwriting the prior preparation. Text is limited
+to 50,000 characters, DOCX main XML to 8MB, extracted items to 100 and the preparation to 500k serialized characters.
+Uses `OPENAI_API_KEY`, optional `OPENAI_DOCUMENT_MODEL` (default `gpt-4.1-mini`). Content is sent only on an authorized
+auto-upload or explicit Extract action. Existing edits require overwrite consent. PDF preview routes:
+`GET /files/{id}/document-pages` and `GET /files/{id}/document-pages/{page}`.
+
+`proposal_items` store field, editable value, source quote and page. Fields: goal, target_group, planned_participants,
+planned_date, planned_resources, planned_activities, expected_outcomes, other. Text-source quotes are checked against
+decoded source text; PDF/image quotes require visual review. Numeric planned counts/dates must occur in their quote.
+`proposal_extraction` retains model/time, page count, source text and quote-check mode; clients cannot forge it.
+The editor shows source, values, quotes and PDF page links, progress and failure feedback. All generation starts pending.
+Confirmation makes it usable as **planning reference only**: prepared text repeats the planning/non-actual marker,
+does not create report records, and is excluded from actual-count clue extraction. Saving items rebuilds that labelled
+text on the server. No actual Inputs/Outputs or achieved Impact are inferred. Raw requests are not added to AI-run logs.
+
+Archive wording/layout (2026-11-20): the archive **destination** is labelled 「封存區」 / Archive and appears below
+Projects in the left navigation, with a storage-box icon and correct active navigation state. The list heading has a
+separate red 「封存活動」 / Archive activities button immediately left of New activity. It enters inline checkbox selection
+mode in the existing activity table, with selected count, select-all-visible, archive-selected and cancel actions.
+Clicking a row or using Space/Enter selects it rather than navigating; search/filter changes retain selected IDs and
+select-all affects only visible rows. Confirmation lists all selected names; calls archive each selected activity.
+Successful selections are removed even on a later partial failure; failed selections can be retried. No activity is
+archived just by entering selection mode; cancel clears the selection without changing data. No dropdown picker is used.
+Actions say 「移至封存」 / 「還原至活動」 and the archive explains that unused activities/data are kept and restorable.
+The existing `#trash`, `/trash`, restore endpoints and `deleted_at` storage remain unchanged. Permanent deletion is
+still a separately labelled explicit action; archive operations retain the original data.
+
+Count adjudication (2026-11-20): participant-count conflicts offer `reject` (all wrong, unknown) and `manual` decisions.
+Both require a basis note. Manual decisions require a nonnegative integer, counting definition (`attendances`,
+`unique_people`, `session`), scope, and a complete date for a session. All candidate **Output records** are excluded
+as whole records (including other fields); originals/values remain, so review individual records instead if their
+other fields must remain in the report. Source clues are not rewritten and their rejected IDs are excluded from new
+count-conflict comparisons. A separate pending `manual_count` Output stores the reviewed number, basis and scope;
+it must be confirmed through normal review before reporting. Unique people use `unique_participant_count`, not
+`participant_count`, and are displayed separately in reports. Reject-only leaves counts unknown, never fabricates zero.
+
+An additive `conflict_overrides` table stores the original conflict, candidate snapshots and replacement record ID.
+Resolved cards remain visible, link to the replacement record and can be undone. Undo removes the untouched replacement
+and restores candidates to **pending review**; it refuses to overwrite subsequently edited/deleted candidates or replacement
+records. Old "both" explanations are not parsed into numbers. Existing manually edited slide text remains user-owned;
+reset/review that output cell if a count change should update a custom slide. No AI calls are involved.
+
+Search input update (2026-11-20): activity, record, evidence and Impact source searches defer filtering while an IME
+composition is active, applying the committed text on `compositionend`. Record/evidence refresh preserves focus and
+the selection range; composing phonetic text must not replace the input node. Browser regression: `tests/browser_search.cjs`.
+
+Uploaded data update (2026-11-20): the Chinese UI calls Evidence 「上傳資料」 (English navigation: Uploaded data),
+without changing storage keys, purposes or URLs. File details show prepared-content location and editable text preview,
+possible downstream fields, and actual source/citation/file-link relationships. Possible destinations are navigation,
+not a claim of automatic report population. Source-record field buttons open/highlight the field; Impact citations open
+the draft. A record-level attachment without field provenance is explicitly labelled as such, with no fabricated field
+attribution. These links reflect current activity records/citation snapshots, including excluded or stale review status.
+
 ## 1 Scope
 
 Workflow: one workspace → upload files or enter records → review → confirmed four-category HTML report.

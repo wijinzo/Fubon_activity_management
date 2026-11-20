@@ -46,6 +46,23 @@ const base='http://127.0.0.1:8777';
   const result=await api(`/activities/${a.id}`),file=result.files.find(f=>f.id===fid);
   assert.equal(file.preparation.review_status,'confirmed');assert.equal(result.records.length,0);
   assert.equal(file.preparation.payload.text,'Human-reviewed description of the workshop presentation.');
+  await page.locator('[data-work="evidence-detail"]').click();
+  await page.locator('.upload-usage').waitFor();
+  assert((await page.locator('.upload-usage').innerText()).includes('No linked record or citation yet'));
+  assert((await page.locator('.upload-usage .source-quote').innerText()).includes('Human-reviewed description'));
+  await page.locator('.upload-usage [data-upload-use="destination"]').first().click();
+  await page.waitForURL('**/impact');
+  // Real record-source relationships, not inferred photo content, determine field links.
+  await api(`/activities/${a.id}/records`,'POST',{category:'outputs',title:'Reviewed participation',fields:{participant_count:7,participant_group:'Participants'},source:{kind:'manual',file_id:fid,label:'Synthetic linked source'}});
+  await page.goto(base+`/#activity/${a.id}/evidence`);
+  await page.locator('[data-work="evidence-detail"]').click();
+  const field=page.locator('.upload-usage [data-upload-use="record"][data-field="participant_count"]');
+  await field.click();
+  assert((await page.locator('#modal-title').innerText()).includes('Reviewed participation'));
+  const highlight=page.locator('.info-grid>div').filter({has:page.locator('dt', {hasText:'Participant attendances'})});
+  assert((await highlight.innerText()).includes('7'));
+  assert((await highlight.getAttribute('style')).includes('border-left'));
+  await page.screenshot({path:'.test-runs/upload-field-link.png'});
   assert.deepEqual(errors,[]);
   console.log('PASS: automatic photo description after upload, progress feedback, failure preservation, manual correction and confirmation without report records.');
  }catch(e){if(page){console.error((await page.locator('body').innerText()).slice(-3000));await page.screenshot({path:'.test-runs/photo-failure.png'});}throw e;}

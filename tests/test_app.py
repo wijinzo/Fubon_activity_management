@@ -312,7 +312,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(self.call("/api/demo", "POST")["json"]["id"], sample["id"])
         report = self.call(f"/api/activities/{sample['id']}/report")["body"].decode()  # default zh-TW
         self.assertIn("模擬示範資料", report)
-        self.assertIn("尚未提供評估佐證資料", report)
+        self.assertIn("尚未提供評估上傳資料", report)
         self.assertIn('lang="zh-Hant-TW"', report)
         self.assertIn("利害關係人", report)
         report = self.call(f"/api/activities/{sample['id']}/report?lang=en")["body"].decode()

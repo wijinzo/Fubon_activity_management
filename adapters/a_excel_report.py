@@ -733,6 +733,9 @@ def _column_summary(category, entries):
     elif category == "outputs":
         series = {}
         for record in entries:
+            if record.get('source',{}).get('kind')=='manual_count' and record['source'].get('measure')=='unique_people':
+                lines.append(str(t('count_fix.unique_report',scope=record['source'].get('activity_name',''),value=record['fields'].get('unique_participant_count'),basis=record['fields'].get('notes',''))))
+                continue
             name = _activity_series(record.get("source", {}).get("activity_name")) or record.get("title", "")
             series.setdefault(name, []).append(record)
         for name, group in series.items():
