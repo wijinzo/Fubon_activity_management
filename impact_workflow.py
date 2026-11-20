@@ -304,6 +304,11 @@ def validate_payload(body, purpose, api):
 
 
 def dispatch(db, method, path, body, api):
+    apply_match = re.fullmatch(r'/api/files/(file_[a-f0-9]+)/document-apply', path)
+    if apply_match:
+        if method != 'POST': raise api.RequestError('err.method_not_supported', 405)
+        import proposal
+        return proposal.apply_to_activity(db, apply_match[1], body, api)
     document_match=re.fullmatch(r'/api/files/(file_[a-f0-9]+)/document-pages(?:/(\d{1,3}))?',path)
     if document_match:
         if method!='GET':raise api.RequestError('err.method_not_supported',405)
@@ -382,6 +387,9 @@ def dispatch(db, method, path, body, api):
             timestamp = api.now()
             db.execute("INSERT OR REPLACE INTO file_preparations VALUES (?,?,?,?,?,?)",
                        (fid, purpose, json.dumps(data, ensure_ascii=False), status, revision + 1, timestamp))
+            if purpose == 'document' and data.get('proposal_extraction'):
+                import proposal
+                proposal.auto_fill_activity(db, file, data.get('proposal_items', []), revision + 1, api)
             old = json.loads(existing["payload_json"]) if existing else {}
             import attendance
             attendance.invalidate(db, fid, api)

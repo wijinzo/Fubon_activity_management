@@ -1,13 +1,13 @@
 'use strict';
 processingLabels.proposal_prepared='proposal.processing';
-const proposalFields=[['goal','proposal.field.goal'],['target_group','proposal.field.target_group'],['planned_participants','proposal.field.planned_participants'],['planned_date','proposal.field.planned_date'],['planned_resources','proposal.field.planned_resources'],['planned_activities','proposal.field.planned_activities'],['expected_outcomes','proposal.field.expected_outcomes'],['other','proposal.field.other']];
+const proposalFields=[['goal','proposal.field.goal'],['target_group','proposal.field.target_group'],['planned_participants','proposal.field.planned_participants'],['planned_date','proposal.field.planned_date'],['planned_time','proposal.field.planned_time'],['location','proposal.field.location'],['planned_resources','proposal.field.planned_resources'],['planned_activities','proposal.field.planned_activities'],['expected_outcomes','proposal.field.expected_outcomes'],['other','proposal.field.other']];
 const documentBasePrepare=prepareFile;
 prepareFile=function(file){return filePurpose(file)==='document'?prepareDocumentFile(file):documentBasePrepare(file);};
-function prepareDocumentFile(file,automatic=false){
+function prepareDocumentFile(file,automatic=false,highlightIndex=null){
   const p=file.preparation,data=p?.payload||{},meta=data.proposal_extraction||{},pdf=/\.pdf$/i.test(file.name),image=/\.(png|jpe?g|webp)$/i.test(file.name);
   const items=structuredClone(data.proposal_items|| (data.text?[{field:'other',value:data.text,quote:data.text.slice(0,500),page:1}]:[]));
   let pageCount=meta.page_count||1;
-  openModal(t('proposal.title'),`<div class="preparation-grid"><aside><h3>${esc(file.name)}</h3>${pdf?`<label for="document-page">${t('att.pdf_page')}</label><select id="document-page"></select><div class="attendance-image-scroll"><p id="document-preview-status" role="status"></p><img id="document-preview" class="evidence-preview" hidden alt="${esc(file.name)}"></div>`:image?sourcePreview(file):`<details ${meta.source_text?'open':''}><summary>${t('proposal.original_text')}</summary><pre class="source-quote" style="white-space:pre-wrap;max-height:45vh;overflow:auto">${esc(meta.source_text||t('proposal.open_original'))}</pre></details>`}<a class="btn" href="/api/files/${file.id}" target="_blank" rel="noopener">${t('common.open_original')}</a><p class="helper">${t('proposal.notice')}</p><button type="button" class="btn" id="document-process">${t(items.length?'proposal.regenerate':'proposal.generate')}</button></aside><form id="document-form"><div id="document-status" role="status" aria-live="polite"></div><p class="audio-next-note">${t('proposal.planned_help')}</p><div id="document-items"></div><button type="button" class="btn" id="document-add">${t('proposal.add')}</button><label for="document-location">${t('imp.prep.source_location')}</label><input id="document-location" maxlength="300" value="${esc(data.location||'')}"><p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button type="button" class="btn" data-impact="prep-close">${t('common.cancel')}</button><button class="btn" type="submit">${t('photo.save')}</button><button class="btn primary" type="submit" data-document-confirm>${t('proposal.confirm')}</button></div></form></div>`);
+  openModal(t('proposal.title'),`<div class="preparation-grid"><aside><h3>${esc(file.name)}</h3>${pdf?`<label for="document-page">${t('att.pdf_page')}</label><select id="document-page"></select><div class="attendance-image-scroll"><p id="document-preview-status" role="status"></p><img id="document-preview" class="evidence-preview" hidden alt="${esc(file.name)}"></div>`:image?sourcePreview(file):`<details ${meta.source_text?'open':''}><summary>${t('proposal.original_text')}</summary><pre class="source-quote" style="white-space:pre-wrap;max-height:45vh;overflow:auto">${esc(meta.source_text||t('proposal.open_original'))}</pre></details>`}<a class="btn" href="/api/files/${file.id}" target="_blank" rel="noopener">${t('common.open_original')}</a><p class="helper">${t('proposal.notice')}</p><button type="button" class="btn" id="document-process">${t(items.length?'proposal.regenerate':'proposal.generate')}</button></aside><form id="document-form"><div id="document-status" role="status" aria-live="polite"></div><p class="audio-next-note">${t('proposal.planned_help')}</p><p class="helper">${t('proposal.auto_help')}</p><div id="document-items"></div><button type="button" class="btn" id="document-add">${t('proposal.add')}</button><label for="document-location">${t('imp.prep.source_location')}</label><input id="document-location" maxlength="300" value="${esc(data.location||'')}"><p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button type="button" class="btn" data-impact="prep-close">${t('common.cancel')}</button><button class="btn" type="submit">${t('photo.save')}</button><button class="btn primary" type="submit" data-document-confirm>${t('proposal.confirm')}</button></div></form></div>`);
   modal.classList.add('preparation-dialog');preparationDirty=false;
   const preview=page=>{if(!pdf)return;const img=$('#document-preview'),status=$('#document-preview-status');img.hidden=true;status.hidden=false;status.innerHTML=`<progress></progress> ${t('att.pdf_converting',{n:page})}`;img.onload=()=>{img.hidden=false;status.hidden=true;};img.onerror=()=>{status.textContent=t('att.preview_failed');status.setAttribute('role','alert');};img.src=`/api/files/${file.id}/document-pages/${page}`;};
   if(pdf){const selector=$('#document-page');const options=()=>{const v=selector.value||'1';selector.innerHTML=Array.from({length:pageCount},(_,i)=>`<option value="${i+1}">${t('att.page_n',{n:i+1})}</option>`).join('');selector.value=v;};options();preview(1);selector.onchange=()=>preview(Number(selector.value));api(`/files/${file.id}/document-pages`).then(info=>{if(selector.isConnected){pageCount=info.page_count;options();}}).catch(error=>{if(selector.isConnected)$('#document-preview-status').textContent=error.message;});}
@@ -15,6 +15,7 @@ function prepareDocumentFile(file,automatic=false){
     $('#document-items').innerHTML=items.map((item,i)=>`<section class="drawer-section" data-proposal-item="${i}"><label>${t('proposal.field_label')}<select data-proposal-key="field">${proposalFields.map(([key,label])=>`<option value="${key}" ${key===item.field?'selected':''}>${t(label)}</option>`).join('')}</select></label><label>${t('proposal.value')}<textarea data-proposal-key="value" maxlength="3000" required rows="3">${esc(item.value)}</textarea></label><label>${t('proposal.quote')}<textarea data-proposal-key="quote" maxlength="500" required rows="2">${esc(item.quote)}</textarea></label><div class="actions">${pdf?`<button class="btn small" type="button" data-document-page="${item.page}">${t('att.page_n',{n:item.page})}</button>`:''}<button class="btn small danger-text" type="button" data-document-remove="${i}">${t('proposal.remove')}</button></div></section>`).join('');
   };
   render();
+  if(highlightIndex!==null){const row=modal.querySelector(`[data-proposal-item="${highlightIndex}"]`);if(row){row.style.borderLeft='3px solid var(--accent)';row.scrollIntoView({block:'center'});row.querySelector('textarea')?.focus({preventScroll:true});}}
   const form=$('#document-form'),button=$('#document-process'),status=$('#document-status');
   form.oninput=event=>{const row=event.target.closest('[data-proposal-item]');if(row&&event.target.dataset.proposalKey)items[Number(row.dataset.proposalItem)][event.target.dataset.proposalKey]=event.target.value;preparationDirty=true;};
   $('#document-add').onclick=()=>{if(items.length>=100)return;items.push({field:'other',value:'',quote:'',page:Number($('#document-page')?.value)||1});preparationDirty=true;render();};
@@ -30,4 +31,62 @@ function prepareDocumentFile(file,automatic=false){
   button.onclick=run;
   form.onsubmit=event=>{event.preventDefault();const confirmed=event.submitter?.hasAttribute('data-document-confirm');formSubmit(form,async()=>{activity=await api(`/files/${file.id}/preparation`,'PATCH',{purpose:'document',revision:p?.revision||0,review_status:confirmed?'confirmed':'pending_review',payload:{proposal_items:items,location:$('#document-location').value}});preparationDirty=false;modal.close();renderWorkspace();toast(t(confirmed?'proposal.confirmed':'proposal.saved'));});};
   if(automatic)run();
+}
+
+
+const proposalActivityTargets={planned_date:'activity_date',planned_time:'activity_time',location:'location'};
+function proposalActivitySourceLink(key){
+  const source=activity.field_sources?.[key];
+  const file=source&&activity.files.find(f=>f.id===source.file_id);
+  if(!file||activity[key]!==source.value)return '';
+  return `<button type="button" class="btn text small" data-proposal-snapshot="${key}">${t('proposal.source_link')} · ${esc(file.name)}${source.automatic?` · ${t(file.preparation?.review_status==='confirmed'&&file.preparation?.revision===source.revision?'proposal.auto_done':'proposal.auto_pending')}`:''}</button>`;
+}
+function proposalFieldLinks(file){
+  const prep=file.preparation,items=prep?.payload?.proposal_items||[];
+  return `<h4>${t('proposal.field_mapping')}</h4>${items.map((item,i)=>{
+    const target=proposalActivityTargets[item.field],source=activity.field_sources?.[target];
+    const automatic=source?.automatic&&source.file_id===file.id&&source.item_index===i&&activity[target]===source.value;
+    const category=item.field==='target_group'?'stakeholders':item.field==='planned_resources'?'inputs':item.field==='planned_participants'||item.field==='planned_activities'?'outputs':'impact';
+    return `<div class="drawer-section"><button type="button" class="btn text small" data-proposal-source="${file.id}" data-item="${i}">${esc(t('proposal.field.'+item.field))}</button><p>${esc(item.value)}</p><div class="actions">${target?`<span>${t('ws.activity_information')} / ${esc(label(target))}</span><button type="button" class="btn small" data-proposal-apply="${file.id}" data-item="${i}" ${prep.review_status==='confirmed'?'':'disabled'}>${t('proposal.apply')}</button>${automatic?`<span class="badge">${t(prep.review_status==='confirmed'&&prep.revision===source.revision?'proposal.auto_done':'proposal.auto_pending')}</span>`:activity[target]?`<p class="helper">${t('proposal.different',{value:esc(activity[target])})}</p>`:`<p class="helper">${t('proposal.ambiguous')}</p>`}`:`<span>${t('proposal.reference')} · ${esc(label(category))}</span>`}</div></div>`;
+  }).join('')}${prep?.review_status!=='confirmed'?`<p class="helper">${t('proposal.review_to_apply')}</p>`:''}`;
+}
+function proposalDateSuggestion(value){
+  value=value.replace(/\s+/g,'');
+  const matches=[...value.matchAll(/(?:(\d{4})(?:年|[-/]))?(\d{1,2})(?:月|[-/])(\d{1,2})日?/g)];
+  const explicit=matches.find(match=>match[1])?.[1];if(!explicit)return '';
+  let year=explicit;const dates=[];
+  const add=(y,m,d)=>{const text=`${y}-${m.padStart(2,'0')}-${d.padStart(2,'0')}`,parsed=new Date(text+'T00:00:00Z');if(!Number.isFinite(parsed.getTime())||parsed.toISOString().slice(0,10)!==text)return false;dates.push(text);return true;};
+  for(const match of matches){if(match[1])year=match[1];if(!add(year,match[2],match[3]))return '';}
+  for(const match of value.matchAll(/(?:至|到|[~～–—-])(\d{1,2})日(?!\d)/g)){
+    const preceding=matches.filter(m=>m.index+m[0].length<=match.index),previous=preceding.at(-1);
+    if(previous&&!add([...preceding].reverse().find(m=>m[1])?.[1]||explicit,previous[2],match[1]))return '';
+  }
+  return dates.sort()[0]||'';
+}
+
+function applyProposalField(file,index){
+  const prep=file.preparation,item=prep?.payload?.proposal_items?.[index],key=proposalActivityTargets[item?.field];
+  if(!key||prep.review_status!=='confirmed')return;
+  const previous=activity[key]||'',value=key==='activity_date'?proposalDateSuggestion(item.value):item.value;
+  openModal(t('proposal.apply_title'),`<form id="proposal-apply-form"><p>${t('proposal.apply_help')}</p><h3>${t('ws.activity_information')} / ${esc(label(key))}</h3><p>${t('proposal.current')}: ${fmt(previous)}</p><blockquote class="source-quote">${esc(item.value)}<br>${esc(item.quote)}<br>${esc(file.name)} · ${t('att.page_n',{n:item.page})}</blockquote><label for="proposal-apply-value">${t('proposal.new_value')}</label><input id="proposal-apply-value" name="value" type="${key==='activity_date'?'date':'text'}" maxlength="${key==='activity_date'?10:160}" required value="${esc(value)}">${key==='activity_date'?`<p class="helper">${t('proposal.apply_date_help')}</p>`:''}<p id="form-error" class="form-error" role="alert"></p>${actionsFooter(t('common.save_changes'))}</form>`);
+  $('#proposal-apply-form').onsubmit=event=>{event.preventDefault();formSubmit(event.target,async fd=>{
+    activity=await api(`/files/${file.id}/document-apply`,'POST',{revision:prep.revision,item_index:index,value:fd.get('value'),previous_value:previous,confirmed:true});
+    modal.close();renderWorkspace();toast(t('proposal.applied'));evidenceDetail(activity.files.find(f=>f.id===file.id));
+  });};
+}
+document.addEventListener('click',event=>{
+  const snapshot=event.target.closest('[data-proposal-snapshot]');
+  if(snapshot){event.preventDefault();showProposalSnapshot(snapshot.dataset.proposalSnapshot);return;}
+  const source=event.target.closest('[data-proposal-source]'),apply=event.target.closest('[data-proposal-apply]'),button=source||apply;
+  if(!button)return;event.preventDefault();
+  const file=activity.files.find(f=>f.id===(source?button.dataset.proposalSource:button.dataset.proposalApply));if(!file)return;
+  const index=Number(button.dataset.item);
+  if(source)prepareDocumentFile(file,false,index);else applyProposalField(file,index);
+});
+
+function showProposalSnapshot(key){
+  const source=activity.field_sources?.[key],file=activity.files.find(f=>f.id===source?.file_id);if(!file)return;
+  const stale=file.preparation?.revision!==source.revision;
+  openModal(t('proposal.source_link'),`<h3>${esc(label(key))}: ${esc(source.value)}</h3><p>${esc(file.name)} · ${t('att.page_n',{n:source.page})}</p><blockquote class="source-quote">${esc(source.source_value)}<br>${esc(source.quote)}</blockquote>${stale?`<p class="audio-next-note">${t('proposal.source_changed')}</p>`:''}<button type="button" class="btn" id="proposal-open-source">${t('proposal.title')}</button>`);
+  $('#proposal-open-source').onclick=()=>{prepareDocumentFile(file,false,stale?null:source.item_index);};
 }

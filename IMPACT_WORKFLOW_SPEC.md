@@ -284,8 +284,11 @@ The worksheet questionnaire setup and workbook review coexist with manual Eviden
 Rule-based question-type suggestions, confirmed rating statistics, row decisions and column masking
 are implemented in `adapters/survey.py` and `sheet_review.py`; they are not AI or RAG.
 The standalone `adapters/ai_impact.py` is not connected to the authoring UI.
-Workbook row decisions apply when importing a questionnaire; changing them does not
-recompute already imported records. Delete the old survey records before reimporting.
+Workbook row decisions apply when importing a questionnaire; changing them alone does not
+recompute already imported records. As of 2026-11-20, reopen Questionnaire setup and use
+**Update questionnaire settings** to recalculate the same worksheet with its current settings/row decisions.
+No prior deletion is required. Stable generated records retain IDs; obsolete generated results are excluded.
+Saved configuration and an optimistic version check prevent accidental duplicate or stale updates.
 Projects, shared custom fields, source-cell navigation and return-to-drawer behavior are retained.
 
 ## AI-assisted Impact drafting and integration — 2026-11-06

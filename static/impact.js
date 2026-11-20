@@ -10,7 +10,26 @@ const processingLabel=x=>processingLabels[x]?t(processingLabels[x]):x;
 const impactEditors=new Map();
 let preparationDirty=false;
 
+function questionnaireFileState(file){
+  if(filePurpose(file)!=='survey'||['error','no_records'].includes(file.status))return null;
+  if(file.status==='needs_setup')return {state:'setup',issues:[]};
+  const stats=file.survey_stats||[],imported=stats.length||activity.records.some(r=>r.source.file_id===file.id&&r.source.survey);
+  if(!imported)return null; // CSV/manual preparations still have their own content review.
+  const issues=[];
+  for(const sheet of stats)for(const column of sheet.columns||[])if(Number(column.invalid)>0){
+    issues.push({sheet:sheet.sheet_name,column:column.column,message:t('survey_status.invalid',{question:column.header,n:column.invalid})});
+  }
+  if(!issues.length)for(const warning of file.warning_items||[])if(warning.code==='survey.warn.invalid_ratings')issues.push({message:warning.message});
+  return {state:issues.length?'issues':'imported',issues};
+}
+function questionnaireFileBadge(file,state){
+  return state.state==='setup'?`<button type="button" class="badge amber" data-work="survey" data-id="${file.id}">${t('survey_status.setup')}</button>`:
+    state.state==='issues'?`<button type="button" class="badge amber" data-survey-file-issues="${file.id}">${t('survey_status.issues',{n:state.issues.length})}</button>`:
+    `<span class="badge green">${t('survey_status.imported')}</span>`;
+}
+
 function preparationStatus(file){
+  const survey=questionnaireFileState(file);if(survey)return questionnaireFileBadge(file,survey);
   const p=file.preparation;
   return p?`${badge(p.review_status)}<span class="subtext">${esc(processingLabel(p.processing_status))}</span>`:badge(file.status);
 }
@@ -21,7 +40,7 @@ evidencePanel=function(){
   container.firstElementChild.classList.add('evidence-workspace');
   for(const button of container.querySelectorAll('[data-work="evidence-detail"]')){
     const file=activity.files.find(f=>f.id===button.dataset.id), row=button.closest('tr'), purpose=file&&filePurpose(file);
-    if(file?.preparation)row.cells[1].innerHTML=preparationStatus(file);
+    if(file)row.cells[1].innerHTML=preparationStatus(file);
     if(purpose){const meta=row.querySelector('.subtext');meta.textContent=`${purposeLabel(purpose)} · ${(file.size/1024).toFixed(1)} KB`;}
     button.textContent=t('common.details');
   }
@@ -56,7 +75,12 @@ evidenceDetail=function(file){
   const byCategory=Object.keys(definitions).map(c=>[c,imported.filter(r=>r.category===c).length]).filter(([,n])=>n);
   const preview=['png','jpg','jpeg','webp'].includes(ext)?`<img class="evidence-preview" src="${url}" alt="${esc(file.name)}">`:['mp4','mov'].includes(ext)?`<video class="evidence-preview" src="${url}" controls></video>`:['mp3','wav','m4a'].includes(ext)?`<audio src="${url}" controls></audio>`:'';
   const info=[[t('imp.detail.file_type'),label(file.kind)],[t('imp.detail.purpose'),purpose?purposeLabel(purpose):t('imp.detail.purpose_unspecified')],[t('imp.detail.size'),`${(file.size/1024).toFixed(1)} KB`],[t('imp.detail.uploaded'),fmtDateTime(file.created_at)],[t('imp.detail.imported_records'),byCategory.length?byCategory.map(([c,n])=>`${label(c)} ${n}`).join(' · '):t('common.none')],[t('imp.detail.linked_records'),String(records.length-imported.length)]];
-  openModal(file.name,`<div class="drawer-status">${badge(file.status)}${p?badge(p.review_status):''}<span>${esc(purpose?purposeLabel(purpose):label(file.kind))}</span></div>${sourceBar({file,name:file.name,meta:`${esc(purpose?purposeLabel(purpose):label(file.kind))} · ${(file.size/1024).toFixed(1)} KB`,workbook:true})}<div class="drawer-actions">${ext==='xlsx'?`<button class="btn small ${file.status==='needs_setup'?'primary':''}" data-work="survey" data-id="${file.id}">${t('imp.detail.questionnaire_setup')}</button>`:''}<button class="btn small" data-impact="prepare" data-id="${file.id}">${p?t('imp.detail.edit_prepared'):t('imp.detail.add_prepared')}</button><button class="btn small danger-text" data-impact="delete-file" data-id="${file.id}">${icon('trash')} ${t('common.delete')}</button></div>${preview?`<section class="drawer-section"><h3>${t('imp.detail.preview')}</h3>${preview}</section>`:''}<section class="drawer-section"><h3>${t('imp.detail.file_details')}</h3><dl class="info-grid">${info.map(([k,v])=>`<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></section><section class="drawer-section"><h3>${t('imp.detail.preparation')}</h3>${p?`<dl class="info-grid"><div><dt>${t('imp.detail.review_status')}</dt><dd>${badge(p.review_status)}</dd></div><div><dt>${t('imp.detail.processing')}</dt><dd>${esc(processingLabel(p.processing_status))}</dd></div><div><dt>${t('imp.detail.revision')}</dt><dd>${p.revision}</dd></div><div><dt>${t('imp.detail.updated')}</dt><dd>${esc(fmtDateTime(p.updated_at))}</dd></div>${p.attendance_summary&&p.payload.attendance_rows.length?`<div><dt>${t('imp.detail.attendance_rows')}</dt><dd>${t('imp.detail.attendance_summary',{present:p.attendance_summary.present,absent:p.attendance_summary.absent,review:p.attendance_summary.needs_review})}</dd></div>`:''}</dl>`:`<p class="muted">${purpose==='survey'?t('imp.detail.survey_note'):t('imp.detail.no_prepared')}</p>`}<p class="helper" data-note="extraction">${t('imp.detail.extraction_note')}</p></section><section class="drawer-section"><h3>${t('imp.detail.processing_details')}</h3>${file.warning?`<p class="upload-notice">${esc(file.warning)}</p>`:`<p class="muted">${t('imp.detail.no_warnings')}</p>`}</section>${statisticsSection(file)}<section class="drawer-section"><div class="section-head"><h3>${t('imp.detail.related_records')}</h3><button class="btn small" data-work="describe" data-id="${file.id}">${t('imp.detail.add_description')}</button></div>${records.map(r=>`<div class="evidence-record"><button class="cell-link" data-work="detail" data-id="${r.id}">${esc(r.title)}</button>${badge(r.review_status)}<small>${esc(label(r.category))}${r.source.file_id===file.id?` · ${t('imp.detail.imported_here')}`:` · ${t('imp.detail.linked_evidence')}`}</small></div>`).join('')||`<p class="muted">${t('imp.detail.no_related')}</p>`}</section>`);
+  openModal(file.name,`<div class="drawer-status">${preparationStatus(file)}<span>${esc(purpose?purposeLabel(purpose):label(file.kind))}</span></div>${sourceBar({file,name:file.name,meta:`${esc(purpose?purposeLabel(purpose):label(file.kind))} · ${(file.size/1024).toFixed(1)} KB`,workbook:true})}<div class="drawer-actions">${ext==='xlsx'?`<button class="btn small ${file.status==='needs_setup'?'primary':''}" data-work="survey" data-id="${file.id}">${t('imp.detail.questionnaire_setup')}</button>`:''}<button class="btn small" data-impact="prepare" data-id="${file.id}">${p?t('imp.detail.edit_prepared'):t('imp.detail.add_prepared')}</button><button class="btn small danger-text" data-impact="delete-file" data-id="${file.id}">${icon('trash')} ${t('common.delete')}</button></div>${preview?`<section class="drawer-section"><h3>${t('imp.detail.preview')}</h3>${preview}</section>`:''}<section class="drawer-section"><h3>${t('imp.detail.file_details')}</h3><dl class="info-grid">${info.map(([k,v])=>`<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></section><section class="drawer-section"><h3>${t('imp.detail.preparation')}</h3>${p?`<dl class="info-grid"><div><dt>${t('imp.detail.review_status')}</dt><dd>${badge(p.review_status)}</dd></div><div><dt>${t('imp.detail.processing')}</dt><dd>${esc(processingLabel(p.processing_status))}</dd></div><div><dt>${t('imp.detail.revision')}</dt><dd>${p.revision}</dd></div><div><dt>${t('imp.detail.updated')}</dt><dd>${esc(fmtDateTime(p.updated_at))}</dd></div>${p.attendance_summary&&p.payload.attendance_rows.length?`<div><dt>${t('imp.detail.attendance_rows')}</dt><dd>${t('imp.detail.attendance_summary',{present:p.attendance_summary.present,absent:p.attendance_summary.absent,review:p.attendance_summary.needs_review})}</dd></div>`:''}</dl>`:`<p class="muted">${purpose==='survey'?t('imp.detail.survey_note'):t('imp.detail.no_prepared')}</p>`}<p class="helper" data-note="extraction">${t('imp.detail.extraction_note')}</p></section><section class="drawer-section"><h3>${t('imp.detail.processing_details')}</h3>${file.warning?`<p class="upload-notice">${esc(file.warning)}</p>`:`<p class="muted">${t('imp.detail.no_warnings')}</p>`}</section>${statisticsSection(file)}<section class="drawer-section"><div class="section-head"><h3>${t('imp.detail.related_records')}</h3><button class="btn small" data-work="describe" data-id="${file.id}">${t('imp.detail.add_description')}</button></div>${records.map(r=>`<div class="evidence-record"><button class="cell-link" data-work="detail" data-id="${r.id}">${esc(r.title)}</button>${badge(r.review_status)}<small>${esc(label(r.category))}${r.source.file_id===file.id?` · ${t('imp.detail.imported_here')}`:` · ${t('imp.detail.linked_evidence')}`}</small></div>`).join('')||`<p class="muted">${t('imp.detail.no_related')}</p>`}</section>`);
+  const surveyState=questionnaireFileState(file);
+  if(surveyState&&surveyState.state!=='setup'){
+    const section=`<section class="drawer-section survey-file-issues"><h3>${t(surveyState.issues.length?'survey_status.check_heading':'survey_status.imported')}</h3><p class="helper">${t('survey_status.separate')}</p>${surveyState.issues.map(issue=>`<div class="evidence-record"><p>${esc(issue.message)}</p>${issue.sheet?`<button type="button" class="btn small" data-work="raw-jump" data-id="${file.id}" data-sheet="${esc(issue.sheet)}" data-column="${issue.column}">${t('survey_status.view',{sheet:esc(issue.sheet)})}</button>`:''}</div>`).join('')}</section>`;
+    modal.querySelector('.drawer-actions').insertAdjacentHTML('afterend',section);
+  }
   modal.classList.add('detail-drawer');
 };
 async function confirmFileDeletion(id){
@@ -820,3 +844,9 @@ document.addEventListener('click',async e=>{
   }catch(error){toast(error.message);if(button.isConnected)setButtonBusy(button,false);}
 });
 route();
+
+document.addEventListener('click',event=>{
+  const button=event.target.closest('[data-survey-file-issues]');if(!button)return;
+  const file=activity.files.find(f=>f.id===button.dataset.surveyFileIssues);if(!file)return;
+  evidenceDetail(file);modal.querySelector('.survey-file-issues')?.scrollIntoView({block:'center'});
+});

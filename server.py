@@ -111,6 +111,9 @@ def init_db():
         CREATE TABLE IF NOT EXISTS survey_column_stats (
           file_id TEXT NOT NULL, sheet_name TEXT NOT NULL, stats_json TEXT NOT NULL, updated_at TEXT NOT NULL,
           PRIMARY KEY(file_id, sheet_name));
+        CREATE TABLE IF NOT EXISTS survey_settings (
+          file_id TEXT NOT NULL, sheet_name TEXT NOT NULL, config_json TEXT NOT NULL, version INTEGER NOT NULL,
+          PRIMARY KEY(file_id,sheet_name));
         ''')
         impact_workflow.init_db(db)
         impact_ai.init_db(db)
@@ -127,9 +130,12 @@ def init_db():
             db.execute("ALTER TABLE activities ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''")
         db.execute("CREATE TABLE IF NOT EXISTS activity_deletions (id INTEGER PRIMARY KEY, activity_id TEXT NOT NULL, "
                    "activity_name TEXT NOT NULL, summary_json TEXT NOT NULL, deleted_at TEXT NOT NULL)")
-        for column in ("organization_name", "reporting_period", "project_id"):
+        for column in ("organization_name", "reporting_period", "project_id", "activity_time", "location"):
             if column not in columns:
                 db.execute(f"ALTER TABLE activities ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+
+        if "field_sources_json" not in columns:
+            db.execute("ALTER TABLE activities ADD COLUMN field_sources_json TEXT NOT NULL DEFAULT '{}'")
 
 
 def clean_text(value, label, limit=500, required=False):
@@ -303,6 +309,7 @@ def get_activity(db, activity_id):
     if not row:
         raise RequestError("err.activity_not_found", 404)
     result = dict(row)
+    result["field_sources"] = json.loads(result.pop("field_sources_json", "{}"))
     result["records"] = [unpack(r) for r in db.execute("SELECT * FROM records WHERE activity_id=? ORDER BY rowid", (activity_id,))]
     result["files"] = [dict(r) for r in db.execute("SELECT id, name, kind, size, status, warning, created_at FROM files WHERE activity_id=? ORDER BY rowid DESC", (activity_id,))]
     stats = {}
@@ -401,7 +408,7 @@ def check_confirmation(db, activity_id, record_ids):
 
 
 def save_activity_extras(db, activity_id, body):
-    for key in ("organization_name", "reporting_period"):
+    for key in ("organization_name", "reporting_period", "activity_time", "location"):
         if key in body:
             value = clean_text(body[key], key, 160)
             db.execute(f"UPDATE activities SET {key}=? WHERE id=?", (value, activity_id))
@@ -578,7 +585,7 @@ def delete_file(db, file):
         # Same effect as editing the record's evidence links: back to review, draft version advances.
         db.execute("UPDATE records SET review_status='pending_review',updated_at=? WHERE id=?", (now(), rid))
         record_event(db, aid, rid, "evidence_updated", {"removed_files": [file["name"]]})
-    for table in ("sheet_row_decisions", "sheet_column_settings", "sheet_resolutions", "survey_column_stats", "file_preparations"):
+    for table in ("sheet_row_decisions", "sheet_column_settings", "sheet_resolutions", "survey_column_stats", "survey_settings", "file_preparations"):
         db.execute(f"DELETE FROM {table} WHERE file_id=?", (fid,))
     db.execute("DELETE FROM files WHERE id=?", (fid,))
     record_event(db, aid, fid, "file_deleted", {"records_deleted": len(imported)}, entity="file", label=file["name"])
@@ -749,7 +756,7 @@ def dispatch(method, path, body, query=None):
             if not action and method == "GET":
                 return activity
             if not action and method == "PATCH":
-                keys = ("activity_name", "project_name", "activity_date", "notes", "organization_name", "reporting_period", "project_id")
+                keys = ("activity_name", "project_name", "activity_date", "notes", "organization_name", "reporting_period", "project_id", "activity_time", "location")
                 before = {k: activity.get(k) for k in keys}
                 db.execute("UPDATE activities SET activity_name=?,project_name=?,activity_date=?,notes=?,updated_at=? WHERE id=?", (*activity_values(body), now(), aid))
                 save_activity_extras(db, aid, body)
@@ -760,6 +767,9 @@ def dispatch(method, path, body, query=None):
                 row = dict(db.execute("SELECT * FROM activities WHERE id=?", (aid,)).fetchone())
                 changes = field_changes(before, {k: row.get(k) for k in keys})
                 if changes:
+                    sources = json.loads(row["field_sources_json"])
+                    sources = {k: v for k, v in sources.items() if row.get(k) == v.get("value")}
+                    db.execute("UPDATE activities SET field_sources_json=? WHERE id=?", (json.dumps(sources, ensure_ascii=False), aid))
                     record_event(db, aid, aid, "activity_edited", {"changes": changes}, entity="activity", label=row["activity_name"])
                 return get_activity(db, aid)
             if action == "records" and method == "POST":
@@ -952,6 +962,10 @@ def dispatch(method, path, body, query=None):
             raw_sheets, _, state, analysis = workbook_review(db, file)
             sheets = {name: masked_sheet(raw_sheets, analysis, name) for name in raw_sheets}
             imported = {r["source"].get("sheet_name") for r in get_activity(db, file["activity_id"])["records"] if r["source"].get("file_id") == file["id"] and "survey" in r["source"]}
+            import survey_settings
+            stored_stats={r['sheet_name']:json.loads(r['stats_json']) for r in db.execute('SELECT * FROM survey_column_stats WHERE file_id=?',(file['id'],))}
+            imported.update(stored_stats)
+            settings={r['sheet_name']:dict(r) for r in db.execute('SELECT * FROM survey_settings WHERE file_id=?',(file['id'],))}
 
             def checklist(name):
                 return [i for i in analysis["checklist"] if i["sheet"] == name or i.get("other_sheet") == name]
@@ -960,6 +974,8 @@ def dispatch(method, path, body, query=None):
                 return survey.propose_sheet(sheets[name], set(analysis["sheets"][name]["identity_columns"]))
             if method == "GET":
                 proposals = [{"name": name, "imported": name in imported, "checklist": checklist(name),
+                              "settings_version":settings.get(name,{}).get('version',0),
+                              "saved_config":json.loads(settings[name]['config_json']) if name in settings else survey_settings.legacy_config(stored_stats[name]) if name in stored_stats else None,
                               "blocking": analysis["sheets"][name]["blocking"],
                               "excluded_rows": len(state["decisions"].get(name, {})), **proposal}
                              for name in sheets if (proposal := proposal_for(name))]
@@ -967,8 +983,12 @@ def dispatch(method, path, body, query=None):
             sheet_name = body.get("sheet_name")
             if not isinstance(sheet_name, str) or sheet_name not in sheets:
                 raise RequestError("err.choose_worksheet")
-            if sheet_name in imported:
+            updating=sheet_name in imported and body.get('update') is True
+            if sheet_name in imported and not updating:
                 raise RequestError("err.worksheet_already_imported")
+            version=settings.get(sheet_name,{}).get('version',0)
+            if updating and (type(body.get('settings_version')) is not int or body['settings_version']!=version):
+                raise RequestError('survey.err.settings_changed',409)
             if analysis["sheets"][sheet_name]["blocking"]:
                 raise RequestError("err.worksheet_blocking", count=analysis["sheets"][sheet_name]["blocking"])
             proposal = proposal_for(sheet_name)
@@ -981,22 +1001,30 @@ def dispatch(method, path, body, query=None):
                                                excluded_rows=state["decisions"].get(sheet_name, {}))
             except survey.SurveyConfigError as error:
                 raise RequestError(error.args[0] if error.args else str(error))
+            if not db.in_transaction:db.execute('BEGIN')
             db.execute("SAVEPOINT survey_records")
             try:
-                for record in records:
-                    add_record(db, file["activity_id"], record)
+                if updating:survey_settings.recompute(db,file,sheet_name,records,version+1,sys.modules[__name__])
+                else:
+                    for record in records:
+                        record['source']['survey']['settings_version']=version+1
+                        add_record(db, file["activity_id"], record)
             except Exception:
                 db.execute("ROLLBACK TO survey_records")
                 db.execute("RELEASE survey_records")
                 raise
             db.execute("RELEASE survey_records")
             statistics = survey.column_statistics(sheets[sheet_name], proposal, config, state["decisions"].get(sheet_name, {}))
+            db.execute('INSERT OR REPLACE INTO survey_settings VALUES (?,?,?,?)',(file['id'],sheet_name,json.dumps({'columns':[{'column':col,**entry,'confirmed':True} for col,entry in config.items()]},ensure_ascii=False),version+1))
             db.execute("INSERT OR REPLACE INTO survey_column_stats VALUES (?,?,?,?)",
                        (file["id"], sheet_name, json.dumps(statistics, ensure_ascii=False), now()))
             db.execute("UPDATE files SET status='needs_review',warning=? WHERE id=?", (localization.encode_messages(warnings), file["id"]))
-            record_event(db, file["activity_id"], file["id"], "survey_imported", {"sheet": sheet_name, "records": len(records),
+            record_event(db, file["activity_id"], file["id"], "survey_settings_updated" if updating else "survey_imported", {"sheet": sheet_name, "records": len(records),
                          "columns": [{"column": c.get("column"), "type": c.get("type")} for c in (body.get("columns") or []) if isinstance(c, dict)][:200]},
                          entity="file", label=file["name"])
+            db.execute('UPDATE activities SET updated_at=? WHERE id=?',(now(),file['activity_id']))
+            for record in get_activity(db,file['activity_id'])['records']:
+                if record.get('citations_stale'):db.execute("UPDATE records SET review_status='pending_review' WHERE id=? AND review_status='confirmed'",(record['id'],))
             return get_activity(db, file["activity_id"])
         match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)/(preview|map)", path)
         if match and method == "POST" and match[2] == "map":

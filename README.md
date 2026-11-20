@@ -14,9 +14,16 @@ This is a **loopback-only demo server**: no accounts, malware scanning, backgrou
 
 ## What it does
 
+- **Update questionnaire settings**: reopen an imported worksheet's setup to edit question types, rating order,
+  positive options or multiple-choice separators. Save with Update questionnaire settings to recalculate in place;
+  no manual deletion or new copy is required. Settings are remembered. Generated fields are refreshed, custom fields
+  retained, and results no longer produced by the settings are excluded. Recheck any manual edits to generated fields.
+
 - **Planning documents**: purpose Brief / document can automatically prepare PDF, DOCX, TXT and image content after
   upload. Review goals, planned participants/dates/resources, activities and expected outcomes against source quotations.
-  Confirmed content stays planning reference, never actual attendance or achieved Impact. Requires `OPENAI_API_KEY`;
+  Extracted dates, times and locations automatically fill empty activity fields, with pending source review. Existing
+  values stay intact; replacements require confirmation;
+  source quotations remain linked. Other content stays planning reference, never actual attendance or achieved Impact. Requires `OPENAI_API_KEY`;
   optional `OPENAI_DOCUMENT_MODEL` defaults to `gpt-4.1-mini`. PDF uses the same Poppler setup and 10-page limit.
 
 - **Evidence preparation**: choose a file purpose, review the original, manually prepare text,
