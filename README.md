@@ -15,8 +15,22 @@ This is a **loopback-only demo server**: no accounts, malware scanning, backgrou
 ## What it does
 
 - **Evidence preparation**: choose a file purpose, review the original, manually prepare text,
-  questionnaire answers or attendance rows, and save/confirm. Automated extraction is not
-  connected; manual attendance counts are calculated by the application.
+  questionnaire answers or attendance rows, and save/confirm. Attendance image recognition and
+  audio transcription are optional API integrations; attendance counts are calculated by the application.
+- **Activity photos**: purpose Photo offers automatic OpenAI description after upload (can be unchecked). Review the
+  original next to an editable caption, visible text and limitations, save a draft or confirm as evidence. Existing photos
+  can be generated again. Uses `OPENAI_API_KEY`; optional `OPENAI_PHOTO_MODEL` defaults to `gpt-4.1-mini`. No automatic
+  attendance count or Impact conclusion is produced.
+- **Attendance participation statistics**: upload a sign-in image with purpose Attendance, open its prepared content,
+  recognize session columns and marks, review/correct the table and create pending Outputs. OpenAI image recognition
+  requires `OPENAI_API_KEY` and explicit consent to send the original (including names/signatures);
+  `OPENAI_ATTENDANCE_MODEL` defaults to `gpt-4.1-mini`. Manual entry works without a key. Automatic recognition currently
+  supports JPG/PNG/WebP and PDF (up to 10 pages). PDF requires Poppler's `pdfinfo` and `pdftoppm` on PATH,
+  or executable paths in `FIELDNOTE_PDFINFO` / `FIELDNOTE_PDFTOPPM`. Each distinct PDF page is sent separately;
+  local tool paths can also be kept in ignored `data/tool_paths.json` (`pdfinfo` / `pdftoppm` absolute paths).
+  identical rendered pages are excluded and pages without a detected table are listed for review.
+  Spreadsheet attendance data can be entered manually. Counts are computed
+  by the program, with no automatic Impact or cross-file person deduplication. Restart Python and refresh after updating.
 - **Data → Impact**: create/edit drafts, select activity evidence, inspect source quotations,
   save citations, confirm or return to review. Changed sources require rechecking. AI/RAG
   controls are explicitly unavailable until integrated. See [IMPACT_WORKFLOW_SPEC.md](IMPACT_WORKFLOW_SPEC.md).

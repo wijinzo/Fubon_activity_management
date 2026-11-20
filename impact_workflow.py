@@ -44,8 +44,10 @@ def preparation(row):
     data = json.loads(row["payload_json"])
     return {"purpose": row["purpose"], "payload": data,
             "review_status": row["review_status"], "revision": row["revision"], "updated_at": row["updated_at"],
-            "processing_status": "transcribed" if data.get("transcription") else
-            "manual_ready" if data["text"] or data["attendance_rows"] or data["survey_rows"] else
+            "processing_status": "photo_described" if data.get('photo_extraction') else
+            "transcribed" if data.get("transcription") else
+            "attendance_recognized" if data.get('attendance_extraction') else
+            "manual_ready" if data["text"] or data["attendance_rows"] or data["survey_rows"] or data.get('attendance_table', {}).get('rows') else
             "not_requested" if row["purpose"] in ("evidence", "excel") else "awaiting_integration",
             "index_status": "not_connected"}
 
@@ -174,6 +176,14 @@ def sources(activity):
             add("attendance:" + file["id"], file["name"], "Attendance review: " + ", ".join(f"{k}: {v}" for k, v in summary.items()),
                 "Attendance rows", p["review_status"], file["id"], "attendance", p["revision"],
                 group(file["id"], "outputs", "attendance", t("group.attendance")))
+        if data.get('attendance_table'):
+            import attendance
+            stats = attendance.summary(data['attendance_table'])
+            # Only computed statistics enter the Impact context, never names or signatures.
+            text = json.dumps(stats, ensure_ascii=False)
+            add('attendance:' + file['id'] + ':sessions', file['name'], text, data['location'] or file['name'],
+                p['review_status'], file['id'], 'attendance', p['revision'],
+                group(file['id'], 'outputs', 'attendance', t('group.attendance')))
     usable = [r for r in activity["records"] if r["category"] != "impact" and r["review_status"] != "excluded"]
     for r in usable:
         text = "\n".join(f"{activity.get('field_labels', {}).get(k, k)}: {v}" for k, v in r["fields"].items() if v not in (None, ""))
@@ -230,6 +240,10 @@ def enrich(db, activity):
         file["preparation"] = preparation(row) if row else None
         if file["preparation"]:
             file["preparation"]["attendance_summary"] = attendance_summary(file["preparation"]["payload"]["attendance_rows"])
+            table = file['preparation']['payload'].get('attendance_table')
+            if table:
+                import attendance
+                file['preparation']['participation_summary'] = attendance.summary(table)
     current = {s["key"]: s for s in sources(activity)}
     drafts = {r["record_id"]: r for r in db.execute("SELECT d.* FROM impact_drafts d JOIN records r ON r.id=d.record_id WHERE r.activity_id=?", (activity["id"],))}
     for record in activity["records"]:
@@ -249,7 +263,7 @@ def enrich(db, activity):
 def validate_payload(body, purpose, api):
     payload = body.get("payload")
     if not isinstance(payload, dict) or set(payload) - {"text", "location", "attendance_rows", "survey_rows",
-                                                        "transcript_segments", "transcription"}:
+                                                        "transcript_segments", "transcription", "attendance_table", "attendance_extraction", "photo_extraction"}:
         raise api.RequestError("prep.err.payload")
     result = {"text": api.clean_text(payload.get("text", ""), "prepared_text", 50000),
               "location": api.clean_text(payload.get("location", ""), "source_location", 300),
@@ -273,20 +287,42 @@ def validate_payload(body, purpose, api):
     segments = audio_transcribe.validate_segments(payload.get("transcript_segments"), purpose, api)
     if segments:  # Transcript text is derived from the edited segments; provenance is kept by the server.
         result.update(text=audio_transcribe.joined_text(segments), transcript_segments=segments)
+    if payload.get('attendance_table') is not None:
+        import attendance
+        if purpose != 'attendance' or result['attendance_rows']:
+            raise api.RequestError('attendance.err.table')
+        result['attendance_table'] = attendance.validate(payload['attendance_table'], api)
     if len(json.dumps(result, ensure_ascii=False)) > 500000:
         raise api.RequestError("prep.err.too_large")
     return result
 
 
 def dispatch(db, method, path, body, api):
-    match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)/(preparation|process|index)", path)
+    pdf_match = re.fullmatch(r'/api/files/(file_[a-f0-9]+)/attendance-pages(?:/(\d{1,3}))?', path)
+    if pdf_match:
+        if method != 'GET':
+            raise api.RequestError('err.method_not_supported', 405)
+        import attendance
+        return attendance.pdf_preview(db, pdf_match[1], int(pdf_match[2]) if pdf_match[2] else None, api)
+    match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)/(preparation|process|index|attendance-export)", path)
     if match:
         fid, action = match.groups()
         file = db.execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone()
         if not file:
             raise api.RequestError("err.file_not_found", 404)
         existing = db.execute("SELECT * FROM file_preparations WHERE file_id=?", (fid,)).fetchone()
+        if action == 'attendance-export' and method == 'POST':
+            import attendance
+            return attendance.export(db, file, existing, body, api)
         if action == "process" and method == "POST":
+            import photo
+            handled = photo.process(db, file, existing, body, api)
+            if handled is not None:
+                return handled
+            import attendance
+            handled = attendance.process(db, file, existing, body, api)
+            if handled is not None:
+                return handled
             from adapters import audio_transcribe
             handled = audio_transcribe.process(db, file, existing, body, api)
             if handled is not None:
@@ -303,6 +339,10 @@ def dispatch(db, method, path, body, api):
                 raise api.RequestError("prep.err.changed", 409)
             purpose = validate_purpose(body.get("purpose"), api.Path(file["name"]).suffix.lower(), api)
             data = validate_payload(body, purpose, api)
+            if purpose == 'photo' and existing and existing['purpose'] == 'photo':
+                provenance = json.loads(existing['payload_json']).get('photo_extraction')
+                if provenance:
+                    data['photo_extraction'] = provenance
             if data.get("transcript_segments") and existing:
                 previous = json.loads(existing["payload_json"]).get("transcription")
                 if previous:
@@ -310,14 +350,24 @@ def dispatch(db, method, path, body, api):
             status = body.get("review_status", "pending_review")
             if status not in ("pending_review", "confirmed"):
                 raise api.RequestError("prep.err.review_state")
-            if status == "confirmed" and not (data["text"] or data["attendance_rows"] or data["survey_rows"]):
+            if status == "confirmed" and not (data["text"] or data["attendance_rows"] or data["survey_rows"] or data.get('attendance_table', {}).get('rows')):
                 raise api.RequestError("prep.err.empty")
             if status == "confirmed" and attendance_summary(data["attendance_rows"])["needs_review"]:
                 raise api.RequestError("prep.err.attendance_uncertain")
+            if data.get('attendance_table'):
+                import attendance
+                if status == 'confirmed' and (not data['attendance_table']['columns_verified'] or attendance.summary(data['attendance_table'])['needs_review']):
+                    raise api.RequestError('attendance.err.columns')
+                if existing:
+                    provenance = json.loads(existing['payload_json']).get('attendance_extraction')
+                    if provenance:
+                        data['attendance_extraction'] = provenance
             timestamp = api.now()
             db.execute("INSERT OR REPLACE INTO file_preparations VALUES (?,?,?,?,?,?)",
                        (fid, purpose, json.dumps(data, ensure_ascii=False), status, revision + 1, timestamp))
             old = json.loads(existing["payload_json"]) if existing else {}
+            import attendance
+            attendance.invalidate(db, fid, api)
             changes = api.field_changes({"status": existing["review_status"] if existing else None, "purpose": existing["purpose"] if existing else None,
                                          "text": old.get("text"), "location": old.get("location")},
                                         {"status": status, "purpose": purpose, "text": data.get("text"), "location": data.get("location")})

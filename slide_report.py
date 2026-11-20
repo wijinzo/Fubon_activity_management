@@ -33,11 +33,11 @@ def _text(value):
 
 
 def _num(value):
-    return f"{value:g}" if isinstance(value, (int, float)) else None
+    return f"{value:g}" if type(value) in (int, float) else None
 
 
 def _sum(values):
-    numbers = [v for v in values if isinstance(v, (int, float))]
+    numbers = [v for v in values if type(v) in (int, float)]
     return sum(numbers) if numbers else None
 
 
@@ -59,17 +59,22 @@ def _lecturer_name(record):
 
 def stakeholders(activity):
     records = _confirmed(activity, "stakeholders")
-    groups = [g for g in dict.fromkeys(_text(r["fields"].get("participant_group")) for r in records) if g]
+    groups = {}
+    explicit = any(r["fields"].get("participant_group") and not r.get("source", {}).get("survey") for r in records)
+    for record in records:
+        group = _text(record["fields"].get("participant_group"))
+        if not group or (explicit and record.get("source", {}).get("survey")):
+            continue
+        groups.setdefault(group, []).append(_text(record["fields"].get("organization_name")))
     lecturers = [n for n in dict.fromkeys(_lecturer_name(r) for r in records) if n]
-    organizations = [o for o in dict.fromkeys(_text(r["fields"].get("organization_name")) for r in records) if o]
+    organizations = [o for o in dict.fromkeys(_text(r["fields"].get("organization_name")) for r in records
+                                             if not r["fields"].get("participant_group")) if o]
     others = [x for x in dict.fromkeys(_text(r["fields"].get("personnel_role")) for r in records
                                        if not _lecturer_name(r)) if x]
     parts = []
-    if groups:
-        responses = _responses(activity)
-        if responses:  # "活動參加者（問卷填答者）" → "活動參加者（問卷填答 92 人）"
-            groups = [re.sub(r"（[^）]*問卷[^）]*）$", "", g) for g in groups]
-        parts.append("、".join(dict.fromkeys(groups)) + (f"（問卷填答 {responses} 人）" if responses else ""))
+    for group, schools in groups.items():
+        schools = list(dict.fromkeys(s for s in schools if s))
+        parts.append(group + ("\n" + "、".join(schools) if schools else ""))
     if lecturers:
         parts.append("講師\n" + "、".join(lecturers))
     if others:
@@ -81,70 +86,82 @@ def stakeholders(activity):
 
 def inputs(activity):
     records = _confirmed(activity, "inputs")
-    people = {"internal": [], "external": [], "lecturer": []}
-    resources = []
+    people = {"internal": [], "external": [], "lecturer": [], "unclassified": []}
+    resources = {}
     for record in records:
         fields = record["fields"]
         if fields.get("resource_item") is not None:
-            quantity, unit = _num(fields.get("resource_quantity")), _text(fields.get("resource_unit"))
-            resources.append(_text(fields["resource_item"]) + (f" {quantity}{unit}" if quantity else ""))
-        elif "講師" in _text(fields.get("personnel_role")):
-            people["lecturer"].append(record)
+            resources.setdefault((_text(fields["resource_item"]), _text(fields.get("resource_unit"))), []).append(fields.get("resource_quantity"))
         elif fields.get("personnel_type") == "internal":
             people["internal"].append(record)
-        else:
+        elif "講師" in _text(fields.get("personnel_role")):
+            people["lecturer"].append(record)
+        elif fields.get("personnel_type") == "external":
             people["external"].append(record)
+        else:
+            people["unclassified"].append(record)
 
     def count(group):
         if group and all((r.get("source") or {}).get("people_keys") for r in group):
-            return str(len({k for r in group for k in r["source"]["people_keys"]}))
-        total = _sum(r["fields"].get("personnel_count") for r in group)
-        return _num(total) or BLANK
+            return str(len({k for r in group for k in r["source"]["people_keys"]})) + "人"
+        values = [r["fields"].get("personnel_count") for r in group]
+        total = _sum(values) if all(type(v) in (int, float) for v in values) else None
+        return (_num(total) or BLANK) + "人次"
 
     def hours(group):
-        return _num(_sum(r["fields"].get("total_person_hours") for r in group)) or BLANK
+        values = [r["fields"].get("total_person_hours") for r in group]
+        return _num(_sum(values)) if values and all(type(v) in (int, float) for v in values) else BLANK
     lines = []
     letters = iter("abcdefgh")
     if people["internal"]:
         roles = "、".join(x for x in dict.fromkeys(_text(r["fields"].get("personnel_role")) for r in people["internal"]) if x)
-        lines.append(f"{next(letters)}.內部人力{count(people['internal'])}人{f'（{roles}）' if roles else ''}，總時數合計{hours(people['internal'])}小時")
+        lines.append(f"{next(letters)}.內部人力{count(people['internal'])}{f'（{roles}）' if roles else ''}，共計{hours(people['internal'])}人時")
     if people["external"]:
-        lines.append(f"{next(letters)}.外部工作人員、志工{count(people['external'])}人，共計{hours(people['external'])}小時")
+        lines.append(f"{next(letters)}.其他外部人力{count(people['external'])}，共計{hours(people['external'])}人時")
     if people["lecturer"]:
         teams = [r for r in people["lecturer"] if "團隊" in _text(r["fields"].get("personnel_role"))]
         single = [r for r in people["lecturer"] if r not in teams]
         if single:
-            lines.append(f"{next(letters)}.外部講師{count(single)}人，共計{hours(single)}小時")
+            lines.append(f"{next(letters)}.外部講師{count(single)}，共計{hours(single)}人時")
         if teams:
-            lines.append(f"{next(letters)}.講師團隊{count(teams)}人，共計{hours(teams)}小時")
+            lines.append(f"{next(letters)}.講師團隊{count(teams)}，共計{hours(teams)}人時")
+    if people["unclassified"]:
+        lines.append(f"{next(letters)}.未分類人力{count(people['unclassified'])}，共計{hours(people['unclassified'])}人時")
+    resource_lines = []
+    for (name, unit), values in resources.items():
+        quantity = _num(_sum(values)) if all(type(v) in (int, float) for v in values) else None
+        resource_lines.append(name + (f" {quantity}{unit}" if quantity is not None else (f"（{unit}）" if unit else "")))
     text = "1.人力投入：\n" + ("\n".join(lines) if lines else BLANK)
-    text += "\n\n2.非財務性資源：" + ("、".join(resources) if resources else BLANK)
+    text += "\n\n2.物資與資源：" + ("、".join(resource_lines) if resource_lines else BLANK)
     return text
 
 
 def outputs(activity):
+    from adapters.a_excel_report import _session_hours
     records = _confirmed(activity, "outputs")
     series = {}
     for record in records:
+        if ((record.get("source") or {}).get("survey") and
+                all(record["fields"].get(k) is None for k in ("participant_count", "activity_duration_hours"))):
+            continue
         name = _text((record.get("source") or {}).get("activity_name")) or _text(record.get("title"))
         series.setdefault(name, []).append(record)
     parts = []
     for name, group in series.items():
-        sessions = []
-        for record in group:
-            from_columns = ((record.get("source") or {}).get("survey") or {}).get("from_columns") or []
-            title = _text(record.get("title"))
-            listed = title.split("活動產出 - ", 1)[1].rsplit(" (", 1)[0] if "活動產出 - " in title else ""
-            if listed:
-                sessions += [s for s in listed.split("、") if s]
-            elif from_columns:
-                sessions += [str(c.get("column_letter")) for c in from_columns]
-        dates = {(r.get("source") or {}).get("activity_date") for r in group} - {None}
-        count = len(dict.fromkeys(sessions)) or len(dates) or len(group)
-        attendances = _num(_sum(r["fields"].get("participant_count") for r in group)) or BLANK
-        hours = _num(_sum(r["fields"].get("activity_duration_hours") for r in group))
-        detail = ("、".join(dict.fromkeys(sessions)) + "，") if sessions else ""
-        parts.append(f"{name}\n- {detail}辦理{count}場，共{attendances}人次參與" + (f"，共計{hours}小時" if hours else "") + "。")
+        counts = [r["fields"].get("participant_count") for r in group]
+        attendances = (_num(_sum(counts)) if all(type(v) in (int, float) for v in counts) else None) or BLANK
+        hours, notes = _session_hours(group)
+        uncertain = any(str(note).startswith("⚠") for note in notes) or any(r["fields"].get("activity_duration_hours") is None for r in group)
+        hours = BLANK if uncertain else _num(hours)
+        # A record, question column or distinct date is not proof of a session count.
+        text = f"{name}\n- 共{attendances}人次參與" + (f"，共計{hours}小時" if hours is not None else "") + "。"
+        for field in activity.get("custom_fields") or []:
+            if field.get("category") == "outputs" and field.get("field_type") == "number":
+                values = list(dict.fromkeys(_num(r["fields"].get(field["key"])) for r in group
+                                           if _num(r["fields"].get(field["key"])) is not None))
+                if values:
+                    text += f"\n- {field['label']}：{'、'.join(values)}。"
+        parts.append(text)
     ratings = [r for r in _confirmed(activity, "impact") if (((r.get("source") or {}).get("survey") or {}).get("rule") == "rating_distribution")]
     for record in ratings:
         match = _POSITIVE.search(_text(record["fields"].get("quantitative_results")))
@@ -166,13 +183,25 @@ def outputs(activity):
 
 
 def impact(activity):
-    records = [r for r in _confirmed(activity, "impact") if (r.get("source") or {}).get("kind") == "manual"]
+    records = [r for r in _confirmed(activity, "impact")
+               if ((r.get("source") or {}).get("survey") or {}).get("rule") != "rating_distribution"]
     finals = [r for r in records if (r.get("ai_draft") or {}).get("kind") == "final"]
     chosen = finals or records
     parts = []
-    for i, record in enumerate(chosen, 1):
+    seen = set()
+    for record in chosen:
         body = _MARKER.sub("", _text(record["fields"].get("evaluation_notes"))).strip()
-        parts.append(f"{i}.{_text(record['title'])}\n{body or BLANK}")
+        limitations = _text(record["fields"].get("limitations"))
+        if limitations and limitations not in body:
+            body += "\n" + limitations
+        title = _text(record['title'])
+        prefix = _text(activity.get('activity_name')) + ' - '
+        if title.startswith(prefix):
+            title = title[len(prefix):]
+        key = (title, body)
+        if key not in seen:
+            seen.add(key)
+            parts.append(f"{len(parts)+1}.{title}\n{body.strip() or BLANK}")
     return "\n\n".join(parts) or f"1.{BLANK}"
 
 

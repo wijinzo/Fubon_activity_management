@@ -217,6 +217,73 @@ Save original → choose handler by extension → call handler
 
 ### Audio transcription
 
+### Activity photo descriptions — 2026-11-20
+
+Purpose `photo` uploads offer a checked-by-default "automatically describe after upload" option with a visible
+OpenAI upload notice; other purposes do not trigger it. After the original upload is saved, the photo review editor
+opens and invokes `POST /files/{id}/process` with `consent:true`, current revision and explicit overwrite when applicable.
+Existing photos have a manual Generate / Regenerate button. The editor shows processing feedback and disables editing
+and saving during generation; failures preserve the uploaded photo and previous saved preparation and allow manual text.
+
+The backend accepts JPG/PNG/WebP photo preparations, uses `OPENAI_PHOTO_MODEL` (default `gpt-4.1-mini`) and
+`OPENAI_API_KEY`, and validates a strict description / visible_text / limitations response before writing. No person
+identification, full-attendance count, satisfaction, learning gains, Impact conclusions or SROI are inferred. The caption,
+legible relevant text and limitations become editable preparation text with server-owned `photo_extraction` model/time
+metadata. It always starts pending; a human can save a draft or confirm it as source evidence for Impact writing.
+No automatic report records or Impact conclusions are created. Only the model identifier is logged in the event;
+the image/request body is not written into AI-run logs. UI closure during processing does not reopen an unrelated modal.
+
+### Attendance participation statistics
+
+Attendance evidence has a flexible `payload.attendance_table` in the existing preparation row; no new database is required.
+It contains `sessions` (1–20 `{label,date}` objects, full date optional), `rows` (up to 500 participants with source-only
+`name`, `name_unclear`, optional `person_ref`, `participant_group`, `organization`, and aligned `cells`),
+`columns_verified` and `identities_verified`. Each cell contains `state` (`present`, `blank`, `unclear`, or
+`not_applicable` when this session is absent from its source page), normalized image coordinates
+`bbox: [left,top,right,bottom]` (or `[]`), and a 1-based `page` (defaults to 1). Legacy `attendance_rows` remain supported;
+the new editor converts them to one unverified session when opened. New tables and legacy rows cannot be mixed.
+
+`POST /files/{id}/process` for purpose `attendance` recognizes JPG/PNG/WebP via OpenAI image input and strict JSON output.
+It requires `OPENAI_API_KEY`, explicit `consent:true` (the original includes names/signatures), current integer `revision`,
+and `overwrite:true` for existing attendance data. `OPENAI_ATTENDANCE_MODEL` defaults to `gpt-4.1-mini`.
+PDF is converted page by page using Poppler `pdfinfo` and `pdftoppm` (PATH or `FIELDNOTE_PDFINFO` /
+`FIELDNOTE_PDFTOPPM` executable paths). Up to 10 pages per file, 1800px maximum rendered side and 40s conversion
+timeout; damaged/password-protected PDFs are rejected. Each distinct rendered page makes a separate vision call.
+Local desktop installs can additionally resolve executables from ignored `data/tool_paths.json` (in the active data
+directory), containing `pdfinfo` / `pdftoppm` absolute paths, when PATH is not inherited. This file contains no keys.
+The editor displays a loading panel while a PDF preview renders and an indeterminate progress indicator with elapsed
+seconds during recognition. It never displays a fabricated completion percentage. Editing/saving is disabled during the
+recognition request; preview failures hide the broken image and show an explicit failure message.
+Exact SHA-256 image duplicates are skipped; no-table pages are explicitly listed, and all-blank/no-table PDFs fail
+without overwriting the prior source. Any page/API/validation failure leaves prior preparation intact. Equal normalized
+session labels AND dates are merged across pages; people are never merged by name. Unrepresented session cells use
+`not_applicable` rather than absent. Combined tables keep the existing 20-session/500-row/500k-character limits.
+`attendance_extraction` retains page count, skipped pages, duplicate-to-original page mapping and model metadata.
+CSV/XLSX stay manual. No Python OCR packages are installed.
+The application does not execute image instructions, authenticate signatures, guess years or accept model-provided totals.
+The response is validated before it replaces any source. Failures preserve the previous preparation; successful extraction
+is always pending, with column/identity verification reset. Model/date provenance is server-owned, and image request bodies,
+names and signatures are not written to AI-run logs. Do not treat model bounding boxes or confidence as proof of accuracy.
+
+The editor leads with program-computed per-session counts, accumulated attendances and unresolved-cell counts.
+PDF originals can be previewed by page via `GET /files/{id}/attendance-pages` (page count) and
+`GET /files/{id}/attendance-pages/{page}` (PNG); selecting a recognized cell switches to its original PDF page.
+It supports adding/removing sessions and participants, adjusting dates/groups/organizations, filtering unresolved rows,
+and highlighting the model-provided source cell. Names are not required for counting a manually reviewed marked row.
+Unique people remain unknown unless the person explicitly verifies distinct nonblank row identifiers; duplicate/missing
+identifiers and unresolved cells prevent a definitive unique count. This is within one file, with no cross-file deduplication.
+An empty sign-in cell means no mark recorded, not independently verified absence. No attendance rate or Impact is inferred.
+
+`POST /files/{id}/attendance-export` with the current `revision` requires a confirmed preparation, verified columns and
+resolved cells. It creates **pending Outputs**, grouped by session × participant group/organization, with source file,
+session and revision and an evidence link. No participant names or signatures are copied. Existing derived records block
+repeated export (delete/review those records before recreating). Source edits return derived confirmed records to pending;
+confirmation of stale derived records is blocked. Output records retain the normal separate review step before reporting.
+Computed attendance summaries, without participant names, are available to the Impact evidence context. Optional group/school
+information stays in the Outputs; separate Stakeholder records and attendance-rate calculations are not generated.
+
+### Audio transcription
+
 `POST /files/{id}/process` transcribes an `audio`-purpose file through Groq's OpenAI-compatible Whisper endpoint
 (`adapters/audio_transcribe.py`, `urllib` only) when `GROQ_API_KEY` is configured (`env_config`: environment or `.env`;
 `GROQ_MODEL` defaults to `whisper-large-v3-turbo`). Without a key, or for other purposes, the route returns the
@@ -226,6 +293,14 @@ people edit segments and confirm in the Evidence editor (`static/audio.js`). Re-
 `overwrite:true`. Each segment (or consecutive segments up to 300 characters) becomes an Impact source
 `audio:<file_id>:<start>-<end>`. Full contract, limits and prompt rules: IMPACT_WORKFLOW_SPEC.md *Audio transcription*.
 The recording is sent to Groq; transcripts need human proofreading.
+
+Audio UI (2026-11-19): the editor separates three stages: start transcription, review transcript,
+and use extracted data. Empty files show the player and Start transcription / Paste a transcript,
+without a blank editor. Optional vocabulary, download and transcription provenance are collapsed.
+Review preserves timestamp playback, segment editing, revision checks, save-for-later and explicit
+transcript confirmation. Confirmation opens the evidence drawer with the extraction/adoption step;
+existing clue verification and explicit adoption rules are unchanged. API failure leaves manual
+entry available. No extraction result is automatically adopted as a confirmed SROI item.
 
 ### Adapter contract
 
@@ -400,12 +475,23 @@ extraction is logged in `impact_ai_runs` (kind `clues`). The slide table marks c
 
 **Slide table** (`slide_report.py`, Report tab, top): the client's one-slide summary of one activity — one table, four
 cells 利害關係人 / 投入 / 產出 / 衝擊 with numbered plain text, in Traditional Chinese whatever the UI language.
-Each cell is generated from confirmed records only: stakeholders (participant groups with the questionnaire
-response count, lecturers by name from `… - 講師 - <name>` titles, other roles, organizations); inputs (人力投入
-a/b/c: internal, other external, lecturers / lecturer teams with people and hours; 非財務性資源 from resource
-items); outputs (per activity series: sessions, attendances, hours; one line per confirmed rating result with its
-positive share and n); impact (confirmed final impacts, or confirmed desk/AI drafts when there is no final, with
-citation markers removed). Missing values are written as `＿` and listed above the table. A person can edit any
+Each cell is generated from confirmed records only. The 2026-11-18 reconciliation uses this common format:
+
+- Stakeholders: participant groups with their own distinct schools/organizations, named lecturers and partners.
+  Survey-respondent placeholders are omitted when explicit participant groups are available.
+- Inputs: personnel totals across stages; internal, external, lecturers/teams and unclassified kept separate.
+  Counts are person-times unless every record carries identity keys for distinct people. Totals use person-hours;
+  incomplete count/hour totals remain `＿`. Resources with the same item and unit are summed; unlike units stay separate.
+- Outputs: participation totals by source activity. Shared-session hours use the detailed report's safeguards;
+  incomplete or ambiguous totals stay `＿`. Records, question columns and dates do not establish session counts.
+  Empty survey-generated output placeholders are omitted. Confirmed questionnaire positive rates and n are retained.
+  Numeric custom Outputs metrics are listed by their configured labels, never blindly summed.
+- Impact: confirmed final impacts, or confirmed narrative records when no final exists; retain limitations,
+  remove display citation markers and exact duplicates. Original citations remain in records and detailed reports.
+
+Raw notes, arbitrary custom text and row-by-row field labels stay in the detailed report. The old local
+`report_layout.py`/`static/report.js` implementation is archived, not installed as a second report system.
+Missing values are written as `＿` and listed above the table. A person can edit any
 cell; edits are stored in `slide_edits(activity_id, cell, text, updated_at)` and win until "Reset to generated
 text". `GET /api/activities/{id}/slide` → cells with `text`, `generated`, `edited`, `missing`; `PATCH` body
 `{cell, text|null}`; `?download=1` returns a standalone escaped HTML table. "Copy table" puts an inline-styled
