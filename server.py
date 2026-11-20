@@ -388,6 +388,10 @@ def check_confirmation(db, activity_id, record_ids):
     records = {r["id"]: r for r in get_activity(db, activity_id)["records"]}
     for rid in record_ids:
         record = records[rid]
+        if record['source'].get('kind') == 'attendance':
+            prep = db.execute('SELECT revision,review_status FROM file_preparations WHERE file_id=?', (record['source'].get('file_id'),)).fetchone()
+            if not prep or prep['review_status'] != 'confirmed' or prep['revision'] != record['source'].get('attendance_revision'):
+                raise RequestError('attendance.err.stale')
         if record.get("citations_stale"):
             raise RequestError("err.citations_stale")
         if any(c["review_status"] != "confirmed" for c in record.get("citations", [])):
@@ -1111,7 +1115,7 @@ def _application(environ, start_response):
                     extra.append(("Content-Disposition", 'attachment; filename="activity-report.html"'))
             else:
                 content, mime = json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8"
-        elif method == "GET" and path in ("/", "/i18n.js", "/app.js", "/workspace.js", "/impact.js", "/audio.js", "/style.css", "/workspace.css", "/impact.css", "/zh.css"):
+        elif method == "GET" and path in ("/", "/i18n.js", "/app.js", "/workspace.js", "/impact.js", "/audio.js", "/attendance.js", "/photo.js", "/attendance.css", "/style.css", "/workspace.css", "/impact.css", "/zh.css"):
             name = "index.html" if path == "/" else path[1:]
             content = (ROOT / "static" / name).read_bytes()
             mime = ("text/html" if name.endswith(".html") else "text/javascript" if name.endswith(".js") else "text/css") + "; charset=utf-8"

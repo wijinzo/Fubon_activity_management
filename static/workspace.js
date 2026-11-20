@@ -445,15 +445,18 @@ uploadForm = function(kind) {
   const accept=kind==='excel'?'.xlsx,.xls':'.png,.jpg,.jpeg,.webp,.mp3,.wav,.m4a,.mp4,.mov,.pdf,.txt,.docx,.csv';
   openModal(kind==='excel'?t('ws.import_excel'):t('ws.upload_evidence'),`<form id="upload-form">${kind==='excel'?'':`<div class="form-field"><label for="upload-purpose">${t('ws.file_purpose')}</label><select id="upload-purpose" required>${purposeOptions('photo')}</select></div>`}<div class="form-field"><label for="upload-file">${t('ws.choose_file')}</label><input id="upload-file" type="file" accept="${accept}" required aria-describedby="upload-help"><p class="helper" id="upload-help">${t('ws.max_12mb')} ${kind==='excel'?t('ws.upload_help_excel'):t('ws.upload_help_media')}</p></div>${kind==='excel'?`<div class="form-field"><label for="upload-type">${t('ws.file_type')}</label><select id="upload-type"><option value="auto">${t('ws.type_auto')}</option><option value="questionnaire">${t('ws.type_questionnaire')}</option></select></div>`:''}${actionsFooter(t('common.upload'))}</form>`);
   if(kind!=='excel'){
-    const update=()=>{$('#upload-file').accept=purposeAccept[$('#upload-purpose').value];};
+    $('#upload-file').insertAdjacentHTML('afterend',`<div id="upload-photo-options"><label class="inline-check"><input id="upload-photo-auto" type="checkbox" checked>${t('photo.auto_upload')}</label><p class="helper">${t('photo.upload_notice')}</p></div>`);
+    const update=()=>{$('#upload-file').accept=purposeAccept[$('#upload-purpose').value];$('#upload-photo-options').hidden=$('#upload-purpose').value!=='photo';};
     $('#upload-purpose').onchange=update;update();
   }
   $('#upload-form').onsubmit=e=>{e.preventDefault();formSubmit(e.target,async()=>{
     const file=$('#upload-file').files[0];if(!file||file.size>12*1024*1024)throw new Error(t('ws.choose_file_12mb'));
     const content=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=()=>reject(new Error(t('ws.cannot_read_file')));reader.readAsDataURL(file);});
     const purpose=kind==='excel'?'excel':$('#upload-purpose').value;
+    const autoPhoto=purpose==='photo'&&$('#upload-photo-auto').checked,previousFileIds=new Set(activity.files.map(f=>f.id));
     activity=await api(`/activities/${activity.id}/files`,'POST',{name:file.name,content,purpose,...(kind==='excel'?{file_type:$('#upload-type').value}:{})});rawCache.clear();modal.close();renderWorkspace();
-    const uploaded=activity.files[0];
+    const uploaded=activity.files.find(f=>!previousFileIds.has(f.id));
+    if(autoPhoto&&uploaded.status!=='error'){preparePhotoFile(uploaded,true);return;}
     if(uploaded.status==='needs_setup'){await surveySetup(uploaded.id);toast(t('ws.confirm_question_types'));return;}
     toast(uploaded.status==='error'?t('ws.processing_failed_toast'):t('ws.file_saved_toast'));
     if(uploaded.kind==='excel'&&uploaded.warning)showImportWarnings(uploaded);

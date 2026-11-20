@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
-SCRIPTS = ["app.js", "workspace.js", "impact.js", "audio.js"]
+SCRIPTS = ["app.js", "workspace.js", "impact.js", "audio.js", "attendance.js", "photo.js"]
 NODE = shutil.which("node")
 GLOSSARY = {"label.stakeholders": "利害關係人", "label.inputs": "投入", "label.outputs": "產出", "label.impact": "衝擊",
             "label.observations": "觀察紀錄", "shell.activities": "活動", "shell.projects": "專案", "label.evidence": "佐證資料",
