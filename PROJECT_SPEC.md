@@ -9,6 +9,38 @@ Integration baseline (2026-11-06): main's Projects/custom fields/Impact workspac
 
 **Current** means implemented in this checkout. **Placeholder** means the entry point exists but returns no data. **Open decision** means not implemented or agreed; do not build it automatically.
 
+Unified import entry (2026-11-26): the activity heading and Uploaded data toolbar both open
+the same **Import data** dialog. Choose a file first; its extension suggests a purpose and
+filters the available purpose choices. A compatible explicit purpose is retained on file replacement.
+Excel uses the existing parser, XLSX questionnaires open setup before importing, and document/photo
+automatic preparation options remain available. CSV questionnaire preparation remains manual.
+Questionnaire-specific and row-mapping action names remain specific; the separate generic Excel
+and media upload buttons are removed. Browser acceptance: `tests/browser_import_data.cjs`.
+
+Questionnaire settings update (2026-11-20): previously imported sheets can be edited through the same Setup screen.
+The button becomes "Update questionnaire settings"; no manual record/file deletion is required. An additive
+`survey_settings(file_id,sheet_name,config_json,version)` table stores confirmed types, rating order/positive options,
+and multiple-choice separators. GET survey returns saved configuration and version; legacy imports recover settings
+from column statistics when available. POST with `update:true` and the current integer `settings_version` validates the
+new configuration before recomputing that sheet only; stale concurrent settings return 409. Plain duplicate import
+without explicit update is still rejected to prevent accidental duplication.
+
+Generated records with the same category/column/rule/source-column identity keep their IDs, custom fields, file links
+and history; generated values are recalculated and return to pending review. Results no longer produced by the new
+configuration become excluded (retained with history), and can be reused if their configuration is restored. The original
+workbook, other sheets/files and unrelated manual records are retained. This does not change the general deletion flow.
+The setup explains that manual edits to generated fields need rechecking; custom fields remain. Statistics/configuration
+are replaced for the sheet and a file event records the update. Existing citations whose source content changes become
+stale and affected confirmed Impact drafts return to pending. File deletion also cleans its saved settings.
+
+Questionnaire file-status presentation (2026-11-20): Uploaded data rows and file drawer badges distinguish pending
+questionnaire setup, imported, and explicit import exceptions. Persisted column statistics with `invalid > 0` produce
+one actionable item per affected column, with a link to the original worksheet/column. Legacy invalid-rating warnings
+are used only if no detailed statistic is available. Informational warnings (excluded rows, respondents ≠ attendance)
+and generic pending record review do not create file-level "needs review" badges. CSV/manual preparations retain their
+separate content-review state. This is a display distinction, not auto-approval: stored file status, record confirmation,
+AI interpretations, Impact drafts and reporting eligibility remain unchanged.
+
 Planning documents (2026-11-20): purpose `document` supports automatic preparation after upload (optional checkbox),
 or extraction from an existing file. PDF/images use the OpenAI vision API, one page per request (PDF up to 10 pages,
 existing Poppler setup). DOCX main-body text is read via stdlib ZIP/XML; UTF-8/UTF-16 TXT is decoded locally. Empty,
@@ -19,13 +51,36 @@ auto-upload or explicit Extract action. Existing edits require overwrite consent
 `GET /files/{id}/document-pages` and `GET /files/{id}/document-pages/{page}`.
 
 `proposal_items` store field, editable value, source quote and page. Fields: goal, target_group, planned_participants,
-planned_date, planned_resources, planned_activities, expected_outcomes, other. Text-source quotes are checked against
+planned_date, planned_time, location, planned_resources, planned_activities, expected_outcomes, other. Text-source quotes are checked against
 decoded source text; PDF/image quotes require visual review. Numeric planned counts/dates must occur in their quote.
 `proposal_extraction` retains model/time, page count, source text and quote-check mode; clients cannot forge it.
 The editor shows source, values, quotes and PDF page links, progress and failure feedback. All generation starts pending.
 Confirmation makes it usable as **planning reference only**: prepared text repeats the planning/non-actual marker,
 does not create report records, and is excluded from actual-count clue extraction. Saving items rebuilds that labelled
 text on the server. No actual Inputs/Outputs or achieved Impact are inferred. Raw requests are not added to AI-run logs.
+
+Planning field application (2026-11-20): document use-location details list each extracted item and its destination.
+Extraction automatically fills empty activity_date/activity_time/location fields without per-field Apply actions.
+Time/location require a unique explicit candidate; dates follow the earliest-day rule below.
+Dates select the earliest valid stated day across ranges or multiple extracted date items; abbreviated endpoints
+use the year/month explicitly supplied in the same date expression. For example, “2026 年 8 月 4 日至 8 月 7 日”
+becomes `2026-08-04`. The full period, original quotation and page remain in the source snapshot.
+Missing years, invalid dates, conflicting non-date candidates and overlong values stay unfilled.
+Existing values are never overwritten automatically; differences are shown beside the source. Automatic metadata has
+an automatic:true source snapshot and remains labelled pending source review until its preparation is confirmed.
+Confirmation refreshes provenance for unchanged automatic values; it never implies actual attendance or achieved Impact.
+Confirmed planned_date/planned_time/location items can also be explicitly applied to activity_date/activity_time/location
+through a preview with editable destination value and existing value. Destination dates require a full valid ISO date; range previews select the earliest date and missing years are not guessed. Times and locations preserve human-reviewed text (up to 160 characters).
+POST /files/{id}/document-apply requires confirmed:true, current preparation revision, item_index, value, and
+previous_value for optimistic replacement checks. Pending sources, stale revisions/values and unsupported targets fail.
+Activity metadata uses additive activity_time/location columns and field_sources_json for file/revision/item/quote/page
+snapshots. The overview and file drawer link the applied field back to its saved quotation; changed preparations are
+identified when viewing that snapshot. Manual activity edits clear attribution for changed values. This does not create
+actual Inputs/Outputs or achieved Impact, and does not alter the planning source. Other extracted items remain labelled
+planning references to the relevant category, rather than an undifferentiated Impact destination. Existing documents
+can be manually supplemented or regenerated to extract time/location; existing stored items stay supported.
+Restart Python and refresh the browser after updating. Existing documents are not automatically re-extracted
+when code changes; use an explicit extraction action to regenerate them.
 
 Archive wording/layout (2026-11-20): the archive **destination** is labelled 「封存區」 / Archive and appears below
 Projects in the left navigation, with a storage-box icon and correct active navigation state. The list heading has a
@@ -526,6 +581,21 @@ its segment and, for numbers and names, the value is in the quote. Clues belong 
 hidden when the content changes or is un-confirmed. The Evidence drawer lists them; a registration / attendance /
 online count can become a pending Outputs record (`POST /api/clues/{id}/record`) that keeps the quote. Each
 extraction is logged in `impact_ai_runs` (kind `clues`). The slide table marks cells touched by open conflicts.
+
+Clue adoption extension (2026-11-27): every current clue has View source and a preview-based Adopt action.
+POST `/api/clues/{id}/preview` is read-only; `/adopt` requires `confirmed:true` plus the returned fingerprint.
+The fingerprint includes the confirmed source revision and destination state; changed/stale/foreign/excluded
+destinations are rejected before mutation. Date adoption uses the existing activity date/source mechanism and
+requires a stated year; format adoption appends to activity notes, since no separate format column exists.
+Person/organization adoption requires an explicit role when creating/updating stakeholders. Existing-item
+selection defaults to source-only linking; field replacement is opt-in and shown before confirmation.
+Personnel hours require selecting per-person versus total hours; sessions/response counts remain observations.
+New/linked/updated records are pending review and retain file, revision, quotation and timestamp snapshots
+under `source.clue_links`, plus the existing evidence link. Activity values retain `field_sources` snapshots.
+Source drawers and destination buttons expose both directions. Re-extracting unchanged clues at the same
+revision retains IDs and record links; changed preparations invalidate adoption requests. The legacy count
+conversion endpoint remains supported and now checks source freshness. No new table or model call is needed.
+Tests: `tests/test_clues.py`, `tests/browser_clue_adoption.cjs`, `tests/browser_clue_server.py` (synthetic only).
 
 ## 8 Report and export
 
