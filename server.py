@@ -136,6 +136,7 @@ def init_db():
 
         if "field_sources_json" not in columns:
             db.execute("ALTER TABLE activities ADD COLUMN field_sources_json TEXT NOT NULL DEFAULT '{}'")
+        clues.refresh_generated_titles(db, sys.modules[__name__])
 
 
 def clean_text(value, label, limit=500, required=False):
@@ -350,7 +351,7 @@ def get_activity(db, activity_id):
     result["custom_fields"] = project_fields(db, result["project_id"]) if project else []
     result["field_labels"] = {f["key"]: f["label"] for f in result["custom_fields"]}
     activity = enrich_activity(impact_ai.enrich(db, impact_workflow.enrich(db, result)))
-    activity["clues"] = clues.current(db, activity_id)
+    activity["clues"] = clues.with_adoptions(db, clues.current(db, activity_id), activity_id)
     activity["conflicts"] = conflicts.compute(db, activity)
     activity["summary"]["open_conflicts"] = sum(c["open"] for c in activity["conflicts"])
     return activity
@@ -531,7 +532,7 @@ def delete_activity(db, activity):
         marks = ",".join("?" for _ in chunk)
         for table in ("evidence_links", "review_decisions", "impact_drafts", "impact_ai_drafts"):
             db.execute(f"DELETE FROM {table} WHERE record_id IN ({marks})", chunk)
-    for table in ("records", "review_events", "impact_ai_runs", "slide_edits", "conflict_decisions", "conflict_overrides", "clues"):
+    for table in ("records", "review_events", "impact_ai_runs", "slide_edits", "conflict_decisions", "conflict_overrides", "clues", "import_audit_runs"):
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
             db.execute(f"DELETE FROM {table} WHERE activity_id=?", (aid,))
     db.execute("DELETE FROM activities WHERE id=?", (aid,))
@@ -567,6 +568,9 @@ def delete_file(db, file):
     Impact drafts that cited the file keep their citation snapshots; their sources disappear, so they become
     stale and are returned to pending review (confirmation stays blocked until the citations are reviewed)."""
     fid, aid = file["id"], file["activity_id"]
+    # Clean up legacy check snapshots if this database previously used import checks.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='import_audit_runs'").fetchone():
+        db.execute('DELETE FROM import_audit_runs WHERE activity_id=?', (aid,))
     imported = [r["id"] for r in db.execute("SELECT id, source_json FROM records WHERE activity_id=?", (aid,))
                 if json.loads(r["source_json"]).get("file_id") == fid]
     snapshots = {r["id"]: record_snapshot(r) for r in db.execute("SELECT * FROM records WHERE activity_id=?", (aid,)) if r["id"] in set(imported)}

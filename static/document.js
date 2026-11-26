@@ -86,6 +86,7 @@ document.addEventListener('click',event=>{
 
 function showProposalSnapshot(key){
   const source=activity.field_sources?.[key],file=activity.files.find(f=>f.id===source?.file_id);if(!file)return;
+  if(source.clue_id){showClueSource(source);return;}
   const stale=file.preparation?.revision!==source.revision;
   openModal(t('proposal.source_link'),`<h3>${esc(label(key))}: ${esc(source.value)}</h3><p>${esc(file.name)} · ${t('att.page_n',{n:source.page})}</p><blockquote class="source-quote">${esc(source.source_value)}<br>${esc(source.quote)}</blockquote>${stale?`<p class="audio-next-note">${t('proposal.source_changed')}</p>`:''}<button type="button" class="btn" id="proposal-open-source">${t('proposal.title')}</button>`);
   $('#proposal-open-source').onclick=()=>{prepareDocumentFile(file,false,stale?null:source.item_index);};
