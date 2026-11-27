@@ -126,3 +126,7 @@ dialog.survey-dialog #modal-content>.survey-form{flex:1 1 auto;min-height:0;disp
 #activity-list [data-archive-select],#activity-list [data-archive-all]{accent-color:var(--accent)}
 .btn[data-archive-picker],.btn[data-archive-submit]{background:#fff;color:var(--red);border-color:var(--red)}
 #document-preview[hidden]{display:none}
+
+.clue-adoption [hidden]{display:none!important}
+.clue-adoption .info-grid dd{white-space:pre-wrap;overflow-wrap:anywhere}
+.clue-section .actions{flex-wrap:wrap;margin-top:12px;gap:8px}

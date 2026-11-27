@@ -81,9 +81,15 @@ const baseEvidenceDetailAudio=evidenceDetail;
 evidenceDetail=function(file){
   baseEvidenceDetailAudio(file);
   if(!audioPurposeFile(file))return;
-  if(file.preparation?.review_status==='confirmed')modal.querySelector('.modal-head').insertAdjacentHTML('afterend',`${audioSteps(3)}<p class="audio-next-note" data-audio-result-status role="status">${t(canExtractClues(file)||(activity.clues||[]).some(c=>c.file_id===file.id)?'audio.use_help':'audio.data_unavailable')}</p>`);
   const info=file.preparation?.payload?.transcription,segments=file.preparation?.payload?.transcript_segments||[];
+  const hasContent=segments.length>0||!!file.preparation?.payload?.text?.trim();
+  const step=file.preparation?.review_status==='confirmed'?3:hasContent?2:1;
+  const help=step===3?(canExtractClues(file)||(activity.clues||[]).some(c=>c.file_id===file.id)?'audio.use_help':'audio.data_unavailable'):step===2?'audio.review_help':'audio.groq_notice';
+  modal.querySelector('.modal-head').insertAdjacentHTML('afterend',`${audioSteps(step)}<p class="audio-next-note" data-audio-result-status role="status">${t(help)}</p>`);
   const note=modal.querySelector('.drawer-section [data-note="extraction"]');
   if(note)note.outerHTML=`${segments.length?`<p>${esc(t('audio.segments_summary',{n:segments.length,duration:audioClock(segments[segments.length-1].end)}))}</p>`:''}${transcriptProvenance(info)||`<p class="helper">${t('audio.not_configured')}</p>`}`;
-  const prepare=modal.querySelector('[data-impact="prepare"]');if(prepare)prepare.textContent=segments.length||file.preparation?.payload?.text?.trim()?t('audio.review_transcript'):t('audio.transcribe_or_add');
+  const prepare=modal.querySelector('[data-impact="prepare"]');if(prepare){
+    prepare.textContent=hasContent?t('audio.review_transcript'):t('audio.transcribe_or_add');
+    prepare.classList.toggle('primary',step===2);
+  }
 };

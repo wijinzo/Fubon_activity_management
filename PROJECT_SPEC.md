@@ -9,6 +9,14 @@ Integration baseline (2026-11-06): main's Projects/custom fields/Impact workspac
 
 **Current** means implemented in this checkout. **Placeholder** means the entry point exists but returns no data. **Open decision** means not implemented or agreed; do not build it automatically.
 
+Unified import entry (2026-11-26): the activity heading and Uploaded data toolbar both open
+the same **Import data** dialog. Choose a file first; its extension suggests a purpose and
+filters the available purpose choices. A compatible explicit purpose is retained on file replacement.
+Excel uses the existing parser, XLSX questionnaires open setup before importing, and document/photo
+automatic preparation options remain available. CSV questionnaire preparation remains manual.
+Questionnaire-specific and row-mapping action names remain specific; the separate generic Excel
+and media upload buttons are removed. Browser acceptance: `tests/browser_import_data.cjs`.
+
 Questionnaire settings update (2026-11-20): previously imported sheets can be edited through the same Setup screen.
 The button becomes "Update questionnaire settings"; no manual record/file deletion is required. An additive
 `survey_settings(file_id,sheet_name,config_json,version)` table stores confirmed types, rating order/positive options,
@@ -573,6 +581,21 @@ its segment and, for numbers and names, the value is in the quote. Clues belong 
 hidden when the content changes or is un-confirmed. The Evidence drawer lists them; a registration / attendance /
 online count can become a pending Outputs record (`POST /api/clues/{id}/record`) that keeps the quote. Each
 extraction is logged in `impact_ai_runs` (kind `clues`). The slide table marks cells touched by open conflicts.
+
+Clue adoption extension (2026-11-27): every current clue has View source and a preview-based Adopt action.
+POST `/api/clues/{id}/preview` is read-only; `/adopt` requires `confirmed:true` plus the returned fingerprint.
+The fingerprint includes the confirmed source revision and destination state; changed/stale/foreign/excluded
+destinations are rejected before mutation. Date adoption uses the existing activity date/source mechanism and
+requires a stated year; format adoption appends to activity notes, since no separate format column exists.
+Person/organization adoption requires an explicit role when creating/updating stakeholders. Existing-item
+selection defaults to source-only linking; field replacement is opt-in and shown before confirmation.
+Personnel hours require selecting per-person versus total hours; sessions/response counts remain observations.
+New/linked/updated records are pending review and retain file, revision, quotation and timestamp snapshots
+under `source.clue_links`, plus the existing evidence link. Activity values retain `field_sources` snapshots.
+Source drawers and destination buttons expose both directions. Re-extracting unchanged clues at the same
+revision retains IDs and record links; changed preparations invalidate adoption requests. The legacy count
+conversion endpoint remains supported and now checks source freshness. No new table or model call is needed.
+Tests: `tests/test_clues.py`, `tests/browser_clue_adoption.cjs`, `tests/browser_clue_server.py` (synthetic only).
 
 ## 8 Report and export
 

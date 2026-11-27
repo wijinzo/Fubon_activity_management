@@ -808,6 +808,7 @@ const clueMeasures={registration:'clue.measure.registration',attendance:'clue.me
 const clueUnits={participant_count:'clue.unit.people',sessions:'clue.unit.sessions',duration_hours:'clue.unit.hours',staff_count:'clue.unit.people',staff_hours:'clue.unit.hours'};
 function clueValue(c){
   if(c.type==='mode')return c.value_text==='online'?t('clue.mode.online'):t('clue.mode.onsite');
+  if(c.value==null&&clueUnits[c.type]&&/^\d+(?:\.\d+)?–\d+(?:\.\d+)?$/.test(c.value_text||''))return `${c.approx?t('clue.about'):''}${c.value_text} ${t(clueUnits[c.type])}`;
   if(c.value!=null)return `${c.approx?t('clue.about'):''}${fmtNumber(c.value)} ${t(clueUnits[c.type])}`;
   return c.value_text;
 }
@@ -815,8 +816,8 @@ function canExtractClues(file){const p=file?.preparation;return !!(activity.ai_e
 function clueSection(file){
   const list=(activity.clues||[]).filter(c=>c.file_id===file.id);
   if(!list.length&&!canExtractClues(file))return '';
-  const item=c=>{const convertible=c.type==='participant_count'&&['attendance','online','registration'].includes(c.measure),made=c.record_id&&activity.records.some(r=>r.id===c.record_id);
-    return `<li><div class="clue-head"><span class="badge outline">${t(clueTypes[c.type])}${clueMeasures[c.measure]?` · ${t(clueMeasures[c.measure])}`:''}</span><strong>${esc(clueValue(c))}</strong></div><q>${esc(c.quote)}</q><small>${esc(c.location)}</small>${made?`<span class="muted small">${t('clue.made_record')}</span>`:convertible?`<button type="button" class="btn small" data-clue="record" data-id="${c.id}">${t('clue.to_record')}</button>`:''}</li>`;};
+  const item=c=>{const convertible=c.type==='participant_count'&&['attendance','online','registration'].includes(c.measure),made=c.adoption||(c.record_id&&activity.records.some(r=>r.id===c.record_id)?{kind:'record',id:c.record_id}:null);
+    return `<li><div class="clue-head"><span class="badge outline">${t(clueTypes[c.type])}${clueMeasures[c.measure]?` · ${t(clueMeasures[c.measure])}`:''}</span><strong>${esc(clueValue(c))}</strong></div><q>${esc(c.quote)}</q><small>${esc(c.location)}</small><div class="actions"><button type="button" class="btn small" data-clue="source" data-id="${c.id}">${t('clue.view_source')}</button>${made?`<span class="muted small">${t(made.kind==='record'?'clue.made_record':'clue.adopted_activity')}</span><button type="button" class="btn small" data-clue="destination" data-id="${c.id}">${t('clue.open_destination')}</button>`:`<button type="button" class="btn small primary" data-clue="adopt" data-id="${c.id}">${t(convertible?'clue.to_record':'clue.adopt')}</button>`}</div></li>`;};
   return `<section class="drawer-section clue-section"><div class="section-head"><h3>${t('clue.title')}</h3>${canExtractClues(file)?`<button type="button" class="btn small" data-clue="extract" data-id="${file.id}">${list.length?t('clue.re_extract'):t('clue.extract')}</button>`:''}</div><p class="helper">${t('clue.help')}</p>${list.length?`<ul class="clue-list">${list.map(item).join('')}</ul>`:`<p class="muted">${t('clue.none')}</p>`}</section>`;
 }
 async function extractClues(fileId,quiet=false){
@@ -839,10 +840,81 @@ document.addEventListener('click',async e=>{
   const button=e.target.closest('[data-clue]');if(!button||button.disabled)return;
   e.preventDefault();setButtonBusy(button,true);
   try{
+    const clue=(activity.clues||[]).find(c=>c.id===button.dataset.id);
+    if(button.dataset.clue==='source'&&clue)showClueSource(clue);
+    if(button.dataset.clue==='adopt'&&clue)adoptClueForm(clue);
+    if(button.dataset.clue==='destination'&&clue){
+      const record=activity.records.find(r=>r.id===(clue.adoption?.kind==='record'?clue.adoption.id:clue.record_id));
+      if(record)detailDrawer(record);else{modal.close();location.hash=`#activity/${activity.id}/overview`;}
+    }
     if(button.dataset.clue==='extract')await extractClues(button.dataset.id);
     if(button.dataset.clue==='record'){activity=await api(`/clues/${button.dataset.id}/record`,'POST',{});renderWorkspace();const c=activity.clues.find(x=>x.id===button.dataset.id);if(c)evidenceDetail(activity.files.find(f=>f.id===c.file_id));toast(t('clue.record_made'));}
+    if(button.isConnected)setButtonBusy(button,false);
   }catch(error){toast(error.message);if(button.isConnected)setButtonBusy(button,false);}
 });
+
+function showClueSource(source){
+  const file=activity.files.find(f=>f.id===source.file_id),stale=!file||file.preparation?.revision!==source.revision||file.preparation?.review_status!=='confirmed';
+  const audio=file&&/\.(mp3|wav|m4a)$/i.test(file.name)?`<audio controls preload="metadata" src="/api/files/${file.id}/content${Number.isFinite(source.start)?`#t=${source.start}${Number.isFinite(source.end)?','+source.end:''}`:''}"></audio>`:'';
+  openModal(t('clue.view_source'),`${sourceBar({file,name:file?.name||source.location,meta:esc(source.location||'')})}${audio}<blockquote class="source-quote">${esc(source.quote)}</blockquote>${stale?`<p class="audio-next-note">${t('proposal.source_changed')}</p>`:''}${file?`<button type="button" class="btn" id="clue-open-preparation">${t('clue.open_preparation')}</button>`:''}`);
+  const button=$('#clue-open-preparation');if(button)button.onclick=()=>{
+    prepareFile(file);
+    const segment=[...modal.querySelectorAll('[data-segment]')].find(el=>Number(el.dataset.start)===source.start);
+    if(segment){segment.scrollIntoView({block:'center'});segment.querySelector('textarea')?.focus();}
+  };
+}
+
+function adoptClueForm(clue){
+  const activityId=activity.id;
+  const isActivity=['date','mode'].includes(clue.type);
+  const category=['person','organization'].includes(clue.type)?'stakeholders':['staff_count','staff_hours'].includes(clue.type)?'inputs':clue.type==='sessions'||clue.type==='participant_count'&&!['attendance','online','registration'].includes(clue.measure)?'observations':'outputs';
+  const records=activity.records.filter(r=>r.category===category&&r.review_status!=='excluded');
+  openModal(t('clue.adopt'),`<blockquote class="source-quote">${esc(clue.quote)}</blockquote><p class="helper">${esc(clue.location)}</p><form id="clue-adopt-form" class="clue-adoption"><div class="form-field"><label for="clue-target">${t('clue.destination')}</label><select id="clue-target">${isActivity?`<option value="activity">${t('ws.activity_information')} / ${esc(label(clue.type==='date'?'activity_date':'notes'))}</option>`:`<option value="new">${t('clue.new_record')} / ${esc(label(category))}</option>${records.map(r=>`<option value="${r.id}">${esc(r.title)}</option>`).join('')}`}</select></div><div id="clue-update-field" hidden><label class="inline-check"><input type="checkbox" id="clue-update">${t('clue.update_fields')}</label><p class="helper">${t('clue.link_only_help')}</p></div>${['person','organization'].includes(clue.type)?`<div class="form-field" id="clue-role-field"><label for="clue-role">${t('clue.role')}</label><input id="clue-role" maxlength="160" required placeholder="${esc(t('clue.role_hint'))}"></div>`:''}${clue.type==='staff_hours'?`<div class="form-field"><label for="clue-hours">${t('clue.hours_scope')}</label><select id="clue-hours" required><option value="">${t('clue.choose_scope')}</option><option value="working_hours">${esc(label('working_hours'))}</option><option value="total_person_hours">${esc(label('total_person_hours'))}</option></select></div>`:''}<div id="clue-adopt-preview" aria-live="polite"></div><p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button type="button" class="btn" id="clue-adopt-back">${t('common.cancel')}</button><button type="submit" class="btn primary" id="clue-adopt-preview-button">${t('clue.preview')}</button><button type="submit" class="btn primary" id="clue-adopt-confirm" hidden>${t('clue.confirm_adopt')}</button></div></form>`);
+  let preview=null;
+  const form=$('#clue-adopt-form');
+  const update=()=>{
+    const existing=!['new','activity'].includes($('#clue-target').value),writing=!existing||$('#clue-update').checked;
+    $('#clue-update-field').hidden=!existing;
+    const role=$('#clue-role');if(role){$('#clue-role-field').hidden=!writing;role.required=writing;}
+    const hours=$('#clue-hours');if(hours)hours.required=writing;
+    preview=null;$('#clue-adopt-preview').innerHTML='';$('#clue-adopt-confirm').hidden=true;$('#clue-adopt-preview-button').hidden=false;
+  };
+  form.oninput=update;form.onchange=update;
+  $('#clue-adopt-back').onclick=()=>evidenceDetail(activity.files.find(f=>f.id===clue.file_id));
+  form.onsubmit=async e=>{e.preventDefault();if(form.getAttribute('aria-busy')==='true')return;
+    const confirming=e.submitter?.id==='clue-adopt-confirm';
+    const target=$('#clue-target').value,existing=!['new','activity'].includes(target);
+    const body={target:existing?($('#clue-update').checked?'update':'link'):target,record_id:existing?target:undefined,role:$('#clue-role')?.value||'',hours_field:$('#clue-hours')?.value};
+    const controls=[...form.querySelectorAll('input,select,button')].map(el=>[el,el.disabled]);
+    controls.forEach(([el])=>el.disabled=true);form.setAttribute('aria-busy','true');form.querySelector('#form-error').textContent='';
+    try{
+    if(confirming){
+      if(!preview)return;
+      const result=await api(`/clues/${clue.id}/adopt`,'POST',{...body,fingerprint:preview.fingerprint,confirmed:true});
+      if(activity?.id===activityId){activity=result;renderWorkspace();if(modal.open&&form.isConnected)evidenceDetail(activity.files.find(f=>f.id===clue.file_id));}toast(t('clue.adopted'));
+    }else{
+      preview=await api(`/clues/${clue.id}/preview`,'POST',body);
+      if(!form.isConnected)return;
+      $('#clue-adopt-preview').innerHTML=`<h3>${esc(preview.title)}</h3>${preview.changes.length?`<dl class="info-grid">${preview.changes.map(c=>`<div><dt>${esc(label(c.field))}</dt><dd>${esc(c.before??'—')} → <strong>${esc(c.after)}</strong></dd></div>`).join('')}</dl>`:`<p>${t('clue.link_only_help')}</p>`}${clue.value==null&&clueUnits[clue.type]?`<p class="audio-next-note">${t('clue.range_help')}</p>`:''}<p class="helper">${t(preview.target==='activity'?'clue.activity_help':'clue.pending_help')}</p>`;
+      $('#clue-adopt-confirm').hidden=false;$('#clue-adopt-preview-button').hidden=true;
+    }
+    }catch(error){if(form.isConnected)form.querySelector('#form-error').textContent=error.message;else toast(error.message);}
+    finally{controls.forEach(([el,disabled])=>el.disabled=disabled);form.removeAttribute('aria-busy');}
+  };
+  update();
+}
+
+const baseDetailDrawerClues=detailDrawer;
+detailDrawer=function(record){
+  baseDetailDrawerClues(record);
+  const sources=record.source?.clue_links||[];
+  if(sources.length){
+    const section=document.createElement('section');section.className='drawer-section';
+    section.innerHTML=`<h3>${t('clue.adopted_sources')}</h3>${sources.map((s,i)=>`<blockquote class="source-quote">${esc(s.quote)}</blockquote><button type="button" class="btn small" data-clue-snapshot="${i}">${t('clue.view_source')} · ${esc(s.location)}</button>`).join('')}`;
+    section.onclick=e=>{const button=e.target.closest('[data-clue-snapshot]');if(button)showClueSource(sources[Number(button.dataset.clueSnapshot)]);};
+    $('#modal-content').appendChild(section);
+  }
+};
 route();
 
 document.addEventListener('click',event=>{
