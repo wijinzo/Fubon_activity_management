@@ -11,7 +11,7 @@ PURPOSES = {
     "document": {".pdf", ".txt", ".docx", ".png", ".jpg", ".jpeg", ".webp"},
     "attendance": {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".xlsx", ".csv"},
     "survey": {".xlsx", ".csv"},
-    "excel": {".xlsx", ".xls"},
+    "excel": {".xlsx", ".xls", ".csv"},
     "evidence": set(),
 }
 

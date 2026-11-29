@@ -94,14 +94,21 @@ Actions say 「移至封存」 / 「還原至活動」 and the archive explains 
 The existing `#trash`, `/trash`, restore endpoints and `deleted_at` storage remain unchanged. Permanent deletion is
 still a separately labelled explicit action; archive operations retain the original data.
 
-Count adjudication (2026-11-20): participant-count conflicts offer `reject` (all wrong, unknown) and `manual` decisions.
-Both require a basis note. Manual decisions require a nonnegative integer, counting definition (`attendances`,
-`unique_people`, `session`), scope, and a complete date for a session. All candidate **Output records** are excluded
-as whole records (including other fields); originals/values remain, so review individual records instead if their
-other fields must remain in the report. Source clues are not rewritten and their rejected IDs are excluded from new
-count-conflict comparisons. A separate pending `manual_count` Output stores the reviewed number, basis and scope;
-it must be confirmed through normal review before reporting. Unique people use `unique_participant_count`, not
-`participant_count`, and are displayed separately in reports. Reject-only leaves counts unknown, never fabricates zero.
+Count adjudication (2026-11-20, revised 2026-11-27): participant-count conflicts offer a 「修正人數」 action with
+`reject` (none of these is right; count remains unknown) and `manual` decisions. Both require a basis note. Manual
+decisions answer three questions with no default: what was counted (`measure`: `attended`, `online`, `registered`,
+`responses`), how repeat visits count (`repeat`: `each`, `once`) and the span (`span`: `whole`, `session`; a session
+requires a complete date). They also take a nonnegative integer, an `approx` flag and a scope. All candidate **Output
+records** are excluded as whole records (including other fields); originals/values remain, so review individual records
+instead if their other fields must remain in the report. Source clues are not rewritten and their rejected IDs are
+excluded from new count-conflict comparisons. A separate pending `manual_count` Output stores the reviewed number, basis
+and scope; it must be confirmed through normal review before reporting. The number goes to exactly one field:
+`participant_count` (attended/online counted each time), `unique_participant_count` (attended/online counted once),
+`registration_count` or `response_count`. Only exact `participant_count` values join attendance totals; unique,
+registration, response and approximate counts are reported on their own line naming what was counted (approximate
+values prefixed 「約」), and registrations/responses are marked as not participation. Decisions saved with the former
+single definition map as `attendances` → attended/each/whole, `unique_people` → attended/once/whole, `session` →
+attended/each/session. Reject-only leaves counts unknown, never fabricates zero.
 
 An additive `conflict_overrides` table stores the original conflict, candidate snapshots and replacement record ID.
 Resolved cards remain visible, link to the replacement record and can be undone. Undo removes the untouched replacement
@@ -284,6 +291,7 @@ File `status`:
 | `processing` | Internal state during synchronous processing |
 | `needs_review` | Adapter returned records, rows were mapped manually, or a questionnaire was imported |
 | `needs_setup` | Questionnaire responses waiting for Questionnaire setup; no records yet |
+| `needs_mapping` | A data table (.xlsx or .csv) whose worksheets do not use the template headers; no records until columns are mapped |
 | `no_records` | Excel processed, no records extracted (also `.xls`) |
 | `saved` | Document saved as evidence; no extraction attempted |
 | `awaiting_adapter` | Media saved; C's extractor returned no records |
@@ -510,6 +518,49 @@ Custom-field integration:
 - Excel uploads with warnings immediately open a check dialog with links to original data/mapping and imported records. Closing the dialog does not confirm records. Existing records are not automatically reprocessed or backfilled.
 - Import stores custom label snapshots in `source.custom_field_labels`. Report labels prefer current `activity.field_labels`, then snapshots. Historical fields with neither use `Unconfigured custom field`; their values remain visible without exposing internal keys. Preview and download use the same renderer.
 
+### Column mapping for non-template tables (`sheet_mapping.py`) — 2026-11-27
+
+The data-table upload purpose (`excel`) accepts `.xlsx`, `.xls` (still refused with a warning) and `.csv`; a CSV is read
+as one worksheet named after the file (UTF-8, CP950 or Big5). Template-shaped sheets import as before. Any other sheet
+that is not a questionnaire or option list is listed in `unrecognized_sheets`, stored in `sheet_mappings` as `pending`,
+and the file shows **對應欄位**; with no other records the file status is `needs_mapping`.
+
+- **Customer screen (result first, 2026-11-28):** the dialog 「確認表格內容」 asks 「我們這樣讀你的表格，對嗎？」 and shows
+  the customer's own rows under plain meanings (「參加人數」, with 「你的欄名：…」 below), unreadable cells as
+  「（看不懂：…）」, unused columns on one line, and 「對，匯入 N 列」 / 「有地方要改」 / 「這張不用匯入」. 「有地方要改」 turns
+  each column title into a choice; the header row is only asked through 「表格開頭不對？」. The kind is shown as
+  「看起來是活動成果」 with a switch to 人力／物資. If nothing suggests a kind, the customer picks one of three cards. AI
+  kinds `survey`/`attendance`/`other` show advice with 「這張不用匯入」 / 「我要自己設定」.
+- **Where the suggestion comes from:** the upload dialog for 活動資料表 has a checked box 「表格不是標準格式時，請 AI 協助
+  判讀（姓名、電話會先遮起來）」 (`ai_assist`). Its value is stored per sheet (`ai_consent`); when set and AI is configured,
+  the dialog calls `propose` for those sheets before showing them, with no second confirmation. Without consent the
+  customer can still press 「請 AI 幫忙讀這張表」, which shows the masked text first. Without AI, `guess_mapping` suggests
+  header row, kind and columns from common header wording (`HINTS`), only when at least one main field matches.
+- **Skip:** `POST .../sheet-mapping/skip` (`skip: false` to undo) marks a sheet `skipped`; a file whose sheets are all
+  skipped and has no records becomes `no_records`. `check` also returns `bad_rows` per column for the preview.
+- The person chooses what the sheet records (`personnel`, `resources`, `outputs`), the header row and, per column, a
+  target field or 「不匯入」. Targets are field keys mapped to the template headers (`TARGETS`), and the confirmed mapping
+  is imported by the normal `parse_excel` (with `sheet_mappings` / `only_sheets` in its context), so every template rule
+  (lecturer split, subtotal check, carried-down activity names, stakeholder rows) applies. Records start
+  `pending_review` with `source.sheet_mapping` = `manual`, `ai` or `memory`.
+- Program checks (`check`): a field can be used by one column; count fields must be whole numbers, hour/quantity fields
+  numbers and the date a date. A column where more than 20 % of values fail is not imported (「不匯入」); fewer failures
+  stay blank with the normal per-cell warning. Import requires at least one main field (`CORE_TARGETS`) and data rows.
+- **AI suggestion (optional):** `POST .../sheet-mapping/preview` returns the exact text that would be sent: the first
+  25 non-empty rows and per-column summaries (count, numeric share, range). Columns of mostly distinct person names are
+  replaced by `[姓名]`; questionnaire identity names, e-mail, phone, ID and long numbers are masked as for Impact AI.
+  `POST .../sheet-mapping/propose` requires `confirm_send: true`, sends this text with a strict JSON schema and stores
+  only structure: kind (`survey`/`attendance`/`other` are advice only), header row, per-column target and a reason. The
+  model never returns values. Targets the kind lacks or repeated targets become 「不匯入」; the program check runs on the
+  proposal; nothing is imported until the person presses 匯入. Runs are logged in `impact_ai_runs` (`sheet_mapping`).
+- **Memory:** an imported mapping is stored in `sheet_mapping_memory` by its set of normalized header texts (rows with
+  repeated header names are not remembered). A later upload of a sheet with the same header set is imported with that
+  mapping automatically (still pending review) and the file warns `excel.warn.remembered_mapping`.
+- **Undo:** `POST .../sheet-mapping/undo` removes the sheet's records when none is confirmed and returns the sheet to
+  `pending`. A sheet cannot be imported twice; undo first to change its mapping.
+- API: `GET /api/files/{id}/sheet-mapping` (sheets with first 40 rows, guessed header row, proposal, confirmed mapping,
+  record counts), `POST .../check`, `POST .../sheet-mapping` (import), `.../preview`, `.../propose`, `.../undo`.
+
 ### B: raw preview and manual mapping
 
 - `GET /api/files/{id}/preview` returns every sheet of an `.xlsx` with row numbers, raw values, display values (dates formatted) and whether each row is already referenced by a record from that file. Each sheet also has `max_row`, `max_column`, `fills` (`{row: {column: colour}}`, column `-1` = whole-row style), `decisions`, `header_row`, `anonymized`, `not_name`, `name_like`, `identity_columns`, `timestamp_column`, `duplicate_groups`, `coloured_rows` and `blocking`; the response has the file-wide `checklist` and the exclusion `reasons`. Anonymized columns are returned as `row{N}` below the header row.
@@ -561,7 +612,18 @@ AI run logs and change history, and keeps one line (name, counts, time) in `acti
 
 **Conflicts** (`conflicts.py`, computed on every activity read as `activity.conflicts`, `summary.open_conflicts`):
 program rules only. `value`: the same field has different values in records of the same activity / date / group
-(participant count, hours, people), or a clue differs from the records (attendance, hours, dates), or clues disagree
+(participant count, hours, people) that describe the same row: the same named people (names on one and not the
+other differ) and every other field filled in on both (school, notes, personnel type...) equal; a blank field is
+unknown, not different. When all such records are different rows of one worksheet, the card is kind `row`
+("possible duplicate entry": separate entries or a typing mistake?); both rows still count until a person decides.
+Across files or sources (SROI sheet, questionnaire, attendance, clues) it stays kind `value`.
+Conflicts about the same field that share the same value of the same item (e.g. a recording's 76 compared with the
+records' total and with the questionnaire responses) are merged into one card (`rule: merged`, messages joined,
+each value shown once). When every former card was decided, the merged card shows all their adopted values
+(`decision.choices`); undo clears the merged and former decisions. Rows of
+one group that differ elsewhere are different rows, not a conflict. Each row gets one card listing every differing
+count (`fields`, e.g. people · hours · person-hours); decisions made on the former per-field cards are reused
+when they all agree (`legacy_keys`; an old adoption is asked again) and undo clears them. Or a clue differs from the records (attendance, hours, dates), or clues disagree
 on online / on site. `logic`: questionnaire responses > attendance; person-hours ≠ people × hours; a lecturer's hours >
 the activity's hours; questionnaire answered before the activity date; activity dates outside a parseable reporting
 period (two dates, or a year). `name`: two lecturer / organization names that differ in one character. A clue
@@ -577,7 +639,21 @@ questionnaires, attendance sheets or open answers). `POST /api/files/{id}/clues`
 content is confirmed) sends the masked segments to the model for: participant counts with their measure
 (registration / attendance / online / responses), dates (YYYY-MM-DD only when the year is stated), sessions, hours,
 staff counts and hours, online / on site, person and organization names. A clue is kept only when its quote is in
-its segment and, for numbers and names, the value is in the quote. Clues belong to one preparation revision and are
+its segment and, for names, the name is in the quote. For amounts and dates the model also returns `span`, the
+wording in the quote that states it (e.g. 九十分鐘, 三四十人, 115年11月20日); the program reads the span itself
+(the quote when the span is missing or not in the quote) with a small closed grammar: Arabic and Chinese numerals,
+two-number ranges, adjacent Chinese digits (三四十 → 30–40), 半, minutes → hours, 幾/多 (at least), ROC years.
+A reading that matches is verified; a reading that contradicts the model drops the clue; wording outside the grammar
+(e.g. 兩百五, 九點到十二點, a computed total) is kept with `verified=0`. Dates need month and day in the source;
+a year not written in the source (or a wrong ROC year) makes the date `verified=0`. Unverified clues are shown with
+a "Check value" badge and their source wording, are never used in data conflicts, and a date with an unstated year
+cannot be adopted. The program never guesses a missing value. Columns `span` and `verified` are added to existing
+databases at start-up (old rows count as verified). A small table of everyday cue words (報名, 出席/到場/來了,
+線上/視訊, 問卷, 工作人員/志工/講師, 現場/實體) is a safety net for clear contradictions only: when the quote has
+words of another measure, role or format and none of the model's choice, the clue is kept with `verified=0` and
+`check_reason` (`measure:<word>`, `role:<word>`, `mode:<word>`; also `value`, `year`). Quotes without listed words
+or with other wording are left to the model; clients need not use any wording. The audio preparation dialog shows
+an optional, collapsed recording tip with example sentences. Clues belong to one preparation revision and are
 hidden when the content changes or is un-confirmed. The Evidence drawer lists them; a registration / attendance /
 online count can become a pending Outputs record (`POST /api/clues/{id}/record`) that keeps the quote. Each
 extraction is logged in `impact_ai_runs` (kind `clues`). The slide table marks cells touched by open conflicts.

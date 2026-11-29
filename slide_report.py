@@ -152,11 +152,8 @@ def outputs(activity):
     parts = []
     for name, group in series.items():
         if name.startswith('__manual__'):
-            record=group[0];f=record['fields'];unique=record['source'].get('measure')=='unique_people'
-            value=f.get('unique_participant_count') if unique else f.get('participant_count')
-            title=_text(record['source'].get('activity_name')) or _text(record['title'])
-            date=_text(f.get('activity_date'))
-            parts.append(f"{title}"+(f"（{date}）" if date else '')+f"\n- 人工核定：{value}{'位不重複參與者' if unique else '人次參與'}。\n- 核定依據：{_text(f.get('notes'))}")
+            from workspace import count_report_line
+            parts.append(count_report_line(group[0], 'zh'))
             continue
         counts = [r["fields"].get("participant_count") for r in group]
         attendances = (_num(_sum(counts)) if all(type(v) in (int, float) for v in counts) else None) or BLANK

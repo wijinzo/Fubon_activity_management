@@ -3,7 +3,7 @@
 // Maps hold catalog keys; text is looked up at render time because the language can change at runtime.
 const purposeLabels={photo:'imp.purpose.photo',audio:'imp.purpose.audio',document:'imp.purpose.document',attendance:'imp.purpose.attendance',survey:'imp.purpose.survey',excel:'imp.purpose.excel',evidence:'imp.purpose.evidence'};
 const purposeLabel=p=>purposeLabels[p]?t(purposeLabels[p]):p;
-const purposeAccept={photo:'.png,.jpg,.jpeg,.webp',audio:'.mp3,.wav,.m4a',document:'.pdf,.txt,.docx,.png,.jpg,.jpeg,.webp',attendance:'.pdf,.png,.jpg,.jpeg,.webp,.xlsx,.csv',survey:'.xlsx,.csv',excel:'.xlsx,.xls',evidence:'.png,.jpg,.jpeg,.webp,.mp3,.wav,.m4a,.mp4,.mov,.pdf,.txt,.docx,.csv,.xlsx,.xls'};
+const purposeAccept={photo:'.png,.jpg,.jpeg,.webp',audio:'.mp3,.wav,.m4a',document:'.pdf,.txt,.docx,.png,.jpg,.jpeg,.webp',attendance:'.pdf,.png,.jpg,.jpeg,.webp,.xlsx,.csv',survey:'.xlsx,.csv',excel:'.xlsx,.xls,.csv',evidence:'.png,.jpg,.jpeg,.webp,.mp3,.wav,.m4a,.mp4,.mov,.pdf,.txt,.docx,.csv,.xlsx,.xls'};
 const purposeOptions=selected=>Object.entries(purposeLabels).map(([key,text])=>`<option value="${key}" ${key===selected?'selected':''}>${t(text)}</option>`).join('');
 const processingLabels={awaiting_integration:'imp.processing.awaiting_integration',manual_ready:'imp.processing.manual_ready',not_requested:'imp.processing.not_requested'};
 const processingLabel=x=>processingLabels[x]?t(processingLabels[x]):x;
@@ -812,12 +812,20 @@ function clueValue(c){
   if(c.value!=null)return `${c.approx?t('clue.about'):''}${fmtNumber(c.value)} ${t(clueUnits[c.type])}`;
   return c.value_text;
 }
+// Why a clue needs checking (clues.py check_reason): value / year / measure:<word> / role:<word> / mode:<word>.
+function clueCheckNote(c){
+  const [reason,word='']=String(c.check_reason||(c.type==='date'?'year':'value')).split(':');
+  if(reason==='measure')return t('clue.check_measure',{word:esc(word),measure:esc(t(clueMeasures[c.measure]||clueTypes[c.type]))});
+  if(reason==='role')return t('clue.check_role',{word:esc(word),type:esc(t(clueTypes[c.type]))});
+  if(reason==='mode')return t('clue.check_mode',{word:esc(word)});
+  return t(reason==='year'?'clue.unverified_date':'clue.unverified_help',{span:esc(c.span||c.quote)});
+}
 function canExtractClues(file){const p=file?.preparation;return !!(activity.ai_enabled&&p?.review_status==='confirmed'&&!p.payload?.proposal_items&&!['survey','attendance'].includes(filePurpose(file)));}
 function clueSection(file){
   const list=(activity.clues||[]).filter(c=>c.file_id===file.id);
   if(!list.length&&!canExtractClues(file))return '';
   const item=c=>{const convertible=c.type==='participant_count'&&['attendance','online','registration'].includes(c.measure),made=c.adoption||(c.record_id&&activity.records.some(r=>r.id===c.record_id)?{kind:'record',id:c.record_id}:null);
-    return `<li><div class="clue-head"><span class="badge outline">${t(clueTypes[c.type])}${clueMeasures[c.measure]?` · ${t(clueMeasures[c.measure])}`:''}</span><strong>${esc(clueValue(c))}</strong></div><q>${esc(c.quote)}</q><small>${esc(c.location)}</small><div class="actions"><button type="button" class="btn small" data-clue="source" data-id="${c.id}">${t('clue.view_source')}</button>${made?`<span class="muted small">${t(made.kind==='record'?'clue.made_record':'clue.adopted_activity')}</span><button type="button" class="btn small" data-clue="destination" data-id="${c.id}">${t('clue.open_destination')}</button>`:`<button type="button" class="btn small primary" data-clue="adopt" data-id="${c.id}">${t(convertible?'clue.to_record':'clue.adopt')}</button>`}</div></li>`;};
+    return `<li><div class="clue-head"><span class="badge outline">${t(clueTypes[c.type])}${clueMeasures[c.measure]?` · ${t(clueMeasures[c.measure])}`:''}</span><strong>${esc(clueValue(c))}</strong>${c.verified===0?`<span class="badge amber">${t('clue.unverified')}</span>`:''}</div>${c.verified===0?`<p class="helper">${clueCheckNote(c)}</p>`:''}<q>${esc(c.quote)}</q><small>${esc(c.location)}</small><div class="actions"><button type="button" class="btn small" data-clue="source" data-id="${c.id}">${t('clue.view_source')}</button>${made?`<span class="muted small">${t(made.kind==='record'?'clue.made_record':'clue.adopted_activity')}</span><button type="button" class="btn small" data-clue="destination" data-id="${c.id}">${t('clue.open_destination')}</button>`:`<button type="button" class="btn small primary" data-clue="adopt" data-id="${c.id}">${t(convertible?'clue.to_record':'clue.adopt')}</button>`}</div></li>`;};
   return `<section class="drawer-section clue-section"><div class="section-head"><h3>${t('clue.title')}</h3>${canExtractClues(file)?`<button type="button" class="btn small" data-clue="extract" data-id="${file.id}">${list.length?t('clue.re_extract'):t('clue.extract')}</button>`:''}</div><p class="helper">${t('clue.help')}</p>${list.length?`<ul class="clue-list">${list.map(item).join('')}</ul>`:`<p class="muted">${t('clue.none')}</p>`}</section>`;
 }
 async function extractClues(fileId,quiet=false){
@@ -895,7 +903,7 @@ function adoptClueForm(clue){
     }else{
       preview=await api(`/clues/${clue.id}/preview`,'POST',body);
       if(!form.isConnected)return;
-      $('#clue-adopt-preview').innerHTML=`<h3>${esc(preview.title)}</h3>${preview.changes.length?`<dl class="info-grid">${preview.changes.map(c=>`<div><dt>${esc(label(c.field))}</dt><dd>${esc(c.before??'—')} → <strong>${esc(c.after)}</strong></dd></div>`).join('')}</dl>`:`<p>${t('clue.link_only_help')}</p>`}${clue.value==null&&clueUnits[clue.type]?`<p class="audio-next-note">${t('clue.range_help')}</p>`:''}<p class="helper">${t(preview.target==='activity'?'clue.activity_help':'clue.pending_help')}</p>`;
+      $('#clue-adopt-preview').innerHTML=`<h3>${esc(preview.title)}</h3>${preview.changes.length?`<dl class="info-grid">${preview.changes.map(c=>`<div><dt>${esc(label(c.field))}</dt><dd>${esc(c.before??'—')} → <strong>${esc(c.after)}</strong></dd></div>`).join('')}</dl>`:`<p>${t('clue.link_only_help')}</p>`}${clue.value==null&&clueUnits[clue.type]?`<p class="audio-next-note">${t('clue.range_help')}</p>`:''}${clue.verified===0?`<p class="audio-next-note">${clueCheckNote(clue)}</p>`:''}<p class="helper">${t(preview.target==='activity'?'clue.activity_help':'clue.pending_help')}</p>`;
       $('#clue-adopt-confirm').hidden=false;$('#clue-adopt-preview-button').hidden=true;
     }
     }catch(error){if(form.isConnected)form.querySelector('#form-error').textContent=error.message;else toast(error.message);}

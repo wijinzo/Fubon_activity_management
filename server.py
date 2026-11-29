@@ -24,6 +24,7 @@ import slide_report
 import conflicts
 import clues
 import sheet_review
+import sheet_mapping
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("FIELDNOTE_DATA_DIR", ROOT / "data"))
@@ -120,6 +121,7 @@ def init_db():
         slide_report.init_db(db)
         conflicts.init_db(db)
         clues.init_db(db)
+        sheet_mapping.init_db(db)
         events = {row[1] for row in db.execute("PRAGMA table_info(review_events)")}
         if "details_json" not in events:  # change history: what changed (before / after) and on what
             db.execute("ALTER TABLE review_events ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}'")
@@ -285,7 +287,7 @@ def validate_record(body, custom_fields=()):
             import math
             if not math.isfinite(value):
                 raise RequestError("err.finite_number")
-        if key in ("personnel_count", "participant_count", "unique_participant_count") and value is not None and (type(value) is not int or value < 0):
+        if key in ("personnel_count", "participant_count", "unique_participant_count", "registration_count", "response_count") and value is not None and (type(value) is not int or value < 0):
             raise RequestError("err.non_negative_integer", label=field_label(key))
         if key in ("working_hours", "total_person_hours", "resource_quantity", "activity_duration_hours") and value is not None and (type(value) not in (int, float) or value < 0):
             raise RequestError("err.non_negative_number", label=field_label(key))
@@ -321,6 +323,7 @@ def get_activity(db, activity_id):
                 if holder and isinstance(holder.get("separator_name"), str):
                     holder["separator_name"] = localization.localize_text(holder["separator_name"])
         stats.setdefault(row["file_id"], []).append({"sheet_name": row["sheet_name"], "columns": columns, "updated_at": row["updated_at"]})
+    sheet_mapping.attach(db, result["files"])
     for file in result["files"]:
         file["survey_stats"] = stats.get(file["id"], [])
         # files.warning holds catalog keys (or legacy text); show it in the request language.
@@ -630,6 +633,9 @@ def dispatch(method, path, body, query=None):
     clue_result = clues.dispatch(method, path, body, sys.modules[__name__])
     if clue_result is not None:
         return clue_result
+    mapping_result = sheet_mapping.dispatch(method, path, body, sys.modules[__name__])
+    if mapping_result is not None:
+        return mapping_result
     with connect() as db:
         workflow_result = impact_workflow.dispatch(db, method, path, body, sys.modules[__name__])
         if workflow_result is not None:
@@ -819,6 +825,8 @@ def dispatch(method, path, body, query=None):
                     handler = a_excel_report.parse_excel if ALLOWED[ext] == "excel" else c_media.extract_media
                     if ALLOWED[ext] == "document":
                         handler = lambda *_: {"records": [], "warnings": [t("file.document_saved")]}
+                    if purpose == "excel":
+                        handler = a_excel_report.parse_excel  # .xlsx or a .csv data table
                     if purpose is not None and purpose != "excel":
                         handler = lambda *_: {"records": [], "warnings": [
                             t("file.processing_not_connected") if purpose != "evidence" else t("file.evidence_saved")]}
@@ -827,6 +835,7 @@ def dispatch(method, path, body, query=None):
                         "file_id": fid,
                         "file_name": name,
                         "custom_fields": activity["custom_fields"],
+                        **({"sheet_memory": sheet_mapping.load_memory(db)} if handler is a_excel_report.parse_excel else {}),
                     })
                     if not isinstance(result, dict) or not isinstance(result.get("records"), list) or not isinstance(result.get("warnings"), list):
                         raise ValueError("Adapter must return records and warnings arrays")
@@ -839,7 +848,11 @@ def dispatch(method, path, body, query=None):
                     db.execute("RELEASE imported_records")
                     # Stored language-neutral (catalog keys + params); translated when read.
                     warning = localization.encode_messages(result["warnings"])
-                    status = "needs_review" if result["records"] else ("saved" if ALLOWED[ext] == "document" else "needs_setup" if result.get("survey_sheets") else "no_records" if ALLOWED[ext] == "excel" else "awaiting_adapter")
+                    sheet_mapping.record_upload(db, fid, result, now(), ai_consent=body.get("ai_assist") is True)
+                    tabular = ALLOWED[ext] == "excel" or purpose == "excel"
+                    status = ("needs_review" if result["records"] else "saved" if not tabular and ALLOWED[ext] == "document"
+                              else "needs_setup" if result.get("survey_sheets") else "needs_mapping" if result.get("unrecognized_sheets")
+                              else "no_records" if tabular else "awaiting_adapter")
                     if purpose is not None and purpose != "excel":
                         status = "saved"
                 except Exception:
@@ -1147,7 +1160,7 @@ def _application(environ, start_response):
                     extra.append(("Content-Disposition", 'attachment; filename="activity-report.html"'))
             else:
                 content, mime = json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8"
-        elif method == "GET" and path in ("/", "/i18n.js", "/app.js", "/workspace.js", "/impact.js", "/audio.js", "/attendance.js", "/photo.js", "/document.js", "/upload_usage.js", "/attendance.css", "/style.css", "/workspace.css", "/impact.css", "/zh.css"):
+        elif method == "GET" and path in ("/", "/i18n.js", "/app.js", "/workspace.js", "/impact.js", "/audio.js", "/attendance.js", "/photo.js", "/document.js", "/sheet_mapping.js", "/upload_usage.js", "/attendance.css", "/style.css", "/workspace.css", "/impact.css", "/zh.css"):
             name = "index.html" if path == "/" else path[1:]
             content = (ROOT / "static" / name).read_bytes()
             mime = ("text/html" if name.endswith(".html") else "text/javascript" if name.endswith(".js") else "text/css") + "; charset=utf-8"

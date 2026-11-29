@@ -172,6 +172,31 @@ def _read_sheets(file_path, display_dates=False):
     return sheets
 
 
+def _read_csv(file_path):
+    import csv
+    raw = Path(file_path).read_bytes()
+    for encoding in ("utf-8-sig", "cp950", "big5"):
+        try:
+            text = raw.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        raise ValueError("Unreadable CSV encoding")
+    rows = []
+    for number, cells in enumerate(csv.reader(text.splitlines()), 1):
+        values = {column: value.strip() for column, value in enumerate(cells) if value.strip()}
+        rows.append((number, values))
+    return {Path(file_path).stem[:31] or "CSV": rows}
+
+
+def read_sheets(file_path, display_dates=False):
+    """Worksheets of an .xlsx file, or the single table of a .csv file, as [(row_number, {column: value})]."""
+    if str(file_path).lower().endswith(".csv"):
+        return _read_csv(file_path)
+    return _read_sheets(file_path, display_dates)
+
+
 def _number(value, warnings, label, integer=False):
     if value is None or isinstance(value, bool):
         return None
@@ -412,8 +437,13 @@ def parse_excel(file_path, context):
     if not file_id:
         raise ValueError("The upload context must include file_id.")
 
-    workbook_sheets = _read_sheets(file_path)
+    workbook_sheets = read_sheets(file_path)
     custom_fields = context.get("custom_fields") or []
+    # Confirmed column mappings (sheet_mapping.py) and remembered layouts for sheets that are not template-shaped.
+    overrides = context.get("sheet_mappings") or {}
+    memory = context.get("sheet_memory") or {}
+    only = context.get("only_sheets")
+    mapped_sheets = {}
     sheet_matches = {}
     records = []
     warnings = []
@@ -423,9 +453,22 @@ def parse_excel(file_path, context):
     surveys = []
     name_columns = {}
     for sheet_name, sheet_rows in workbook_sheets.items():
+        if only is not None and sheet_name not in only:
+            continue
         if _normalized_header(sheet_name).casefold() in {"選項清單", "選項", "下拉選單", "選項列表", "options", "optionlist", "dropdownoptions"}:
             continue
-        header_info, headers, kind = _detect_sheet_header(sheet_rows)
+        if sheet_name in overrides:
+            override = overrides[sheet_name]
+            header_info, headers, kind = override["header_info"], override["headers"], override["kind"]
+            mapped_sheets[sheet_name] = override.get("origin", "manual")
+        else:
+            header_info, headers, kind = _detect_sheet_header(sheet_rows)
+            if header_info is None and memory:
+                import sheet_mapping
+                remembered = sheet_mapping.match_memory(sheet_rows, memory)
+                if remembered:
+                    header_info, headers, kind = remembered
+                    mapped_sheets[sheet_name] = "memory"
         if header_info is None and custom_fields:
             header_info, headers, kind = _detect_custom_header(sheet_rows, custom_fields)
         if (header_info is None or kind == "custom") and "選項" not in sheet_name and "list" not in sheet_name.lower():
@@ -450,7 +493,8 @@ def parse_excel(file_path, context):
         if kind == "custom":
             warnings.append(t("excel.warn.custom_only", sheet=sheet_name))
         rows, has_unheaded = _mapped_sheet_rows(sheet_rows, headers, header_index)
-        has_unheaded_values = has_unheaded_values or has_unheaded
+        # Columns left out of a confirmed mapping were deliberately ignored.
+        has_unheaded_values = has_unheaded_values or (has_unheaded and sheet_name not in mapped_sheets)
         all_rows.extend(
             (sheet_name, kind, row_number, row)
             for row_number, row in rows
@@ -470,7 +514,9 @@ def parse_excel(file_path, context):
         # Question types and rating scales must be confirmed by a person (Questionnaire setup).
         warnings.append(t("excel.warn.survey_sheets", sheets=", ".join(name for name, _ in surveys)))
     if skipped_sheets:
-        warnings.append(t("excel.warn.skipped_sheets", sheets=", ".join(skipped_sheets)))
+        warnings.append(t("excel.warn.unrecognized_sheets", sheets=", ".join(skipped_sheets)))
+    if [name for name, origin in mapped_sheets.items() if origin == "memory"]:
+        warnings.append(t("excel.warn.remembered_mapping", sheets=", ".join(n for n, o in mapped_sheets.items() if o == "memory")))
     if has_unheaded_values:
         warnings.append(t("excel.warn.unheaded_cells"))
 
@@ -636,13 +682,16 @@ def parse_excel(file_path, context):
     carried = {(sheet_name, row_number) for sheet_name, _, row_number, row in selected_rows if row.get(_CARRIED_NAME)}
     for record in records:
         source = record["source"]
+        if source.get("sheet_name") in mapped_sheets:
+            source["sheet_mapping"] = mapped_sheets[source["sheet_name"]]
         if (source.get("sheet_name"), source.get("row_number")) in carried:
             source.setdefault("inferred", {})["activity_name"] = str(t("excel.inferred.carried_name", "en"))
         if "row_number" in source:
             raw = raw_rows.get(source["sheet_name"], {}).get(source["row_number"], {})
             hidden = name_columns.get(source["sheet_name"], set())
             source["original_values"] = {column: value for column, value in raw.items() if column not in hidden}
-    return {"records": records, "warnings": warnings, "survey_sheets": [name for name, _ in surveys]}
+    return {"records": records, "warnings": warnings, "survey_sheets": [name for name, _ in surveys],
+            "unrecognized_sheets": skipped_sheets, "mapped_sheets": [n for n, o in mapped_sheets.items() if o == "memory"]}
 
 
 def _sum_numbers(values):
@@ -733,9 +782,12 @@ def _column_summary(category, entries):
     elif category == "outputs":
         series = {}
         for record in entries:
-            if record.get('source',{}).get('kind')=='manual_count' and record['source'].get('measure')=='unique_people':
-                lines.append(str(t('count_fix.unique_report',scope=record['source'].get('activity_name',''),value=record['fields'].get('unique_participant_count'),basis=record['fields'].get('notes',''))))
-                continue
+            if record.get('source',{}).get('kind')=='manual_count':
+                from workspace import count_basis, count_field, count_report_line
+                # Only per-visit attendance joins the attendance sums; every other reviewed count is its own line.
+                if count_field(*count_basis(record['source'])[:2])!='participant_count' or record['source'].get('approx'):
+                    lines.append(count_report_line(record))
+                    continue
             name = _activity_series(record.get("source", {}).get("activity_name")) or record.get("title", "")
             series.setdefault(name, []).append(record)
         for name, group in series.items():

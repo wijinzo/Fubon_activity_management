@@ -213,6 +213,7 @@ class ClueTests(unittest.TestCase):
                              {"type": "person", "value": None, "value_text": "[姓名]", "quote": "日期是", "segment": 0, "measure": "none"},
                              {"type": "sessions", "value": 2, "value_text": "", "quote": "日期", "segment": 9, "measure": "none"}], parts)
         self.assertEqual([k["value_text"] for k in keep], ["2026-10-24"])
+        self.assertEqual(keep[0]["verified"], 0)  # the year 2026 is not in the source
 
     def test_ranges_and_chinese_counts_preserve_source_numbers(self):
         parts = [('合成講座的參與人數約為30至40人。', 'synthetic', 0, 5),
@@ -287,3 +288,151 @@ class ClueTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# Synthetic wording cases. Each row: type, quote, span, model value, model value_text, expected outcome.
+# ('ok', value, value_text): the program read the same value itself (verified).
+# ('check',): kept for a person to check (the program cannot read this wording); never compared.
+# ('drop',): the program read the wording and it contradicts the model, or the source has no such value.
+WORDING_CASES = [
+    ('participant_count', '大概三四十人', '三四十人', 35, '', ('ok', None, '30–40')),
+    ('participant_count', '三、四十個人', '三、四十個人', None, '', ('ok', None, '30–40')),
+    ('participant_count', '二三十位同學', '二三十位', None, '', ('ok', None, '20–30')),
+    ('participant_count', '合成講座約30至40人', '30至40人', None, '', ('ok', None, '30–40')),
+    ('participant_count', '人數30-40', '30-40', None, '', ('ok', None, '30–40')),
+    ('participant_count', '大概三四十人', '三四十人', 90, '', ('drop',)),
+    ('participant_count', '四十幾個人', '四十幾個人', 40, '', ('ok', 40, '')),
+    ('participant_count', '四十幾個人', '四十幾個人', 45, '', ('check',)),
+    ('participant_count', '幾十個人', '幾十個人', 30, '', ('check',)),
+    ('participant_count', '近百人參加', '近百人', 100, '', ('ok', 100, '')),
+    ('participant_count', '共1,200人', '1,200人', 1200, '', ('ok', 1200, '')),
+    ('participant_count', '兩百五十人', '兩百五十人', 250, '', ('ok', 250, '')),
+    ('participant_count', '大約兩百五', '兩百五', 250, '', ('check',)),
+    ('participant_count', '大家一起來，有76個人參加', '', 76, '', ('ok', 76, '')),
+    ('sessions', '辦了三堂課', '三堂', 3, '', ('ok', 3, '')),
+    ('sessions', '共三次', '三次', 3, '', ('ok', 3, '')),
+    ('sessions', '共三次', '三次', 4, '', ('drop',)),
+    ('duration_hours', '九十分鐘', '九十分鐘', 1.5, '', ('ok', 1.5, '')),
+    ('duration_hours', '90分鐘', '90分鐘', 90, '', ('drop',)),
+    ('duration_hours', '20分鐘', '20分鐘', 0.33, '', ('ok', 0.33, '')),
+    ('duration_hours', '一個半小時', '一個半小時', 1.5, '', ('ok', 1.5, '')),
+    ('duration_hours', '半小時', '半小時', 0.5, '', ('ok', 0.5, '')),
+    ('duration_hours', '兩小時半', '兩小時半', 2.5, '', ('ok', 2.5, '')),
+    ('duration_hours', '每場2小時', '', 3, '', ('drop',)),
+    ('duration_hours', '上午九點到十二點', '上午九點到十二點', 3, '', ('check',)),
+    ('duration_hours', '活動兩天', '兩天', 16, '', ('check',)),
+    ('staff_hours', '兩個人各三小時', '兩個人各三小時', 6, '', ('check',)),
+    ('staff_hours', '兩個人各三小時', '三小時', 6, '', ('drop',)),
+    ('staff_count', '現場有一名攝影師', '一名', 1, '', ('ok', 1, '')),
+    ('staff_count', '現場有一名攝影師', '不在原文', 1, '', ('ok', 1, '')),   # span not in quote: quote is read
+    ('date', '2026年十一月二十日', '2026年十一月二十日', None, '2026-11-20', ('ok', None, '2026-11-20')),
+    ('date', '二〇二六年十一月二十日', '', None, '2026-11-20', ('ok', None, '2026-11-20')),
+    ('date', '115年11月20日', '115年11月20日', None, '2026-11-20', ('ok', None, '2026-11-20')),
+    ('date', '114年11月20日', '114年11月20日', None, '2026-11-20', ('check',)),
+    ('date', '11/20活動', '11/20', None, '2026-11-20', ('check',)),
+    ('date', '11/21活動', '11/21', None, '2026-11-20', ('drop',)),
+]
+
+
+class ClueWordingTests(unittest.TestCase):
+    def test_wording_cases(self):
+        for kind, quote, span, value, text, expected in WORDING_CASES:
+            with self.subTest(kind=kind, quote=quote, span=span, value=value):
+                kept = clues.verify([{'type': kind, 'measure': 'attendance', 'value': value, 'value_text': text, 'approx': False,
+                                      'quote': quote, 'span': span, 'segment': 0, 'note': ''}], [(quote, 'synthetic', None, None)])
+                if expected[0] == 'drop':
+                    self.assertEqual(kept, [])
+                    continue
+                self.assertEqual(len(kept), 1)
+                self.assertEqual(kept[0]['verified'], int(expected[0] == 'ok'))
+                if expected[0] == 'ok':
+                    self.assertEqual((kept[0]['value'], kept[0]['value_text']), expected[1:])
+
+    def test_ranges_and_estimates_are_marked_approximate(self):
+        quote = '大概三四十人'
+        kept = clues.verify([{'type': 'participant_count', 'measure': 'attendance', 'value': None, 'value_text': '', 'approx': False,
+                              'quote': quote, 'span': '三四十人', 'segment': 0, 'note': ''}], [(quote, 's', None, None)])
+        self.assertTrue(kept[0]['approx'])
+        self.assertFalse(clues.read_amount('大家來參加', 'participant_count'))   # no number at all
+        self.assertFalse(clues.read_amount('有76人來參加', 'participant_count')['approx'])
+
+    def test_year_stated(self):
+        self.assertTrue(clues.year_stated('2026年11月20日', 2026))
+        self.assertTrue(clues.year_stated('民國115年11月20日', 2026))
+        self.assertTrue(clues.year_stated('二〇二六年', 2026))
+        self.assertFalse(clues.year_stated('11月20日', 2026))
+        self.assertFalse(clues.year_stated('114年11月20日', 2026))
+
+    def test_old_database_gains_columns_and_keeps_rows_verified(self):
+        import sqlite3
+        db = sqlite3.connect(':memory:')
+        db.execute("""CREATE TABLE clues (id TEXT PRIMARY KEY, activity_id TEXT NOT NULL, file_id TEXT NOT NULL, revision INTEGER NOT NULL,
+          type TEXT NOT NULL, measure TEXT NOT NULL, value REAL, value_text TEXT NOT NULL, approx INTEGER NOT NULL,
+          quote TEXT NOT NULL, note TEXT NOT NULL, location TEXT NOT NULL, start REAL, end REAL, record_id TEXT, created_at TEXT NOT NULL)""")
+        db.execute("INSERT INTO clues VALUES ('clu_1','a','f',1,'sessions','none',2,'',0,'2場','','x',NULL,NULL,NULL,'t')")
+        clues.init_db(db); clues.init_db(db)   # idempotent
+        self.assertEqual(db.execute('SELECT span, verified, check_reason FROM clues').fetchone(), ('', 1, ''))
+
+
+class UnverifiedClueTests(unittest.TestCase):
+    tearDown = test_impact_ai.ImpactAITests.tearDown
+
+    def setUp(self):
+        test_impact_ai.ImpactAITests.setUp(self)
+
+    def test_unverified_values_are_shown_but_never_compared(self):
+        text = '合成活動大約兩百五人參加。\n另一場有250人參加。'
+        self.fake.content = lambda _: {'clues': [
+            {'type': 'participant_count', 'measure': 'attendance', 'value': 250, 'value_text': '', 'approx': True,
+             'quote': '合成活動大約兩百五人參加', 'span': '兩百五', 'segment': 0, 'note': ''}]}
+        uploaded = self.call(f'/api/activities/{self.aid}/files', 'POST', {
+            'name': 'synthetic-unverified.txt', 'purpose': 'document', 'content': base64.b64encode(text.encode()).decode()})['json']
+        file = next(f for f in uploaded['files'] if f['name'] == 'synthetic-unverified.txt')
+        self.call(f"/api/files/{file['id']}/preparation", 'PATCH', {'purpose': 'document',
+            'revision': file['preparation']['revision'], 'review_status': 'confirmed', 'payload': {'text': text}})
+        activity = self.call(f"/api/files/{file['id']}/clues", 'POST', {})['json']['activity']
+        clue = activity['clues'][0]
+        self.assertEqual((clue['verified'], clue['span'], clue['value']), (0, '兩百五', 250))
+        self.call(f'/api/activities/{self.aid}/records', 'POST', {'category': 'outputs', 'title': '合成出席',
+                                                                 'fields': {'participant_group': '出席者', 'participant_count': 40}})
+        conflicts = self.call(f'/api/activities/{self.aid}')['json']['conflicts']
+        self.assertFalse([c for c in conflicts if any(i['ref'].get('clue_id') == clue['id'] for i in c['items'])])
+
+
+# Synthetic cue-word cases: (type, measure, value_text, quote, expected check_reason). '' = left to the model.
+# Clients need not use any wording: a quote without listed words, or with unlisted wording, is never flagged.
+CUE_CASES = [
+    ('participant_count', 'attendance', '', '今天大概來了30位', ''),
+    ('participant_count', 'attendance', '', '有30人報名', 'measure:報名'),
+    ('participant_count', 'registration', '', '當天到場30人', 'measure:到場'),
+    ('participant_count', 'attendance', '', '線上同時在線76人', 'measure:線上'),
+    ('participant_count', 'online', '', '線上會議大概有76個人參加', ''),
+    ('participant_count', 'attendance', '', '報名50人，實際出席30人', ''),     # both words: the model decides
+    ('participant_count', 'attendance', '', '大約30個人', ''),                 # no cue word at all
+    ('participant_count', 'attendance', '', '擠了滿滿30個人', ''),             # wording not in the lists
+    ('participant_count', 'attendance', '', '志工有5位', 'role:志工'),
+    ('participant_count', 'attendance', '', '講師和30位學員', ''),             # participants are also named
+    ('staff_count', 'none', '', '現場有一名攝影師', ''),
+    ('staff_count', 'none', '', '30位學員', 'role:學員'),
+    ('staff_hours', 'none', '', '每人幫忙3小時', ''),                          # no cue word
+    ('mode', 'none', 'online', '我們用Meet開會', ''),
+    ('mode', 'none', 'online', '在教室上課', 'mode:教室'),
+    ('mode', 'none', 'onsite', '大家線上參加', 'mode:線上'),
+]
+
+
+class ClueCueWordTests(unittest.TestCase):
+    def test_cue_cases(self):
+        for kind, measure, text, quote, expected in CUE_CASES:
+            with self.subTest(kind=kind, measure=measure, quote=quote):
+                self.assertEqual(clues.cue_conflict({'type': kind, 'measure': measure, 'value_text': text}, quote), expected)
+
+    def test_contradiction_keeps_the_clue_for_review(self):
+        quote = '有30人報名'
+        kept = clues.verify([{'type': 'participant_count', 'measure': 'attendance', 'value': 30, 'value_text': '', 'approx': False,
+                              'quote': quote, 'span': '30人', 'segment': 0, 'note': ''}], [(quote, 's', None, None)])
+        self.assertEqual((kept[0]['value'], kept[0]['verified'], kept[0]['check_reason']), (30, 0, 'measure:報名'))
+        quote = '11/20活動'
+        kept = clues.verify([{'type': 'date', 'measure': 'none', 'value': None, 'value_text': '2026-11-20', 'approx': False,
+                              'quote': quote, 'span': '11/20', 'segment': 0, 'note': ''}], [(quote, 's', None, None)])
+        self.assertEqual(kept[0]['check_reason'], 'year')
