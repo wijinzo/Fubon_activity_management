@@ -1,5 +1,62 @@
 # Activity Manager Specification
 
+
+## PDF 簽到辨識格式錯誤排查（2026-11-30，實際根因待確認）
+
+- 使用者回報PDF／掃描簽到表在辨識後顯示「簽到表格式無效」，並指出發生於新增Excel簽到辨識之後。目前不能宣稱已確認或修復原本失敗的根因。
+- Git對照9d92cab（Excel欄位辨識加入前）與9f31ae7：attendance.py、attendance_pdf.py、impact_ai.py逐位元相同；本機這一輪排查前的PDF辨識核心也未更動。Excel後續使用sheet_structure，PDF使用attendance_table，模型參數獨立。
+- 本機資料唯讀檢查：最新失敗檔與舊成功檔SHA-256相同；舊成功結果保留4個場次、56列，舊版及目前驗證皆接受。沒有修改實際檔案或已存辨識結果，也沒有重新呼叫真實AI。
+- 新增交錯回歸：先呼叫Excel出席表propose，再辨識PDF，確認傳入模型的schema依序sheet_structure／attendance_table／attendance_table、PDF仍使用自己的模型設定，結果通過。這只能排查格式混用，不能替代當次失敗回傳的診斷。
+- 原本所有格式錯誤共用一則提示，已拆成場次／列數限制、日期、各列簽到格數、簽到狀態、定位框、頁碼及同頁重複場次；AI結果錯誤會指出頁數與參與列／場次欄。整批失敗保留先前已存內容，不部分覆蓋。
+- 僅放寬不影響事實的原圖定位框：像素座標、反向、零面積或非法框改成無定位框[]，保留名稱、場次及簽到狀態，提示有多少框無法使用；不轉換或補猜人數、日期、缺漏簽到格與狀態。人工儲存仍驗證定位框。無表格時明確告知未辨識出簽到表。
+- 41項相關Python測試通過（簽到10、PDF9、前後端字典各11），均為合成資料與mock模型。當次失敗回傳未留存，尚需使用者自行重啟Python、重試同一PDF後提供新版完整錯誤，才能定位實際回歸；沒有啟動或重啟使用者服務。
+
+
+## 上傳清單操作主次與單行待辦（2026-11-30）
+
+- 檔名改為可鍵盤操作的連結樣式按鈕，hover／focus顯示底線與手形游標；點擊開啟詳細資訊。原本獨立的詳細資訊按鈕及檔名下的處理詳情收合入口移除，處理訊息保留在詳情中。
+- 每個檔案／工作表右側固定為「編輯、依類型命名的預覽、⋯」。編輯使用明顯外框及淡底色，預覽是較輕的文字按鈕；Excel／CSV為查看工作表，圖片為查看圖片，文件為查看文件，錄音／影片為播放錄音／播放影片。
+- 更多選單放下載原始檔與刪除…；工作表刪除仍為原本的刪表連同其SROI項目確認，檔案刪除也沿用原影響預覽。選單使用fixed定位避免表格捲動裁切，支援上下鍵、Home／End、Escape及Tab，關閉還原焦點；捲動時重新定位。
+- 狀態欄改一行白話：還沒整理、需要確認表格、需要核對簽到表、需要設定／核對問卷、需要核對內容、已整理好、已使用或處理失敗。待辦狀態優先於已使用，附文字及箭頭可直接前往處理，不能只靠顏色區分。
+- 原始審核狀態、引用數、使用數與活動資訊帶入等明細仍在詳細資訊／來源追溯中保留，不更動資料與統計。已整理好不等同已使用；未核對的內容不顯示成已確認成果。
+- 驗證：11項前端字典測試及4套瀏覽器流程通過（操作主次與用途、分表刪除恢復、使用狀態與追溯、原檔預覽）；涵蓋可點檔名、單行待辦跳轉、鍵盤選單、手機選單邊界、取消刪除與類型預覽名稱。使用合成資料，未呼叫真實AI。
+- 本次僅前端與文件／測試修改，重新整理即可，不需重啟Python。沒有啟動或重啟使用者服務，未提交或push。
+
+
+## 原始檔預覽與下載分流（2026-11-30）
+
+- 「查看原檔／開啟原始檔」統一經由共用前端`originalFileAction`；文件、簽到、照片、錄音／一般整理、來源列及紀錄附件均使用同一入口，不再誤接下載網址。Excel 保持開啟內建原表；工作表列保留指定工作表的定位。
+- 新增 GET `/api/files/{id}/view`。PDF、圖片、影音、純文字與CSV回傳正確MIME及`Content-Disposition: inline`，保留原始位元內容。原有`/content`內嵌來源保持相容。
+- Word等未支援預覽的格式，`/view`回傳中英文說明頁與明確的「下載原始檔」連結，不自動觸發下載或轉址；檔名HTML跳脫。`/api/files/{id}`的attachment下載行為不變。
+- 52項相關Python測試及三套瀏覽器流程通過（原檔預覽、統一操作與用途切換、錄音步驟），使用合成檔案、不呼叫真實AI。實測文字新分頁、非預覽格式說明頁、Excel內建檢視與明確下載，查看過程未觸發下載事件。
+- 需使用者自行重啟Python載入`/view`後，再重新整理網頁；沒有啟動或重啟使用者服務。
+
+
+## 檔案操作統一與標題用途切換（2026-11-30）
+
+- 所有一般檔案列與 Excel 工作表列，統一按「詳細資訊、編輯、查看原檔、刪除」排序。文件／照片／錄音／簽到的編輯入口一律稱「編輯」；Excel 編輯依工作表用途進入欄位對應、原表核對或問卷設定。刪除仍先顯示影響範圍。
+- 多張工作表的 Excel 保留群組收合，外層稱「總表資訊」並提供下載。總表無論是否含問卷，一律不顯示問卷設定或整份檔案用途編輯；問卷設定僅由個別問卷工作表的「編輯」進入。
+- 只有一張未刪工作表時直接顯示檔名與工作表資訊，不加收合父列；該表詳細資訊不再連到另一層總表。搜尋只符合一張、但原檔仍有多張時，保留真正的總表層級。
+- 文件、簽到表、照片、錄音及一般整理編輯器的左上標題改為用途下拉，僅列符合副檔名的選項。舊內文用途選單隱藏。正在辨識或儲存時禁止切換；已存內容與未存修改分別提示，取消不改內容。
+- 新增 POST `/api/files/{id}/preparation-purpose`，body包含purpose、revision、confirmed。使用BEGIN IMMEDIATE與版本檢查，將目前完整整理payload存入`file_preparation_modes(file_id,purpose,payload_json)`，還原目標用途最後已存內容或建立空稿；revision持續遞增，還原後待審。不刪原檔、不刪SROI紀錄，相關出席紀錄及過期引用退回待核對。
+- 刪除檔案或永久刪除活動時清理其用途快照。新增PDF／純文字／CSV原檔內嵌查看；其他不能內嵌的格式沿用原檔下載。
+- 驗證：124項相關Python測試中123通過、1略過；6套瀏覽器流程通過（統一操作／用途還原、分表刪除恢復、錄音步驟、類型分流、摘要防誤判、多檔匯入）。測試均使用合成資料，未呼叫真實AI。
+- 本次新增後端端點與資料表，需使用者自行重啟Python後再重新整理。沒有啟動或重啟使用者的服務，未提交或push。
+
+
+## Excel 對應第二階段與收支表修正（2026-11-29）
+
+- 手動／AI 欄位建議新增利害關係人、成效／衝擊資料及出席明細。確認前顯示將建立的項目與數量；新紀錄仍待審，保留檔案、工作表、原列與對應來源。
+- 利害關係人只採用明確對應的群體、單位、角色；成效保留結果／觀察原文。只有評估方法不能建立衝擊，內容真實性仍走既有審核流程。
+- 出席表僅支援「一列一人、一欄明確狀態」，依場次、日期、群體及單位彙整出席人次。空白、打勾與未知文字須逐列確認；明確缺席可計為 0。取消／候補不計入。最多 500 列，不推估不重複人數。
+- 出席狀態手動判定只保存在該來源；格式記憶不帶入前一檔案的逐列判定。新檔有未明狀態時退回待確認。
+- 問卷可直接從工作表接至原有題型／量尺設定，沿用原檔，不必重新上傳；其他工作表用途不變。設定確認之前不建立問卷 SROI 項目。
+- 收支表不再因有金額欄而整張拒絕。有品項與獨立數量欄時可對應資源投入；單價／預算／支出金額不當成數量，原值保留在來源。合計、小計淡化並排除。尚未新增專用財務金額欄位。
+- 「表格開頭不對？」改用保留原始欄次的表格選擇欄名列；單選鈕不再被全域欄寬樣式拉開。已有 AI 判讀也可重新提出請求，程式建議可另行檢查，沒有自動覆蓋已匯入資料。
+- 項目—數值摘要表與執行流程仍可保存原檔，但不硬套整欄 SROI 對應。多日期打勾式出席表仍使用原有簽到流程。
+- 驗證：26 項欄位對應測試通過；三套瀏覽器流程通過（新類型／收支與桌機手機選表頭、摘要防誤判、分表刪除與重傳）。未呼叫真實 AI API。
+- 完整回歸共 260 項，248 通過、1 略過、8 失敗及 3 錯誤；11 個未通過案例均在隔離的 GitHub HEAD 9f31ae7 副本以同一測試重現。涉及舊人數修正介面、舊自訂 Excel／原表測試、既有 prep.err.rows 錯誤及本機 HTTP 測試；不能宣稱完整回歸全過。完整結果在忽略的 .test-runs/full-regression.txt，基準比對在 .test-runs/github-baseline/baseline-results.txt。
+
 > 2026-11-05 update: [IMPACT_WORKFLOW_SPEC.md](IMPACT_WORKFLOW_SPEC.md) defines the
 > implemented Evidence preparation / Impact authoring extension and new API contracts.
 > It takes precedence over the older scope/status notes below for this extension.
@@ -8,6 +65,29 @@
 Integration baseline (2026-11-06): main's Projects/custom fields/Impact workspace and Sonia's questionnaire setup/workbook review. This is the current specification, supplemented by `IMPACT_WORKFLOW_SPEC.md`. It is an implementation agreement, not a confirmed client requirements document.
 
 **Current** means implemented in this checkout. **Placeholder** means the entry point exists but returns no data. **Open decision** means not implemented or agreed; do not build it automatically.
+
+Worksheet entries (2026-11-29): `workbook_entries.py` indexes original tabular sources in
+`workbook_sources` (file/activity/content SHA-256/extension) and `workbook_entries` (file/sheet/order,
+kind, deletion timestamp, restore snapshot). Startup backfills existing originals without reimporting
+records. Excel sheets appear as separate Uploaded data rows under one original-file group, with
+sheet-scoped status, usage counts, raw-view and mapping/questionnaire actions. Whole-file links remain
+visible in original-file details; they are not arbitrarily assigned to every worksheet.
+
+POST `/api/files/{id}/worksheets/removal-preview` accepts `sheet_name` and returns affected records,
+impact drafts and a fingerprint. `/remove` requires the same fingerprint and `confirmed:true` in a
+write transaction. It deletes only records whose source matches that file/sheet, their record-owned
+links/drafts/decisions and that sheet's survey statistics. Other worksheets and the original remain;
+dependent impact drafts return to pending review with a new version and history. Deleted sheets cannot
+be remapped/imported until restored. Read-only views of the original retain all original worksheet bytes.
+
+Reuploading identical bytes in the same activity and extension reuses the source, restores only deleted
+entries and recreates their saved records pending review (with new record IDs), including stored source
+and surviving evidence links. Survey statistics are restored only for that sheet. Existing live records,
+manual changes, confirmation and consent are retained; no deleted entries means a no-op. The response
+adds `upload_result:{file_id,duplicate,restored_sheets}` so the upload UI handles reuse without starting
+extraction again. Concurrent matching uploads serialize; changed bytes create a separate source, even
+when the filename matches. Different activities remain independent. Existing historical duplicate files
+are preserved. Removing an original file also removes its index and restore snapshots. No AI is called.
 
 Unified import entry (2026-11-26): the activity heading and Uploaded data toolbar both open
 the same **Import data** dialog. Choose a file first; its extension suggests a purpose and
@@ -519,6 +599,14 @@ Custom-field integration:
 - Import stores custom label snapshots in `source.custom_field_labels`. Report labels prefer current `activity.field_labels`, then snapshots. Historical fields with neither use `Unconfigured custom field`; their values remain visible without exposing internal keys. Preview and download use the same renderer.
 
 ### Column mapping for non-template tables (`sheet_mapping.py`) — 2026-11-27
+
+2026-11-29 safeguards: key/value summaries (e.g. 項目 / 數值 / 計算口徑) require row-level interpretation
+and cannot use whole-column import. Pending saved AI suggestions are withheld on read for these layouts;
+validation/import and remembered mappings also enforce this guard. Duplicate AI assignments to one column
+produce an abstention rather than a last-wins mapping. Program guesses do not preselect a non-template table's
+type; a person chooses a type before matching suggestions can populate columns. AI proposals remain explicitly
+pending confirmation. Keep-original actions retain the source without creating records. Row-level import remains
+unimplemented; existing imported records are not rewritten by these safeguards.
 
 The data-table upload purpose (`excel`) accepts `.xlsx`, `.xls` (still refused with a warning) and `.csv`; a CSV is read
 as one worksheet named after the file (UTF-8, CP950 or Big5). Template-shaped sheets import as before. Any other sheet

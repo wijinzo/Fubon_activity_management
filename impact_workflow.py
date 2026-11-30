@@ -21,6 +21,9 @@ def init_db(db):
     CREATE TABLE IF NOT EXISTS file_preparations (
       file_id TEXT PRIMARY KEY, purpose TEXT NOT NULL, payload_json TEXT NOT NULL,
       review_status TEXT NOT NULL, revision INTEGER NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS file_preparation_modes (
+      file_id TEXT NOT NULL, purpose TEXT NOT NULL, payload_json TEXT NOT NULL,
+      PRIMARY KEY(file_id,purpose));
     CREATE TABLE IF NOT EXISTS impact_drafts (
       record_id TEXT PRIMARY KEY, citations_json TEXT NOT NULL, version INTEGER NOT NULL);
     ''')
@@ -240,6 +243,14 @@ def enrich(db, activity):
         row = db.execute("SELECT * FROM file_preparations WHERE file_id=?", (file["id"],)).fetchone()
         file["preparation"] = preparation(row) if row else None
         if file["preparation"]:
+            # Older uploads recorded a generic "not connected" notice even for implemented handlers.
+            status = file["preparation"]["processing_status"]
+            notice = t("file.processing_pending" if status in ("awaiting_integration","not_requested") else "file.content_prepared")
+            for item in file.get("warning_items", []):
+                if item.get("code") in ("file.processing_not_connected","file.processing_pending"):
+                    item.update(code=notice.key,message=str(notice))
+            if "warning_items" in file:
+                file["warning"] = " ".join(item["message"] for item in file["warning_items"])
             file["preparation"]["attendance_summary"] = attendance_summary(file["preparation"]["payload"]["attendance_rows"])
             table = file['preparation']['payload'].get('attendance_table')
             if table:
@@ -303,7 +314,39 @@ def validate_payload(body, purpose, api):
     return result
 
 
+def switch_preparation_purpose(db, fid, body, api):
+    file=db.execute('SELECT * FROM files WHERE id=?',(fid,)).fetchone()
+    if not file:raise api.RequestError('err.file_not_found',404)
+    existing=db.execute('SELECT * FROM file_preparations WHERE file_id=?',(fid,)).fetchone()
+    revision=existing['revision'] if existing else 0
+    if type(body.get('revision')) is not int or body['revision']!=revision:
+        raise api.RequestError('prep.err.changed',409)
+    purpose=validate_purpose(body.get('purpose'),api.Path(file['name']).suffix.lower(),api)
+    if existing and purpose==existing['purpose']:return api.get_activity(db,file['activity_id'])
+    if body.get('confirmed') is not True:raise api.RequestError('prep.err.purpose_confirmation')
+    if existing:
+        db.execute('INSERT OR REPLACE INTO file_preparation_modes VALUES (?,?,?)',(fid,existing['purpose'],existing['payload_json']))
+    saved=db.execute('SELECT payload_json FROM file_preparation_modes WHERE file_id=? AND purpose=?',(fid,purpose)).fetchone()
+    payload=saved['payload_json'] if saved else json.dumps({'text':'','location':'','attendance_rows':[],'survey_rows':[]})
+    timestamp=api.now()
+    db.execute('INSERT OR REPLACE INTO file_preparations VALUES (?,?,?,?,?,?)',(fid,purpose,payload,'pending_review',revision+1,timestamp))
+    import attendance
+    attendance.invalidate(db,fid,api)
+    api.record_event(db,file['activity_id'],fid,'preparation_saved',{'changes':[{'field':'purpose','before':existing['purpose'] if existing else None,'after':purpose}],
+        'revision':revision+1,'restored':bool(saved)},entity='file',label=file['name'])
+    db.execute('UPDATE activities SET updated_at=? WHERE id=?',(timestamp,file['activity_id']))
+    updated=api.get_activity(db,file['activity_id'])
+    for record in updated['records']:
+        if record.get('citations_stale'):
+            db.execute("UPDATE records SET review_status='pending_review' WHERE id=? AND review_status='confirmed'",(record['id'],))
+    return api.get_activity(db,file['activity_id'])
+
+
 def dispatch(db, method, path, body, api):
+    purpose_match=re.fullmatch(r'/api/files/(file_[a-f0-9]+)/preparation-purpose',path)
+    if purpose_match and method=='POST':
+        db.execute('BEGIN IMMEDIATE')
+        return switch_preparation_purpose(db,purpose_match[1],body,api)
     apply_match = re.fullmatch(r'/api/files/(file_[a-f0-9]+)/document-apply', path)
     if apply_match:
         if method != 'POST': raise api.RequestError('err.method_not_supported', 405)

@@ -4,10 +4,12 @@ from contextlib import contextmanager
 import base64
 import datetime as dt
 import json
+from html import escape
 import os
 from pathlib import Path
 import re
 import sqlite3
+import socket
 import sys
 from socketserver import ThreadingMixIn
 import uuid
@@ -25,6 +27,7 @@ import conflicts
 import clues
 import sheet_review
 import sheet_mapping
+import workbook_entries
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("FIELDNOTE_DATA_DIR", ROOT / "data"))
@@ -36,6 +39,13 @@ MAX_FILE = 12 * 1024 * 1024
 class LocalWSGIServer(ThreadingMixIn, WSGIServer):
     """Keep browser preconnections from blocking every other local request."""
     daemon_threads = True
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        # Windows SO_REUSEADDR permits several listeners and can send requests to an old process.
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 class RequestError(Exception):
@@ -122,6 +132,7 @@ def init_db():
         conflicts.init_db(db)
         clues.init_db(db)
         sheet_mapping.init_db(db)
+        workbook_entries.init_db(db)
         events = {row[1] for row in db.execute("PRAGMA table_info(review_events)")}
         if "details_json" not in events:  # change history: what changed (before / after) and on what
             db.execute("ALTER TABLE review_events ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}'")
@@ -139,6 +150,7 @@ def init_db():
         if "field_sources_json" not in columns:
             db.execute("ALTER TABLE activities ADD COLUMN field_sources_json TEXT NOT NULL DEFAULT '{}'")
         clues.refresh_generated_titles(db, sys.modules[__name__])
+        workbook_entries.backfill(db, sys.modules[__name__])
 
 
 def clean_text(value, label, limit=500, required=False):
@@ -329,6 +341,7 @@ def get_activity(db, activity_id):
         # files.warning holds catalog keys (or legacy text); show it in the request language.
         file["warning_items"] = localization.decode_messages(file["warning"])
         file["warning"] = " ".join(item["message"] for item in file["warning_items"])
+    workbook_entries.attach(db, result)
     links = {}
     for link in db.execute("SELECT e.* FROM evidence_links e JOIN records r ON r.id=e.record_id WHERE r.activity_id=?", (activity_id,)):
         links.setdefault(link["record_id"], []).append(link["file_id"])
@@ -592,7 +605,7 @@ def delete_file(db, file):
         # Same effect as editing the record's evidence links: back to review, draft version advances.
         db.execute("UPDATE records SET review_status='pending_review',updated_at=? WHERE id=?", (now(), rid))
         record_event(db, aid, rid, "evidence_updated", {"removed_files": [file["name"]]})
-    for table in ("sheet_row_decisions", "sheet_column_settings", "sheet_resolutions", "survey_column_stats", "survey_settings", "file_preparations"):
+    for table in ("sheet_row_decisions", "sheet_column_settings", "sheet_resolutions", "survey_column_stats", "survey_settings", "file_preparations", "file_preparation_modes", "workbook_entries", "workbook_sources"):
         db.execute(f"DELETE FROM {table} WHERE file_id=?", (fid,))
     db.execute("DELETE FROM files WHERE id=?", (fid,))
     record_event(db, aid, fid, "file_deleted", {"records_deleted": len(imported)}, entity="file", label=file["name"])
@@ -626,6 +639,10 @@ def demo_activity(db):
 
 def dispatch(method, path, body, query=None):
     query = query or {}
+    sheet_request = re.match(r'/api/files/(file_[a-f0-9]+)/', path)
+    if sheet_request and method == 'POST' and isinstance(body.get('sheet_name'), str) and '/worksheets/' not in path:
+        with connect() as db:
+            workbook_entries.require_active(db, sheet_request[1], body['sheet_name'], sys.modules[__name__])
     # AI drafting routes open their own connections so no write transaction is held during a model call.
     ai_result = impact_ai.dispatch(method, path, body, sys.modules[__name__])
     if ai_result is not None:
@@ -637,6 +654,9 @@ def dispatch(method, path, body, query=None):
     if mapping_result is not None:
         return mapping_result
     with connect() as db:
+        workbook_result = workbook_entries.dispatch(db, method, path, body, sys.modules[__name__])
+        if workbook_result is not None:
+            return workbook_result
         workflow_result = impact_workflow.dispatch(db, method, path, body, sys.modules[__name__])
         if workflow_result is not None:
             return workflow_result
@@ -809,11 +829,19 @@ def dispatch(method, path, body, query=None):
                 if purpose == "survey" and ext == ".xlsx":
                     # Questionnaire workbooks use the questionnaire setup flow, not an empty manual preparation.
                     file_type = "questionnaire"
+                if ext in ('.xlsx', '.csv'):
+                    if not db.in_transaction:
+                        db.execute('BEGIN IMMEDIATE')
+                    repeated = workbook_entries.duplicate(db, sys.modules[__name__], aid, content, ext)
+                    if repeated is not None:
+                        return repeated
                 fid = "file_" + uuid.uuid4().hex
                 stored = fid + ext
                 target = DATA / "uploads" / stored
                 target.write_bytes(content)
                 db.execute("INSERT INTO files VALUES (?,?,?,?,?,?,?,?,?)", (fid, aid, name, ALLOWED[ext], len(content), stored, "processing", "", now()))
+                file_row = db.execute('SELECT * FROM files WHERE id=?', (fid,)).fetchone()
+                workbook_entries.register(db, sys.modules[__name__], file_row, questionnaire=file_type == 'questionnaire')
                 record_event(db, aid, fid, "file_uploaded", {"size": len(content), "purpose": purpose}, entity="file", label=name)
                 if purpose is not None and not (purpose == "survey" and file_type == "questionnaire"):
                     impact_workflow.create_preparation(db, fid, purpose, now())
@@ -829,13 +857,13 @@ def dispatch(method, path, body, query=None):
                         handler = a_excel_report.parse_excel  # .xlsx or a .csv data table
                     if purpose is not None and purpose != "excel":
                         handler = lambda *_: {"records": [], "warnings": [
-                            t("file.processing_not_connected") if purpose != "evidence" else t("file.evidence_saved")]}
+                            t("file.processing_pending") if purpose != "evidence" else t("file.evidence_saved")]}
                     result = handler(target, {
                         "activity_id": aid,
                         "file_id": fid,
                         "file_name": name,
                         "custom_fields": activity["custom_fields"],
-                        **({"sheet_memory": sheet_mapping.load_memory(db)} if handler is a_excel_report.parse_excel else {}),
+                        **({"sheet_memory": sheet_mapping.load_memory(db), "activity_name": activity["activity_name"]} if handler is a_excel_report.parse_excel else {}),
                     })
                     if not isinstance(result, dict) or not isinstance(result.get("records"), list) or not isinstance(result.get("warnings"), list):
                         raise ValueError("Adapter must return records and warnings arrays")
@@ -849,6 +877,9 @@ def dispatch(method, path, body, query=None):
                     # Stored language-neutral (catalog keys + params); translated when read.
                     warning = localization.encode_messages(result["warnings"])
                     sheet_mapping.record_upload(db, fid, result, now(), ai_consent=body.get("ai_assist") is True)
+                    workbook_entries.mark_surveys(db, fid, result.get('survey_sheets', []))
+                    if purpose == 'excel' and ext in ('.xlsx','.csv'):
+                        sheet_mapping.recognize_workflows(db,fid,a_excel_report.read_sheets(target),now())
                     tabular = ALLOWED[ext] == "excel" or purpose == "excel"
                     status = ("needs_review" if result["records"] else "saved" if not tabular and ALLOWED[ext] == "document"
                               else "needs_setup" if result.get("survey_sheets") else "needs_mapping" if result.get("unrecognized_sheets")
@@ -990,12 +1021,13 @@ def dispatch(method, path, body, query=None):
             def proposal_for(name):
                 return survey.propose_sheet(sheets[name], set(analysis["sheets"][name]["identity_columns"]))
             if method == "GET":
+                removed_sheets = {r[0] for r in db.execute("SELECT sheet_name FROM workbook_entries WHERE file_id=? AND deleted_at<>''", (file['id'],))}
                 proposals = [{"name": name, "imported": name in imported, "checklist": checklist(name),
                               "settings_version":settings.get(name,{}).get('version',0),
                               "saved_config":json.loads(settings[name]['config_json']) if name in settings else survey_settings.legacy_config(stored_stats[name]) if name in stored_stats else None,
                               "blocking": analysis["sheets"][name]["blocking"],
                               "excluded_rows": len(state["decisions"].get(name, {})), **proposal}
-                             for name in sheets if (proposal := proposal_for(name))]
+                             for name in sheets if name not in removed_sheets and (proposal := proposal_for(name))]
                 return {"file_id": file["id"], "file_name": file["name"], "sheets": proposals}
             sheet_name = body.get("sheet_name")
             if not isinstance(sheet_name, str) or sheet_name not in sheets:
@@ -1097,16 +1129,22 @@ def dispatch(method, path, body, query=None):
                 return file_deletion_impact(db, file)
             delete_file(db, file)
             return get_activity(db, file["activity_id"])
-        match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)(/content)?", path)
+        match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)(/(?:content|view))?", path)
         if match and method == "GET":
             row = db.execute("SELECT * FROM files WHERE id=?", (match[1],)).fetchone()
             if not row:
                 raise RequestError("err.file_not_found", 404)
             if match[2]:
-                mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".mp4": "video/mp4", ".mov": "video/quicktime", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4"}.get(Path(row["stored_name"]).suffix)
+                mime = {".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8", ".csv": "text/plain; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".mp4": "video/mp4", ".mov": "video/quicktime", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4"}.get(Path(row["stored_name"]).suffix)
                 if not mime:
+                    if match[2]=='/view':
+                        title=escape(row['name'])
+                        page=f"""<!doctype html><html lang="{localization.html_lang()}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
+                        <style>body{{font:16px/1.6 system-ui,sans-serif;color:#173640;background:#eef5f6;margin:0;padding:24px}}main{{max-width:680px;margin:8vh auto;background:white;padding:28px;border:1px solid #d4e2e5;border-radius:12px}}h1{{font-size:22px;overflow-wrap:anywhere}}a{{display:inline-block;padding:10px 16px;background:#0095b8;color:white;border-radius:6px;text-decoration:none}}</style>
+                        <main><h1>{title}</h1><p>{escape(str(t('file.preview_unavailable')))}</p><a href="/api/files/{row['id']}">{escape(str(t('file.preview_download')))}</a></main></html>"""
+                        return (page.encode('utf-8'),'text/html; charset=utf-8',[])
                     raise RequestError("err.inline_preview_unsupported")
-                return ((DATA / "uploads" / row["stored_name"]).read_bytes(), mime, [])
+                return ((DATA / "uploads" / row["stored_name"]).read_bytes(), mime, [("Content-Disposition","inline")] if match[2]=="/view" else [])
             return ((DATA / "uploads" / row["stored_name"]).read_bytes(), "application/octet-stream", [("Content-Disposition", f'attachment; filename="{row["stored_name"]}"')])
         raise RequestError("err.endpoint_not_found", 404)
 

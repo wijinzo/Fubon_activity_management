@@ -1,5 +1,6 @@
 """Attendance evidence: flexible sessions, deterministic counts, explicit adoption. Stdlib only."""
 import base64
+import copy
 import datetime
 import json
 import math
@@ -14,19 +15,21 @@ STATES = ('present', 'blank', 'unclear', 'not_applicable')
 
 
 def validate(table, api):
-    def fail():
-        raise api.RequestError('attendance.err.table')
+    def fail(code='attendance.err.table',**params):
+        raise api.RequestError(code,**params)
     if not isinstance(table, dict):
         fail()
     sessions, rows = table.get('sessions'), table.get('rows')
-    if not isinstance(sessions, list) or not 1 <= len(sessions) <= 20 or not isinstance(rows, list) or len(rows) > 500:
-        fail()
+    if not isinstance(sessions,list) or not 1<=len(sessions)<=20:
+        fail('attendance.err.session_count')
+    if not isinstance(rows,list) or len(rows)>500:
+        fail('attendance.err.row_count')
     result = {'sessions': [], 'rows': []}
     for flag in ('columns_verified', 'identities_verified'):
         if type(table.get(flag, False)) is not bool:
             fail()
         result[flag] = table.get(flag, False)
-    for session in sessions:
+    for session_index, session in enumerate(sessions,1):
         if not isinstance(session, dict):
             fail()
         label = api.clean_text(session.get('label', ''), 'session_label', 160, True)
@@ -34,31 +37,33 @@ def validate(table, api):
         if date:
             try:
                 if datetime.date.fromisoformat(date).isoformat() != date:
-                    fail()
+                    fail('attendance.err.date',session=session_index)
             except ValueError:
-                fail()
+                fail('attendance.err.date',session=session_index)
         result['sessions'].append({'label': label, 'date': date})
-    for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get('cells'), list) or len(row['cells']) != len(sessions):
-            fail()
+    for row_index,row in enumerate(rows,1):
+        if not isinstance(row,dict) or not isinstance(row.get('cells'),list):
+            fail('attendance.err.row_cells',row=row_index,expected=len(sessions))
+        if len(row['cells'])!=len(sessions):
+            fail('attendance.err.row_cells',row=row_index,expected=len(sessions))
         item = {key: api.clean_text(row.get(key, ''), key, 160) for key in
                 ('name', 'person_ref', 'participant_group', 'organization')}
         if type(row.get('name_unclear', False)) is not bool:
             fail()
         item['name_unclear'] = row.get('name_unclear', False)
         item['cells'] = []
-        for cell in row['cells']:
-            if not isinstance(cell, dict) or cell.get('state') not in STATES:
-                fail()
+        for cell_index,cell in enumerate(row['cells'],1):
+            if not isinstance(cell,dict) or cell.get('state') not in STATES:
+                fail('attendance.err.cell_state',row=row_index,session=cell_index)
             box = cell.get('bbox', [])
-            if not isinstance(box, list) or len(box) not in (0, 4):
-                fail()
+            if not isinstance(box,list) or len(box) not in (0,4):
+                fail('attendance.err.cell_box',row=row_index,session=cell_index)
             if box and (any(type(n) not in (int, float) or not math.isfinite(n) or not 0 <= n <= 1 for n in box)
                         or box[0] >= box[2] or box[1] >= box[3]):
-                fail()
+                fail('attendance.err.cell_box',row=row_index,session=cell_index)
             page = cell.get('page', 1)
-            if type(page) is not int or not 1 <= page <= 10:
-                fail()
+            if type(page) is not int or not 1<=page<=10:
+                fail('attendance.err.cell_page',row=row_index,session=cell_index)
             item['cells'].append({'state': cell['state'], 'bbox': box, 'page': page})
         result['rows'].append(item)
     active = [r for r in result['rows'] if any(c['state'] in ('present', 'unclear') for c in r['cells'])]
@@ -106,8 +111,27 @@ Use visible group/school/organization only; otherwise empty strings. Dates YYYY-
 For each participant return exactly one cell per session in the same order. state=present for visible handwritten sign-in marks,
 blank for a visibly empty signature cell, unclear for ambiguous marks, crossing-out, occlusion or unreadable cells.
 Do not authenticate signatures or infer attendance from a preprinted name. Do not count people.
-bbox=[left,top,right,bottom] in normalized 0..1 original-image coordinates for each signature cell; [] if unavailable.
+bbox=[left,top,right,bottom] in normalized 0..1 original-image coordinates, left<right and top<bottom; use [] if unavailable, never pixel coordinates or zero-area boxes.
 If no attendance table can be identified, return empty sessions and rows. Preserve source language.'''
+
+
+def model_table(content,page,api):
+    """Ignore unusable highlight boxes only; never invent participants, dates, cells or states."""
+    if not isinstance(content,dict):
+        raise api.RequestError('attendance.err.recognition_page',502,page=page,detail=str(t('attendance.err.table')))
+    if content.get('sessions')==[] and content.get('rows')==[]:
+        return None,0
+    content=copy.deepcopy(content);omitted=0
+    for row in content.get('rows',[]) if isinstance(content.get('rows'),list) else []:
+        for cell in row.get('cells',[]) if isinstance(row,dict) and isinstance(row.get('cells'),list) else []:
+            if not isinstance(cell,dict):continue
+            box=cell.get('bbox',[])
+            valid=isinstance(box,list) and (not box or len(box)==4 and all(type(n) in (int,float) and math.isfinite(n) and 0<=n<=1 for n in box) and box[0]<box[2] and box[1]<box[3])
+            if not valid:cell['bbox']=[];omitted+=1
+    try:
+        return validate({**content,'columns_verified':False,'identities_verified':False},api),omitted
+    except api.RequestError as error:
+        raise api.RequestError('attendance.err.recognition_page',502,page=page,detail=str(error)) from None
 
 
 def merge_pages(parts, api):
@@ -116,10 +140,10 @@ def merge_pages(parts, api):
     for page, table in parts:
         mapping = []
         page_keys = set()
-        for session in table['sessions']:
+        for column,session in enumerate(table['sessions'],1):
             key = (re.sub(r'\s+', '', session['label']).casefold(), session['date'])
             if key in page_keys:
-                raise api.RequestError('attendance.err.table')
+                raise api.RequestError('attendance.err.duplicate_session',502,page=page,session=column)
             page_keys.add(key)
             if key not in keys:
                 keys[key] = len(sessions)
@@ -159,6 +183,7 @@ def process(db, file, existing, body, api):
         else:
             count = 1
         parts, seen, skipped, duplicates, models = [], {}, [], [], []
+        omitted_boxes=0
         for page in range(1, count + 1):
             image = attendance_pdf.render(path, page, api) if suffix == '.pdf' else path.read_bytes()
             digest = hashlib.sha256(image).hexdigest()
@@ -171,12 +196,17 @@ def process(db, file, existing, body, api):
                 {'type': 'image_url', 'image_url': {'url': f'data:{mime};base64,' + base64.b64encode(image).decode(), 'detail': 'high'}}]}]
             content, _, model = impact_ai.call_model(messages, SCHEMA, model=env_config.get('OPENAI_ATTENDANCE_MODEL', 'gpt-4.1-mini'), timeout=90)
             models.append(model)
-            if suffix == '.pdf' and isinstance(content, dict) and content.get('sessions') == [] and content.get('rows') == []:
-                skipped.append(page)
-                continue
-            page_table = validate({**content, 'columns_verified': False, 'identities_verified': False}, api)
-            parts.append((page, page_table))
-        table = merge_pages(parts, api) if suffix == '.pdf' else parts[0][1]
+            page_table,omitted=model_table(content,page,api)
+            omitted_boxes+=omitted
+            if page_table is None:
+                skipped.append(page);continue
+            parts.append((page,page_table))
+        if not parts:raise api.RequestError('attendance.err.no_table',422)
+        try:
+            table=merge_pages(parts,api) if suffix=='.pdf' else parts[0][1]
+        except api.RequestError as error:
+            if error.code=='attendance.err.duplicate_session':raise
+            raise api.RequestError('attendance.err.recognition_merge',502,detail=str(error)) from None
     except impact_ai.AIError as error:
         raise api.RequestError(str(error), error.status)
     except OSError:
@@ -184,7 +214,7 @@ def process(db, file, existing, body, api):
     # Validate the whole response before writing. Never persist image payloads or names to AI run logs.
     data = {'text': old.get('text', ''), 'location': old.get('location', ''), 'attendance_rows': [], 'survey_rows': [],
             'attendance_table': table, 'attendance_extraction': {'model': ', '.join(dict.fromkeys(models)), 'processed_at': api.now(),
-            'page_count': count, 'skipped_pages': skipped, 'duplicate_pages': duplicates}}
+            'page_count': count, 'skipped_pages': skipped, 'duplicate_pages': duplicates,'omitted_boxes':omitted_boxes}}
     if len(json.dumps(data, ensure_ascii=False)) > 500000:
         raise api.RequestError('prep.err.too_large')
     db.execute('INSERT OR REPLACE INTO file_preparations VALUES (?,?,?,?,?,?)',

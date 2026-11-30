@@ -424,6 +424,10 @@ def _first_header_names(sheet_rows):
     return set()
 
 
+def _resource_total(value):
+    return bool(value and re.fullmatch(r"(?:合計|總計|小計|總額|total|subtotal)[:：]?", str(value).strip(), re.I))
+
+
 def parse_excel(file_path, context):
     """Extract rows from worksheets recognized by their headers."""
     from adapters import survey  # survey imports helpers from this module
@@ -479,6 +483,16 @@ def parse_excel(file_path, context):
                 surveys.append((sheet_name, survey_headers))
             elif not any(keyword in sheet_name.lower() for keyword in _OPTION_SHEET_KEYWORDS):
                 skipped_sheets.append(sheet_name)
+            continue
+        if kind in ("stakeholders", "impact", "attendance"):
+            import sheet_mapping
+            reverse = {v: k for k, v in sheet_mapping.TARGETS[kind].items()}
+            columns = {c: reverse[h] for c, h in headers.items() if h in reverse}
+            settings = overrides.get(sheet_name, {})
+            remaining = [(n, c) for n, c in sheet_rows if n not in settings.get("excluded_rows", [])]
+            name_columns[sheet_name] = {c for c, h in dict(sheet_rows[header_info[0]][1]).items() if _normalized_header(h) in _NAME_LIST_HEADERS}
+            records.extend(sheet_mapping.typed_records(remaining, kind, header_info[1], columns, context, sheet_name,
+                                                       settings.get("attendance_states")))
             continue
         name_columns[sheet_name] = {column for column, name in headers.items() if name in _NAME_LIST_HEADERS}
         header_index, _ = header_info
@@ -539,7 +553,7 @@ def parse_excel(file_path, context):
             continue
         row_activity_name = (
             _text(row.get("活動名稱"))
-            or "Unlabeled activity"
+            or context.get("activity_name") or "Unlabeled activity"
         )
         activity_date = _excel_date(row.get("活動日期"))
         suffix = f" ({activity_date})" if activity_date else ""
@@ -607,6 +621,8 @@ def parse_excel(file_path, context):
                  if key.startswith("製造資本") and _text(value)),
                 None,
             )
+            if _resource_total(resource):
+                continue
             fields = {
                 "contribution_stage": _stage(row.get("投入區間")),
                 "resource_item": resource,
@@ -673,7 +689,7 @@ def parse_excel(file_path, context):
                 methods_without_results = True
 
     _add_custom_fields(records, selected_rows, sheet_matches, file_id)
-    if not selected_rows and not surveys:
+    if not selected_rows and not surveys and not records:
         warnings.append(t("excel.warn.no_data"))
     if methods_without_results:
         warnings.append(t("excel.warn.methods_without_results"))
