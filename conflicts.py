@@ -13,7 +13,7 @@ A value that a source marks as approximate ("大概", "約") and that is within 
 (with a note), or edits the data; every decision can be undone. Decisions are keyed by the conflict's content, so
 when the data change the conflict (and its decision) disappear or come back as a new conflict.
 
-Clues (layer 2) come from clues.py: only those of confirmed preparations at their current revision.
+Clues (layer 2) come from clues.py: only verified clues of confirmed preparations at their current revision.
 """
 import hashlib
 import json
@@ -26,6 +26,9 @@ VALUE_FIELDS = {
     "outputs": ("participant_count", "activity_duration_hours"),
     "inputs": ("personnel_count", "working_hours", "total_person_hours"),
 }
+# Counts compared by same_field, never part of a row's identity.
+COUNT_FIELDS = {"participant_count", "activity_duration_hours", "personnel_count", "working_hours", "total_person_hours",
+                "unique_participant_count"}
 _DATE = re.compile(r"(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})")
 
 
@@ -54,6 +57,37 @@ def _key(rule, refs):
 
 def _close(a, b):
     return abs(a - b) <= TOLERANCE * max(abs(a), abs(b))
+
+
+def _descriptor(record):
+    """What the row describes: every non-count field (school, notes, type...), who is counted, and where it sits."""
+    source = record.get("source") or {}
+    fields = {k: _text(v) if not isinstance(v, (int, float)) or isinstance(v, bool) else _fmt(v)
+              for k, v in record["fields"].items() if k not in COUNT_FIELDS}
+    people = source.get("people_keys")
+    desc = {"fields": {k: v for k, v in fields.items() if v},
+            "people": json.dumps(sorted(people) if isinstance(people, list) else people, ensure_ascii=False, sort_keys=True) if people else None,
+            "row": (source.get("file_id"), source.get("sheet_name"), source.get("row_number")) if source.get("file_id") and source.get("row_number") else None}
+    return desc
+
+
+def _same_row(a, b):
+    """Two records describe the same thing (so different counts need a look) only when:
+    - their people lists match: one naming people and the other not is different;
+    - no other field filled in on both differs (a blank school or note is unknown, not different)."""
+    if (a["people"] or b["people"]) and a["people"] != b["people"]:
+        return False
+    return all(a["fields"][k] == b["fields"][k] for k in a["fields"].keys() & b["fields"].keys())
+
+
+def _same_rows(records):
+    """Split records into clusters whose rows all describe the same thing (first fit, in record order)."""
+    clusters = []
+    for record in records:
+        desc = _descriptor(record)
+        home = next((c for c in clusters if all(_same_row(desc, d) for _, d in c)), None)
+        (home.append((record, desc)) if home else clusters.append([(record, desc)]))
+    return [[r for r, _ in c] for c in clusters]
 
 
 def _record_item(record, field=None, value=None):
@@ -105,15 +139,39 @@ def _value_conflicts(activity, clues):
         label = _text(fields.get("participant_group") if record["category"] == "outputs" else fields.get("personnel_role"))
         key = (record["category"], _text(source.get("activity_name")), source.get("activity_date"), label)
         groups.setdefault(key, []).append(record)
-    for (category, name, date, label), records in groups.items():
-        if len(records) < 2:
-            continue
-        for field in VALUE_FIELDS[category]:
-            present = [(r, _number(r["fields"].get(field))) for r in records if _number(r["fields"].get(field)) is not None]
-            if len({v for _, v in present}) > 1:
-                out.append({"kind": "value", "rule": "same_field", "field": field,
-                            "message": t("conflict.same_field", field=field_label(field), subject=" · ".join(x for x in (name, date, label) if x)),
-                            "items": [_record_item(r, field, v) for r, v in present]})
+    for (category, name, date, label), group in groups.items():
+        # Rows of one group that differ in another field (a different school, notes, people) are different rows.
+        for records in _same_rows(group):
+            if len(records) < 2:
+                continue
+            # One card per row: all differing counts of the same records together.
+            differing, legacy = [], []
+            for field in VALUE_FIELDS[category]:
+                present = [(r, _number(r["fields"].get(field))) for r in records if _number(r["fields"].get(field)) is not None]
+                if len({v for _, v in present}) > 1:
+                    differing.append(field)
+                    legacy.append(_key("same_field", [json.dumps({"record_id": r["id"]}, sort_keys=True) + "=" + _fmt(v) for r, v in present]))
+            if not differing:
+                continue
+            involved = [r for r in records if any(_number(r["fields"].get(f)) is not None for f in differing)]
+            items = []
+            for r in involved:
+                item = _record_item(r, differing[0])
+                item["value"] = " · ".join(f"{field_label(f)} {_fmt(r['fields'][f])}" if len(differing) > 1 else _fmt(r["fields"][f])
+                                           for f in differing if _number(r["fields"].get(f)) is not None)
+                items.append(item)
+            fields_text = "、".join(str(field_label(f)) for f in differing)
+            subject = " · ".join(x for x in (name, date, label) if x)
+            places = {(r.get("source") or {}).get("file_id") and ((r["source"]["file_id"], r["source"].get("sheet_name"))) for r in involved}
+            rows = sorted({(r.get("source") or {}).get("row_number") for r in involved} - {None})
+            if len(places) == 1 and None not in places and len(rows) == len(involved):
+                # Rows of one worksheet alike except for the counts: separate entries or a typing mistake? Both
+                # still count; a person confirms. The rule name stays same_field so decision keys are unchanged.
+                kind, message = "row", t("conflict.same_sheet_rows", rows="、".join(str(n) for n in rows), field=fields_text, subject=subject)
+            else:
+                kind, message = "value", t("conflict.same_field", field=fields_text, subject=subject)
+            out.append({"kind": kind, "rule": "same_field", "field": differing[0], "fields": differing, "legacy_keys": legacy,
+                        "message": message, "items": items})
     # Clues versus records: attendance, hours and dates of this activity.
     outputs = [r for r in _active(activity) if r["category"] == "outputs"]
     attendance = sum(_number(r["fields"].get("participant_count")) or 0 for r in outputs) if any(
@@ -247,21 +305,93 @@ def compute(db, activity):
     clues = activity["clues"] if "clues" in activity else load_clues(db, activity["id"])
     overrides = [json.loads(r['payload_json']) for r in db.execute('SELECT payload_json FROM conflict_overrides WHERE activity_id=?',(activity['id'],))]
     rejected = {i['ref']['clue_id'] for o in overrides for i in o['conflict']['items'] if i['ref'].get('clue_id')}
-    clues = [c for c in clues if c['id'] not in rejected]
+    # Unverified clues (value only from the model's reading of the wording) are shown for review, never compared.
+    clues = [c for c in clues if c['id'] not in rejected and c.get('verified', 1)]
     found = _value_conflicts(activity, clues) + _logic_conflicts(activity, clues) + _name_conflicts(activity, clues)
     decisions = {row["conflict_key"]: dict(row) for row in db.execute("SELECT * FROM conflict_decisions WHERE activity_id=?", (activity["id"],))}
     for conflict in found:
         refs = [json.dumps(i["ref"], sort_keys=True) + "=" + i["value"] for i in conflict["items"]]
         conflict["key"] = _key(conflict["rule"], refs)
-        decision = decisions.get(conflict["key"])
+        decision = decisions.get(conflict["key"]) or _legacy_decision(conflict, decisions)
         conflict["decision"] = {"decision": decision["decision"], "choice": decision["choice"], "note": decision["note"],
                                 "updated_at": decision["updated_at"]} if decision else None
         conflict["open"] = conflict["kind"] != "approx" and not decision
+    found = _merge_shared(found, decisions)
     for override in overrides:
         saved = override['conflict']
         saved.update(open=False,decision={**override['decision'],'updated_at':override['timestamp']})
         if not any(c['key']==saved['key'] for c in found):found.append(saved)
     return found
+
+
+def _legacy_decision(conflict, decisions):
+    """Decisions made before same_field cards were merged per row: reused when every old card agreed."""
+    old = [decisions.get(k) for k in conflict.get("legacy_keys") or []]
+    if not old or None in old or len({(d["decision"], d["choice"], d["note"]) for d in old}) != 1:
+        return None
+    if old[0]["decision"] == "adopt":
+        return None   # an adopted choice indexed the old card's items; ask again rather than guess
+    return old[0]
+
+
+def _merge_shared(found, decisions):
+    """One card per item: conflicts about the same field that share a value (e.g. the 76 from a recording compared
+    with the records' total and with the questionnaire responses) are shown together. Earlier decisions on the separate
+    cards are kept: when every part was decided, the merged card shows them all."""
+    mergeable = [c for c in found if c["kind"] in ("value", "logic", "row")]
+    parent = {id(c): id(c) for c in mergeable}
+
+    def root(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]; x = parent[x]
+        return x
+    owner = {}
+    for c in mergeable:
+        for item in c["items"]:
+            ref = (c["field"], json.dumps(item["ref"], sort_keys=True), item["value"])   # the same value of the same item
+            if ref in owner:
+                parent[root(id(c))] = root(owner[ref])
+            else:
+                owner[ref] = id(c)
+    groups = {}
+    for c in mergeable:
+        groups.setdefault(root(id(c)), []).append(c)
+    merged_ids, out = set(), []
+    for c in found:
+        group = groups.get(root(id(c))) if id(c) in parent else None
+        if not group or len(group) < 2:
+            out.append(c); continue
+        if id(c) in merged_ids:
+            continue
+        merged_ids.update(id(x) for x in group)
+        items, seen = [], {}
+        for part in group:
+            for item in part["items"]:
+                ref = json.dumps(item["ref"], sort_keys=True)
+                if ref not in seen:
+                    seen[ref] = len(items); items.append(item)
+        parts = [x["key"] for x in group]
+        legacy = [k for x in group for k in [x["key"]] + (x.get("legacy_keys") or [])]
+        merged = {"kind": "value" if any(x["kind"] == "value" for x in group) else group[0]["kind"], "rule": "merged",
+                  "field": c["field"], "fields": sorted({f for x in group for f in (x.get("fields") or [x["field"]])}),
+                  "message": " ".join(dict.fromkeys(x["message"] for x in group)), "items": items,
+                  "key": _key("merged", parts), "legacy_keys": legacy}
+        decision = decisions.get(merged["key"])
+        if decision:
+            merged["decision"] = {"decision": decision["decision"], "choice": decision["choice"], "note": decision["note"],
+                                  "updated_at": decision["updated_at"]}
+        elif all(x["decision"] for x in group):
+            # Keep what was decided on each separate card: every value adopted there is adopted here.
+            adopted = sorted({seen[json.dumps(x["items"][x["decision"]["choice"]]["ref"], sort_keys=True)]
+                              for x in group if x["decision"]["decision"] == "adopt"})
+            notes = "；".join(dict.fromkeys(x["decision"]["note"] for x in group if x["decision"]["note"]))
+            merged["decision"] = {"decision": "adopt" if adopted else "both", "choice": adopted[0] if adopted else None,
+                                  "choices": adopted, "note": notes, "updated_at": max(x["decision"]["updated_at"] for x in group)}
+        else:
+            merged["decision"] = None
+        merged["open"] = not merged["decision"]
+        out.append(merged)
+    return out
 
 
 def dispatch(db, method, path, body, api):
@@ -283,7 +413,8 @@ def dispatch(db, method, path, body, api):
                          "values": [i["value"] for i in known[key]["items"]],
                          "changes": [{"field": "decision", "before": previous, "after": after}]}, entity="conflict", label=known[key]["message"])
     if decision is None:
-        db.execute("DELETE FROM conflict_decisions WHERE activity_id=? AND conflict_key=?", (activity["id"], key))
+        for old_key in [key] + (known[key].get("legacy_keys") or []):
+            db.execute("DELETE FROM conflict_decisions WHERE activity_id=? AND conflict_key=?", (activity["id"], old_key))
         log("conflict_undone", None)
         return api.get_activity(db, activity["id"])
     note = body.get("note") or ""
@@ -322,21 +453,24 @@ def resolve_counts(db,activity,conflict,body,api):
         api.record_event(db,activity['id'],key,'count_resolution_undone',{},entity='conflict',label=conflict['message'])
         return api.get_activity(db,activity['id'])
     if old or previous_count_decision(conflict):raise api.RequestError('count_fix.undo_first',409)
-    if conflict['field']!='participant_count':raise api.RequestError('conflict.err.invalid')
+    if 'participant_count' not in (conflict.get('fields') or [conflict['field']]):raise api.RequestError('conflict.err.invalid')
     note=api.clean_text(body.get('note',''),'basis',500,True)
     spec={'decision':decision,'note':note}
     if decision=='manual':
-        measure=body.get('measure');value=body.get('value')
-        if measure not in ('attendances','unique_people','session') or type(value) is not int or not 0<=value<=100000000:
+        from workspace import COUNT_KINDS, COUNT_REPEATS, COUNT_SPANS
+        kind=body.get('measure');repeat=body.get('repeat');span=body.get('span');value=body.get('value');approx=body.get('approx',False)
+        if (kind not in COUNT_KINDS or repeat not in COUNT_REPEATS or span not in COUNT_SPANS or type(approx) is not bool
+                or type(value) is not int or not 0<=value<=100000000):
             raise api.RequestError('count_fix.invalid')
         scope=api.clean_text(body.get('scope',''),'scope',160,True)
         date=api.clean_text(body.get('date',''),'date',10)
-        if measure=='session':
+        if span=='session':
             import datetime
             try:
                 if datetime.date.fromisoformat(date).isoformat()!=date:raise ValueError()
             except ValueError:raise api.RequestError('count_fix.date')
-        spec.update(measure=measure,value=value,scope=scope,date=date)
+        else:date=''
+        spec.update(measure=kind,repeat=repeat,span=span,approx=approx,value=value,scope=scope,date=date)
     originals=[]
     for rid in {i['ref']['record_id'] for i in conflict['items'] if i['ref'].get('record_id')}:
         row=db.execute('SELECT * FROM records WHERE id=? AND activity_id=?',(rid,activity['id'])).fetchone()
@@ -348,12 +482,13 @@ def resolve_counts(db,activity,conflict,body,api):
         api.record_event(db,activity['id'],original['id'],'count_not_adopted',{'basis':note},label=conflict['message'])
     saved={'conflict':conflict,'decision':spec,'originals':originals,'timestamp':api.now(),'record_id':None}
     if decision=='manual':
-        fields={'participant_group':scope,'activity_name':scope,'participant_count':value if measure!='unique_people' else None,
-                'unique_participant_count':value if measure=='unique_people' else None,
-                'activity_date':date if measure=='session' else None,'notes':note}
+        from workspace import count_field
+        target=count_field(kind,repeat)
+        fields={'participant_group':scope,'activity_name':scope,'notes':note,'activity_date':date or None,
+                **{k:(value if k==target else None) for k in ('participant_count','unique_participant_count','registration_count','response_count')}}
         rid=api.add_record(db,activity['id'],{'category':'outputs','title':str(t('count_fix.title',scope=scope))[:180],
             'fields':fields,'source':{'kind':'manual_count','label':str(t('count_fix.source')),'activity_name':scope,
-                                    'activity_date':date if measure=='session' else None,'measure':measure,'conflict_key':key,'basis':note}})
+                                    'activity_date':date or None,'measure':kind,'repeat':repeat,'span':span,'approx':approx,'conflict_key':key,'basis':note}})
         row=db.execute('SELECT fields_json,source_json FROM records WHERE id=?',(rid,)).fetchone()
         saved.update(record_id=rid,correction_fields=row['fields_json'],correction_source=row['source_json'])
         spec['record_id']=rid

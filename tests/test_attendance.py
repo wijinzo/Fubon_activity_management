@@ -99,8 +99,36 @@ class AttendanceTests(unittest.TestCase):
             self.assertIn('data:image/png;base64,', str(model.call_args))
         with mock.patch('env_config.enabled', return_value=True), mock.patch.object(impact_ai, 'call_model', return_value=({'sessions': [], 'rows': []}, {}, 'synthetic')):
             result = self.call(self.url + '/process', 'POST', {'revision': 2, 'consent': True, 'overwrite': True})
-            self.assertTrue(result['status'].startswith('400'), result)
+            self.assertTrue(result['status'].startswith('422'), result)
+            self.assertEqual(result['json']['code'],'attendance.err.no_table')
         self.assertEqual(self.call(self.url + '/preparation')['json']['preparation']['revision'], 2)
+
+    def test_invalid_highlight_boxes_do_not_discard_attendance_content(self):
+        source=table();source['rows'][0]['cells'][0]['bbox']=[120,50,200,100]
+        source['rows'][1]['cells'][0]['bbox']=[.8,.4,.2,.6]
+        with mock.patch('env_config.enabled',return_value=True),mock.patch.object(impact_ai,'call_model',return_value=(source,{},'mock')):
+            response=self.call(self.url+'/process','POST',{'revision':1,'consent':True})
+        self.assertEqual(response['status'],'200 OK',response)
+        prep=response['json']['activity']['files'][0]['preparation'];parsed=prep['payload']['attendance_table']
+        self.assertEqual(prep['payload']['attendance_extraction']['omitted_boxes'],2)
+        self.assertEqual(parsed['rows'][0]['cells'][0]['bbox'],[])
+        self.assertEqual(attendance.summary(parsed)['participant_attendances'],attendance.summary(source)['participant_attendances'])
+        self.assertEqual(parsed['rows'][0]['name'],source['rows'][0]['name'])
+        self.assertFalse(parsed['columns_verified']);self.assertEqual(response['json']['activity']['records'],[])
+
+    def test_incomplete_model_cells_and_dates_report_page_and_position(self):
+        for broken in ('cells','date','state'):
+            source=table()
+            if broken=='cells':source['rows'][0]['cells']=source['rows'][0]['cells'][:1]
+            elif broken=='date':source['sessions'][0]['date']='8/4'
+            else:source['rows'][0]['cells'][0]['state']='absent'
+            with self.subTest(broken=broken),mock.patch('env_config.enabled',return_value=True),mock.patch.object(impact_ai,'call_model',return_value=(source,{},'mock')):
+                response=self.call(self.url+'/process','POST',{'revision':1,'consent':True})
+            self.assertTrue(response['status'].startswith('502'),response)
+            self.assertEqual(response['json']['code'],'attendance.err.recognition_page')
+            self.assertIn('第1頁',response['json']['error'])
+            self.assertNotIn('Synthetic Name',response['json']['error'])
+            self.assertEqual(self.call(self.url+'/preparation')['json']['preparation']['revision'],1)
 
     def test_recognition_requires_key_consent_revision_and_overwrite(self):
         with mock.patch('env_config.enabled', return_value=False):

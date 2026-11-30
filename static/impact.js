@@ -3,7 +3,7 @@
 // Maps hold catalog keys; text is looked up at render time because the language can change at runtime.
 const purposeLabels={photo:'imp.purpose.photo',audio:'imp.purpose.audio',document:'imp.purpose.document',attendance:'imp.purpose.attendance',survey:'imp.purpose.survey',excel:'imp.purpose.excel',evidence:'imp.purpose.evidence'};
 const purposeLabel=p=>purposeLabels[p]?t(purposeLabels[p]):p;
-const purposeAccept={photo:'.png,.jpg,.jpeg,.webp',audio:'.mp3,.wav,.m4a',document:'.pdf,.txt,.docx,.png,.jpg,.jpeg,.webp',attendance:'.pdf,.png,.jpg,.jpeg,.webp,.xlsx,.csv',survey:'.xlsx,.csv',excel:'.xlsx,.xls',evidence:'.png,.jpg,.jpeg,.webp,.mp3,.wav,.m4a,.mp4,.mov,.pdf,.txt,.docx,.csv,.xlsx,.xls'};
+const purposeAccept={photo:'.png,.jpg,.jpeg,.webp',audio:'.mp3,.wav,.m4a',document:'.pdf,.txt,.docx,.png,.jpg,.jpeg,.webp',attendance:'.pdf,.png,.jpg,.jpeg,.webp,.xlsx,.csv',survey:'.xlsx,.csv',excel:'.xlsx,.xls,.csv',evidence:'.png,.jpg,.jpeg,.webp,.mp3,.wav,.m4a,.mp4,.mov,.pdf,.txt,.docx,.csv,.xlsx,.xls'};
 const purposeOptions=selected=>Object.entries(purposeLabels).map(([key,text])=>`<option value="${key}" ${key===selected?'selected':''}>${t(text)}</option>`).join('');
 const processingLabels={awaiting_integration:'imp.processing.awaiting_integration',manual_ready:'imp.processing.manual_ready',not_requested:'imp.processing.not_requested'};
 const processingLabel=x=>processingLabels[x]?t(processingLabels[x]):x;
@@ -23,32 +23,80 @@ function questionnaireFileState(file){
   return {state:issues.length?'issues':'imported',issues};
 }
 function questionnaireFileBadge(file,state){
-  return state.state==='setup'?`<button type="button" class="badge amber" data-work="survey" data-id="${file.id}">${t('survey_status.setup')}</button>`:
+  return state.state==='setup'?`<button type="button" class="badge amber" data-work="survey" data-id="${file.id}" data-sheet="${esc(file.sheet_name||'')}">${t('survey_status.setup')}</button>`:
     state.state==='issues'?`<button type="button" class="badge amber" data-survey-file-issues="${file.id}">${t('survey_status.issues',{n:state.issues.length})}</button>`:
     `<span class="badge green">${t('survey_status.imported')}</span>`;
 }
 
 function preparationStatus(file){
+  if(file.worksheet_entry){
+    const entry=file.worksheet_entry;
+    if(entry.kind==='survey'){
+      const state=questionnaireFileState({...file,preparation:null,status:entry.status});
+      if(state)return questionnaireFileBadge(file,state);
+    }
+    return badge(entry.status);
+  }
   const survey=questionnaireFileState(file);if(survey)return questionnaireFileBadge(file,survey);
   const p=file.preparation;
   return p?`${badge(p.review_status)}<span class="subtext">${esc(processingLabel(p.processing_status))}</span>`:badge(file.status);
 }
+function uploadedFileUsage(file){
+  const sheetRecordIds=new Set(file.sheet_name?activity.records.filter(r=>r.source?.file_id===file.id&&r.source.sheet_name===file.sheet_name).map(r=>r.id):[]);
+  const citedSheet=c=>c.file_id===file.id&&(c.sheet_name===file.sheet_name||c.group?.column==='sheet:'+file.sheet_name||c.group?.column?.startsWith(file.sheet_name+':')||[...sheetRecordIds].some(id=>c.key==='record:'+id));
+  const records=activity.records.filter(r=>file.sheet_name?(sheetRecordIds.has(r.id)||(r.citations||[]).some(citedSheet)):r.source?.file_id===file.id||(r.evidence_ids||[]).includes(file.id)||(r.citations||[]).some(c=>c.file_id===file.id));
+  const fields=Object.entries(activity.field_sources||{}).filter(([key,source])=>source.file_id===file.id&&(!file.sheet_name||source.sheet_name===file.sheet_name)&&activity[key]===source.value).map(([key])=>key);
+  return {records,fields,impacts:records.filter(r=>r.category==='impact').length};
+}
+function uploadedFileUsageStatus(file){
+  const usage=uploadedFileUsage(file),lines=[];
+  if(usage.records.length)lines.push(t('upload_use.status_records',{n:usage.records.length})+(usage.impacts?` · ${t('upload_use.status_impacts',{n:usage.impacts})}`:''));
+  if(usage.fields.length)lines.push(t('upload_use.status_fields',{n:usage.fields.length}));
+  if(!lines.length)lines.push(t('upload_use.status_unused'));
+  return `<span class="subtext file-usage-status">${lines.map(esc).join('<br>')}</span>`;
+}
+function evidenceListStatus(file){
+  const entry=file.worksheet_entry,p=file.preparation,status=entry?.status||file.status;
+  const scoped=entry?{...file,preparation:null,status}:file;
+  const survey=questionnaireFileState(scoped);
+  const usage=uploadedFileUsage(file),pending=usage.records.some(r=>r.review_status==='pending_review');
+  let key='file_state.unprepared',tone='muted',action='';
+  if(status==='error'){key='file_state.failed';tone='attention';action='detail';}
+  else if((entry&&entry.mapping_status==='pending')||(!entry&&file.sheet_mapping?.pending)){
+    key=entry?.kind==='attendance'?'file_state.attendance':'file_state.mapping';tone='attention';action='edit';
+  }else if(survey?.state==='setup'||entry?.kind==='survey'&&status==='needs_setup'){
+    key='file_state.questionnaire';tone='attention';action='edit';
+  }else if(survey?.state==='issues'){
+    key='file_state.questionnaire_review';tone='attention';action='edit';
+  }else if(pending||p&&p.review_status==='pending_review'&&!['awaiting_integration','not_requested'].includes(p.processing_status)){
+    key='file_state.review';tone='attention';action=pending?'detail':'edit';
+  }else if(usage.records.length||usage.fields.length){key='file_state.used';tone='complete';}
+  else if(p?.review_status==='confirmed'||survey?.state==='imported'||['imported','confirmed'].includes(status)){
+    key='file_state.ready';tone='complete';
+  }
+  const text=`${tone==='attention'?'! ':tone==='complete'?'✓ ':''}${t(key)}${action?' →':''}`;
+  const classes=`file-list-status ${tone}`;
+  if(!action)return `<span class="${classes}">${esc(text)}</span>`;
+  const work=entry?(action==='edit'?'worksheet-edit':'worksheet-detail'):(action==='edit'?'file-edit':'evidence-detail');
+  return `<button type="button" class="${classes}" data-work="${work}" data-id="${file.id}"${entry?` data-sheet="${esc(file.sheet_name)}"`:''}>${esc(text)}</button>`;
+}
+
 const baseEvidencePanel=evidencePanel;
 evidencePanel=function(){
   const html=baseEvidencePanel();
   const container=document.createElement('div');container.innerHTML=html;
   container.firstElementChild.classList.add('evidence-workspace');
-  for(const button of container.querySelectorAll('[data-work="evidence-detail"]')){
-    const file=activity.files.find(f=>f.id===button.dataset.id), row=button.closest('tr'), purpose=file&&filePurpose(file);
-    if(file)row.cells[1].innerHTML=preparationStatus(file);
-    if(purpose){const meta=row.querySelector('.subtext');meta.textContent=`${purposeLabel(purpose)} · ${(file.size/1024).toFixed(1)} KB`;}
-    button.textContent=t('common.details');
+  for(const row of container.querySelectorAll('[data-evidence-file]')){
+    const original=activity.files.find(f=>f.id===row.dataset.evidenceFile),file=row.dataset.sheetName?worksheetFile(original,row.dataset.sheetName):original,purpose=file&&filePurpose(file);
+    if(file)row.cells[1].innerHTML=evidenceListStatus(file);
+    if(purpose){const meta=row.querySelector('.subtext');meta.textContent=file.sheet_name?((original.worksheets||[]).filter(s=>!s.deleted_at).length===1?file.sheet_name:file.name):`${purposeLabel(purpose)} · ${(file.size/1024).toFixed(1)} KB`;}
   }
   return container.innerHTML;
 };
 
 // Purpose of a file: its preparation, or the questionnaire flow for survey workbooks (which have no manual preparation).
 function filePurpose(file){
+  if(file.worksheet_entry)return ['survey','attendance'].includes(file.worksheet_entry.kind)?file.worksheet_entry.kind:'excel';
   if(file.preparation)return file.preparation.purpose;
   if(file.status==='needs_setup'||file.survey_stats?.length||activity.records.some(r=>r.source.file_id===file.id&&r.source.survey))return 'survey';
   return null;
@@ -75,7 +123,7 @@ evidenceDetail=function(file){
   const byCategory=Object.keys(definitions).map(c=>[c,imported.filter(r=>r.category===c).length]).filter(([,n])=>n);
   const preview=['png','jpg','jpeg','webp'].includes(ext)?`<img class="evidence-preview" src="${url}" alt="${esc(file.name)}">`:['mp4','mov'].includes(ext)?`<video class="evidence-preview" src="${url}" controls></video>`:['mp3','wav','m4a'].includes(ext)?`<audio src="${url}" controls></audio>`:'';
   const info=[[t('imp.detail.file_type'),label(file.kind)],[t('imp.detail.purpose'),purpose?purposeLabel(purpose):t('imp.detail.purpose_unspecified')],[t('imp.detail.size'),`${(file.size/1024).toFixed(1)} KB`],[t('imp.detail.uploaded'),fmtDateTime(file.created_at)],[t('imp.detail.imported_records'),byCategory.length?byCategory.map(([c,n])=>`${label(c)} ${n}`).join(' · '):t('common.none')],[t('imp.detail.linked_records'),String(records.length-imported.length)]];
-  openModal(file.name,`<div class="drawer-status">${preparationStatus(file)}<span>${esc(purpose?purposeLabel(purpose):label(file.kind))}</span></div>${sourceBar({file,name:file.name,meta:`${esc(purpose?purposeLabel(purpose):label(file.kind))} · ${(file.size/1024).toFixed(1)} KB`,workbook:true})}<div class="drawer-actions">${ext==='xlsx'?`<button class="btn small ${file.status==='needs_setup'?'primary':''}" data-work="survey" data-id="${file.id}">${t('imp.detail.questionnaire_setup')}</button>`:''}<button class="btn small" data-impact="prepare" data-id="${file.id}">${p?t('imp.detail.edit_prepared'):t('imp.detail.add_prepared')}</button><button class="btn small danger-text" data-impact="delete-file" data-id="${file.id}">${icon('trash')} ${t('common.delete')}</button></div>${preview?`<section class="drawer-section"><h3>${t('imp.detail.preview')}</h3>${preview}</section>`:''}<section class="drawer-section"><h3>${t('imp.detail.file_details')}</h3><dl class="info-grid">${info.map(([k,v])=>`<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></section><section class="drawer-section"><h3>${t('imp.detail.preparation')}</h3>${p?`<dl class="info-grid"><div><dt>${t('imp.detail.review_status')}</dt><dd>${badge(p.review_status)}</dd></div><div><dt>${t('imp.detail.processing')}</dt><dd>${esc(processingLabel(p.processing_status))}</dd></div><div><dt>${t('imp.detail.revision')}</dt><dd>${p.revision}</dd></div><div><dt>${t('imp.detail.updated')}</dt><dd>${esc(fmtDateTime(p.updated_at))}</dd></div>${p.attendance_summary&&p.payload.attendance_rows.length?`<div><dt>${t('imp.detail.attendance_rows')}</dt><dd>${t('imp.detail.attendance_summary',{present:p.attendance_summary.present,absent:p.attendance_summary.absent,review:p.attendance_summary.needs_review})}</dd></div>`:''}</dl>`:`<p class="muted">${purpose==='survey'?t('imp.detail.survey_note'):t('imp.detail.no_prepared')}</p>`}<p class="helper" data-note="extraction">${t('imp.detail.extraction_note')}</p></section><section class="drawer-section"><h3>${t('imp.detail.processing_details')}</h3>${file.warning?`<p class="upload-notice">${esc(file.warning)}</p>`:`<p class="muted">${t('imp.detail.no_warnings')}</p>`}</section>${statisticsSection(file)}<section class="drawer-section"><div class="section-head"><h3>${t('imp.detail.related_records')}</h3><button class="btn small" data-work="describe" data-id="${file.id}">${t('imp.detail.add_description')}</button></div>${records.map(r=>`<div class="evidence-record"><button class="cell-link" data-work="detail" data-id="${r.id}">${esc(r.title)}</button>${badge(r.review_status)}<small>${esc(label(r.category))}${r.source.file_id===file.id?` · ${t('imp.detail.imported_here')}`:` · ${t('imp.detail.linked_evidence')}`}</small></div>`).join('')||`<p class="muted">${t('imp.detail.no_related')}</p>`}</section>`);
+  openModal(file.name,`<div class="drawer-status">${preparationStatus(file)}<span>${esc(purpose?purposeLabel(purpose):label(file.kind))}</span></div>${sourceBar({file,name:file.name,meta:`${esc(purpose?purposeLabel(purpose):label(file.kind))} · ${(file.size/1024).toFixed(1)} KB`,workbook:true})}<div class="drawer-actions">${(file.worksheets||[]).filter(s=>!s.deleted_at).length>1?'':`<button class="btn small" data-impact="prepare" data-id="${file.id}">${p?t('imp.detail.edit_prepared'):t('imp.detail.add_prepared')}</button>`}<button class="btn small danger-text" data-impact="delete-file" data-id="${file.id}">${icon('trash')} ${t('common.delete')}</button></div>${preview?`<section class="drawer-section"><h3>${t('imp.detail.preview')}</h3>${preview}</section>`:''}<section class="drawer-section"><h3>${t((file.worksheets||[]).filter(s=>!s.deleted_at).length>1?'worksheet.source_details':'imp.detail.file_details')}</h3><dl class="info-grid">${info.map(([k,v])=>`<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></section><section class="drawer-section"><h3>${t('imp.detail.preparation')}</h3>${p?`<dl class="info-grid"><div><dt>${t('imp.detail.review_status')}</dt><dd>${badge(p.review_status)}</dd></div><div><dt>${t('imp.detail.processing')}</dt><dd>${esc(processingLabel(p.processing_status))}</dd></div><div><dt>${t('imp.detail.revision')}</dt><dd>${p.revision}</dd></div><div><dt>${t('imp.detail.updated')}</dt><dd>${esc(fmtDateTime(p.updated_at))}</dd></div>${p.attendance_summary&&p.payload.attendance_rows.length?`<div><dt>${t('imp.detail.attendance_rows')}</dt><dd>${t('imp.detail.attendance_summary',{present:p.attendance_summary.present,absent:p.attendance_summary.absent,review:p.attendance_summary.needs_review})}</dd></div>`:''}</dl>`:`<p class="muted">${purpose==='survey'?t('imp.detail.survey_note'):t('imp.detail.no_prepared')}</p>`}<p class="helper" data-note="extraction">${t('imp.detail.extraction_note')}</p></section><section class="drawer-section"><h3>${t('imp.detail.processing_details')}</h3>${file.warning?`<p class="upload-notice">${esc(file.warning)}</p>`:`<p class="muted">${t('imp.detail.no_warnings')}</p>`}</section>${statisticsSection(file)}<section class="drawer-section"><div class="section-head"><h3>${t('imp.detail.related_records')}</h3><button class="btn small" data-work="describe" data-id="${file.id}">${t('imp.detail.add_description')}</button></div>${records.map(r=>`<div class="evidence-record"><button class="cell-link" data-work="detail" data-id="${r.id}">${esc(r.title)}</button>${badge(r.review_status)}<small>${esc(label(r.category))}${r.source.file_id===file.id?` · ${t('imp.detail.imported_here')}`:` · ${t('imp.detail.linked_evidence')}`}</small></div>`).join('')||`<p class="muted">${t('imp.detail.no_related')}</p>`}</section>`);
   const surveyState=questionnaireFileState(file);
   if(surveyState&&surveyState.state!=='setup'){
     const section=`<section class="drawer-section survey-file-issues"><h3>${t(surveyState.issues.length?'survey_status.check_heading':'survey_status.imported')}</h3><p class="helper">${t('survey_status.separate')}</p>${surveyState.issues.map(issue=>`<div class="evidence-record"><p>${esc(issue.message)}</p>${issue.sheet?`<button type="button" class="btn small" data-work="raw-jump" data-id="${file.id}" data-sheet="${esc(issue.sheet)}" data-column="${issue.column}">${t('survey_status.view',{sheet:esc(issue.sheet)})}</button>`:''}</div>`).join('')}</section>`;
@@ -95,6 +143,28 @@ function sourcePreview(file){
   if(['mp3','wav','m4a'].includes(ext))return `<audio controls src="${url}" aria-label="${esc(file.name)}"></audio>`;
   return `<p class="helper">${t('imp.prep.open_original_hint')}</p>`;
 }
+function mountFilePurpose(file,purpose){
+  const title=$('#modal-title');if(!title)return;
+  const ext='.'+file.name.split('.').pop().toLowerCase();
+  const choices=Object.keys(purposeLabels).filter(k=>purposeAccept[k].split(',').includes(ext));
+  if(!choices.includes(purpose))choices.push(purpose);
+  title.textContent=purposeLabel(purpose);title.classList.add('purpose-title-label');
+  title.insertAdjacentHTML('afterend',`<select id="file-purpose-select" class="file-purpose-title" aria-label="${t('imp.prep.file_purpose')}">${choices.map(k=>`<option value="${k}" ${k===purpose?'selected':''}>${esc(purposeLabel(k))}</option>`).join('')}</select>`);
+  const old=$('#prep-purpose');if(old){old.hidden=true;old.disabled=true;modal.querySelector('label[for="prep-purpose"]')?.setAttribute('hidden','');}
+  $('#file-purpose-select').onchange=async e=>{
+    const next=e.target.value;if(next===purpose)return;
+    const busy=modal.querySelector('form[aria-busy="true"],#attendance-job:not([hidden]),button.is-loading');
+    if(busy){e.target.value=purpose;toast(t('purpose.wait'));return;}
+    if(!confirm(t(preparationDirty?'purpose.confirm_unsaved':'purpose.confirm'))){e.target.value=purpose;return;}
+    const controls=[...modal.querySelectorAll('button,input,select,textarea')].map(el=>[el,el.disabled]);controls.forEach(([el])=>el.disabled=true);
+    try{
+      const updated=await api(`/files/${file.id}/preparation-purpose`,'POST',{purpose:next,revision:file.preparation?.revision||0,confirmed:true});
+      activity=updated;preparationDirty=false;renderWorkspace();prepareFile(activity.files.find(f=>f.id===file.id));
+    }catch(error){e.target.value=purpose;toast(error.message);}
+    finally{controls.forEach(([el,disabled])=>el.disabled=disabled);}
+  };
+}
+
 function attendanceRow(row={name:'',signature:'unclear',name_unclear:false}){
   return `<tr data-attendance-row><td><input data-attendance-name aria-label="${t('imp.prep.participant_name')}" maxlength="160" value="${esc(row.name)}"><label class="inline-check"><input type="checkbox" data-name-unclear ${row.name_unclear?'checked':''}> ${t('imp.prep.unclear_name')}</label></td><td><select data-signature aria-label="${t('imp.prep.signature_state')}">${[['present','imp.prep.sig_present'],['blank','imp.prep.sig_blank'],['unclear','imp.prep.sig_unclear']].map(([v,k])=>`<option value="${v}" ${row.signature===v?'selected':''}>${t(k)}</option>`).join('')}</select></td><td data-attendance-state></td><td><button class="btn small" type="button" data-prep-remove aria-label="${t('imp.prep.remove_attendance')}">${icon('trash')}</button></td></tr>`;
 }
@@ -113,7 +183,7 @@ function prepareFile(file){
   const inferred=['png','jpg','jpeg','webp'].includes(ext)?'photo':['mp3','wav','m4a'].includes(ext)?'audio':['xlsx','xls'].includes(ext)?'excel':['mp4','mov'].includes(ext)?'evidence':'document';
   let purpose=p?.purpose||filePurpose(file)||inferred;
   const initial=p?.payload||{text:'',location:'',attendance_rows:[],survey_rows:[]};
-  openModal(t('imp.prep.title'),`<div class="preparation-grid"><aside><h3>${esc(file.name)}</h3>${sourcePreview(file)}<a class="btn" href="/api/files/${file.id}" target="_blank" rel="noopener">${t('common.download_original')}</a>${ext==='xlsx'?`<button class="btn" type="button" data-work="raw" data-id="${file.id}">${t('imp.prep.raw_mapping')}</button>`:''}<p class="helper">${t('imp.prep.human_note')}</p><button class="btn" type="button" data-impact="process" data-id="${file.id}">${t('imp.prep.check_processing')}</button><p id="process-message" class="helper" role="status"></p></aside><form id="preparation-form"><label for="prep-purpose">${t('imp.prep.file_purpose')}</label><select id="prep-purpose">${purposeOptions(purpose)}</select><div id="prepared-fields"></div><p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button type="button" class="btn" data-impact="prep-close">${t('common.cancel')}</button><button type="submit" class="btn">${t('imp.prep.save_review')}</button><button type="submit" class="btn primary" data-prep-confirm>${t('imp.prep.save_confirm')}</button></div></form></div>`);
+  openModal(t('imp.prep.title'),`<div class="preparation-grid"><aside><h3>${esc(file.name)}</h3>${sourcePreview(file)}${ext==='xlsx'?'':originalFileAction(file)}<a class="btn" href="/api/files/${file.id}" target="_blank" rel="noopener">${t('common.download_original')}</a>${ext==='xlsx'?`<button class="btn" type="button" data-work="raw" data-id="${file.id}">${t('imp.prep.raw_mapping')}</button>`:''}<p class="helper">${t('imp.prep.human_note')}</p><button class="btn" type="button" data-impact="process" data-id="${file.id}">${t('imp.prep.check_processing')}</button><p id="process-message" class="helper" role="status"></p></aside><form id="preparation-form"><label for="prep-purpose">${t('imp.prep.file_purpose')}</label><select id="prep-purpose">${purposeOptions(purpose)}</select><div id="prepared-fields"></div><p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button type="button" class="btn" data-impact="prep-close">${t('common.cancel')}</button><button type="submit" class="btn">${t('imp.prep.save_review')}</button><button type="submit" class="btn primary" data-prep-confirm>${t('imp.prep.save_confirm')}</button></div></form></div>`);
   modal.classList.add('preparation-dialog');
   const renderFields=data=>{
     $('#prepared-fields').innerHTML=`<label for="prep-text">${purpose==='audio'?t('imp.prep.transcript'):purpose==='photo'?t('imp.prep.description'):t('imp.prep.prepared_text')}</label><textarea id="prep-text" maxlength="50000" rows="7">${esc(data.text)}</textarea><label for="prep-location">${t('imp.prep.source_location')}</label><input id="prep-location" maxlength="300" value="${esc(data.location)}" placeholder="${t('imp.prep.location_placeholder')}">${purpose==='document'?`<p class="helper">${t('imp.prep.brief_note')}</p>`:''}${purpose==='attendance'?`<h3>${t('imp.detail.attendance_rows')}</h3><p class="helper">${t('imp.prep.attendance_help')}</p><p id="attendance-counts" class="attendance-counts" role="status"></p><div class="table-scroll"><table class="dense-table"><thead><tr><th>${t('imp.prep.col_name')}</th><th>${t('imp.prep.col_signature')}</th><th>${t('imp.prep.col_result')}</th><th>${t('imp.prep.col_action')}</th></tr></thead><tbody id="attendance-rows">${data.attendance_rows.map(attendanceRow).join('')}</tbody></table></div><button class="btn" type="button" id="add-attendance">${t('imp.prep.add_attendance')}</button>`:''}${purpose==='survey'?`<h3>${t('imp.prep.survey_heading')}</h3><p class="helper">${t('imp.prep.survey_help')}</p><div id="survey-rows">${data.survey_rows.map(surveyRow).join('')}</div><button class="btn" type="button" id="add-survey">${t('imp.prep.add_answer')}</button>`:''}`;
@@ -133,6 +203,7 @@ function prepareFile(file){
     const payload={text:$('#prep-text').value,location:$('#prep-location').value,attendance_rows:collectAttendance(),survey_rows:[...modal.querySelectorAll('[data-survey-row]')].map(row=>({question:row.querySelector('[data-question]').value,answer:row.querySelector('[data-answer]').value,response_ref:row.querySelector('[data-response-ref]').value}))};
     await formSubmit(e.target,async()=>{activity=await api(`/files/${file.id}/preparation`,'PATCH',{purpose,payload,revision:p?.revision||0,review_status:status});preparationDirty=false;modal.close();renderWorkspace();toast(status==='confirmed'?t('imp.prep.toast_confirmed'):t('imp.prep.toast_saved'));if(status==='confirmed')extractClues(file.id,true);});
   };
+  mountFilePurpose(file,purpose);
 }
 
 function activeImpactEditor(){return impactEditors.get(activity?.id);}
@@ -812,12 +883,20 @@ function clueValue(c){
   if(c.value!=null)return `${c.approx?t('clue.about'):''}${fmtNumber(c.value)} ${t(clueUnits[c.type])}`;
   return c.value_text;
 }
+// Why a clue needs checking (clues.py check_reason): value / year / measure:<word> / role:<word> / mode:<word>.
+function clueCheckNote(c){
+  const [reason,word='']=String(c.check_reason||(c.type==='date'?'year':'value')).split(':');
+  if(reason==='measure')return t('clue.check_measure',{word:esc(word),measure:esc(t(clueMeasures[c.measure]||clueTypes[c.type]))});
+  if(reason==='role')return t('clue.check_role',{word:esc(word),type:esc(t(clueTypes[c.type]))});
+  if(reason==='mode')return t('clue.check_mode',{word:esc(word)});
+  return t(reason==='year'?'clue.unverified_date':'clue.unverified_help',{span:esc(c.span||c.quote)});
+}
 function canExtractClues(file){const p=file?.preparation;return !!(activity.ai_enabled&&p?.review_status==='confirmed'&&!p.payload?.proposal_items&&!['survey','attendance'].includes(filePurpose(file)));}
 function clueSection(file){
   const list=(activity.clues||[]).filter(c=>c.file_id===file.id);
   if(!list.length&&!canExtractClues(file))return '';
   const item=c=>{const convertible=c.type==='participant_count'&&['attendance','online','registration'].includes(c.measure),made=c.adoption||(c.record_id&&activity.records.some(r=>r.id===c.record_id)?{kind:'record',id:c.record_id}:null);
-    return `<li><div class="clue-head"><span class="badge outline">${t(clueTypes[c.type])}${clueMeasures[c.measure]?` · ${t(clueMeasures[c.measure])}`:''}</span><strong>${esc(clueValue(c))}</strong></div><q>${esc(c.quote)}</q><small>${esc(c.location)}</small><div class="actions"><button type="button" class="btn small" data-clue="source" data-id="${c.id}">${t('clue.view_source')}</button>${made?`<span class="muted small">${t(made.kind==='record'?'clue.made_record':'clue.adopted_activity')}</span><button type="button" class="btn small" data-clue="destination" data-id="${c.id}">${t('clue.open_destination')}</button>`:`<button type="button" class="btn small primary" data-clue="adopt" data-id="${c.id}">${t(convertible?'clue.to_record':'clue.adopt')}</button>`}</div></li>`;};
+    return `<li><div class="clue-head"><span class="badge outline">${t(clueTypes[c.type])}${clueMeasures[c.measure]?` · ${t(clueMeasures[c.measure])}`:''}</span><strong>${esc(clueValue(c))}</strong>${c.verified===0?`<span class="badge amber">${t('clue.unverified')}</span>`:''}</div>${c.verified===0?`<p class="helper">${clueCheckNote(c)}</p>`:''}<q>${esc(c.quote)}</q><small>${esc(c.location)}</small><div class="actions"><button type="button" class="btn small" data-clue="source" data-id="${c.id}">${t('clue.view_source')}</button>${made?`<span class="muted small">${t(made.kind==='record'?'clue.made_record':'clue.adopted_activity')}</span><button type="button" class="btn small" data-clue="destination" data-id="${c.id}">${t('clue.open_destination')}</button>`:`<button type="button" class="btn small primary" data-clue="adopt" data-id="${c.id}">${t(convertible?'clue.to_record':'clue.adopt')}</button>`}</div></li>`;};
   return `<section class="drawer-section clue-section"><div class="section-head"><h3>${t('clue.title')}</h3>${canExtractClues(file)?`<button type="button" class="btn small" data-clue="extract" data-id="${file.id}">${list.length?t('clue.re_extract'):t('clue.extract')}</button>`:''}</div><p class="helper">${t('clue.help')}</p>${list.length?`<ul class="clue-list">${list.map(item).join('')}</ul>`:`<p class="muted">${t('clue.none')}</p>`}</section>`;
 }
 async function extractClues(fileId,quiet=false){
@@ -895,7 +974,7 @@ function adoptClueForm(clue){
     }else{
       preview=await api(`/clues/${clue.id}/preview`,'POST',body);
       if(!form.isConnected)return;
-      $('#clue-adopt-preview').innerHTML=`<h3>${esc(preview.title)}</h3>${preview.changes.length?`<dl class="info-grid">${preview.changes.map(c=>`<div><dt>${esc(label(c.field))}</dt><dd>${esc(c.before??'—')} → <strong>${esc(c.after)}</strong></dd></div>`).join('')}</dl>`:`<p>${t('clue.link_only_help')}</p>`}${clue.value==null&&clueUnits[clue.type]?`<p class="audio-next-note">${t('clue.range_help')}</p>`:''}<p class="helper">${t(preview.target==='activity'?'clue.activity_help':'clue.pending_help')}</p>`;
+      $('#clue-adopt-preview').innerHTML=`<h3>${esc(preview.title)}</h3>${preview.changes.length?`<dl class="info-grid">${preview.changes.map(c=>`<div><dt>${esc(label(c.field))}</dt><dd>${esc(c.before??'—')} → <strong>${esc(c.after)}</strong></dd></div>`).join('')}</dl>`:`<p>${t('clue.link_only_help')}</p>`}${clue.value==null&&clueUnits[clue.type]?`<p class="audio-next-note">${t('clue.range_help')}</p>`:''}${clue.verified===0?`<p class="audio-next-note">${clueCheckNote(clue)}</p>`:''}<p class="helper">${t(preview.target==='activity'?'clue.activity_help':'clue.pending_help')}</p>`;
       $('#clue-adopt-confirm').hidden=false;$('#clue-adopt-preview-button').hidden=true;
     }
     }catch(error){if(form.isConnected)form.querySelector('#form-error').textContent=error.message;else toast(error.message);}

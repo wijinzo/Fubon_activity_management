@@ -86,6 +86,45 @@ class PdfTests(unittest.TestCase):
         prep = next(f for f in result['json']['activity']['files'] if f['id']==self.file['id'])['preparation']
         self.assertEqual(prep['payload']['attendance_extraction']['skipped_pages'],[1])
 
+    def test_excel_attendance_recognition_does_not_change_pdf_schema_or_routing(self):
+        from test_survey import make_xlsx
+        path=server.DATA/'synthetic-attendance.xlsx'
+        make_xlsx(path,{'出席明細':[['姓名','出席狀態'],['Synthetic attendee','出席']]})
+        added=self.call(f'/api/activities/{self.aid}/files','POST',{'name':'synthetic-attendance.xlsx','purpose':'excel','content':base64.b64encode(path.read_bytes()).decode()})['json']
+        excel=next(f for f in added['files'] if f['name']=='synthetic-attendance.xlsx')
+        schemas=[]
+        def model(messages,schema,**kwargs):
+            schemas.append(schema['name'])
+            if schema['name']=='sheet_structure':
+                return {'sheets':[{'sheet':'出席明細','kind':'attendance','header_row':1,'columns':[{'column':'B','target':'attendance_status','reason':'Explicit attendance'}],'reason':'Individual attendance'}]}, {}, 'mock'
+            self.assertEqual(schema['name'],'attendance_table')
+            self.assertEqual(kwargs.get('model'),'gpt-4.1-mini')
+            return table(),{},'mock'
+        with mock.patch('env_config.enabled',return_value=True),mock.patch('env_config.get',side_effect=lambda key,default=None:default),mock.patch.object(attendance_pdf,'page_count',return_value=2),mock.patch.object(attendance_pdf,'render',side_effect=[b'pdf one',b'pdf two']),mock.patch.object(impact_ai,'call_model',side_effect=model):
+            proposed=self.call(f"/api/files/{excel['id']}/sheet-mapping/propose",'POST',{'sheets':['出席明細'],'confirm_send':True})
+            self.assertEqual(proposed['status'],'200 OK',proposed)
+            result=self.process()
+        self.assertEqual(result['status'],'200 OK',result)
+        self.assertEqual(schemas,['sheet_structure','attendance_table','attendance_table'])
+        prep=next(f for f in result['json']['activity']['files'] if f['id']==self.file['id'])['preparation']
+        self.assertEqual(prep['purpose'],'attendance');self.assertEqual(len(prep['payload']['attendance_table']['rows']),4)
+
+    def test_bad_second_page_keeps_saved_source_and_reports_exact_page(self):
+        broken=table();broken['rows'][0]['cells']=[]
+        with mock.patch('env_config.enabled',return_value=True),mock.patch.object(attendance_pdf,'page_count',return_value=2),mock.patch.object(attendance_pdf,'render',side_effect=[b'one',b'two']),mock.patch.object(impact_ai,'call_model',side_effect=[(table(),{},'mock'),(broken,{},'mock')]):
+            result=self.process()
+        self.assertTrue(result['status'].startswith('502'),result)
+        self.assertEqual(result['json']['code'],'attendance.err.recognition_page')
+        self.assertIn('第2頁',result['json']['error']);self.assertIn('第1列',result['json']['error']);self.assertIn('2格',result['json']['error'])
+        prep=self.call(self.url+'/preparation')['json']['preparation']
+        self.assertEqual(prep['revision'],1);self.assertNotIn('attendance_table',prep['payload'])
+
+    def test_repeated_same_page_session_names_report_ambiguity_without_merging(self):
+        repeated=table();repeated['sessions']=[{'label':'簽到','date':''},{'label':'簽到','date':''}]
+        with self.assertRaises(server.RequestError) as error:attendance.merge_pages([(3,repeated)],server)
+        self.assertEqual(error.exception.code,'attendance.err.duplicate_session')
+        self.assertIn('第3頁',str(error.exception));self.assertIn('第2個場次',str(error.exception))
+
     @unittest.skipUnless(shutil.which('pdfinfo') and shutil.which('pdftoppm'),'Poppler not installed')
     def test_real_pdf_render_preview_and_page_limits(self):
         with server.connect() as db:
@@ -111,4 +150,11 @@ class PdfTests(unittest.TestCase):
         tool.write_bytes(b'test executable path only')
         (server.DATA / 'tool_paths.json').write_text(json.dumps({'pdfinfo':str(tool)}),encoding='utf-8-sig')
         with mock.patch('env_config.get',return_value=None),mock.patch('shutil.which',return_value=None):
+            self.assertEqual(attendance_pdf._tool('pdfinfo',server),str(tool))
+        # Runtime updates can invalidate old package paths. Updating local settings must
+        # take effect without restarting the manually launched application.
+        (server.DATA / 'tool_paths.json').write_text(json.dumps({'pdfinfo':str(server.DATA/'removed-runtime'/'pdfinfo.exe')}),encoding='utf-8')
+        with mock.patch('env_config.get',return_value=None),mock.patch('shutil.which',return_value=None):
+            with self.assertRaises(server.RequestError):attendance_pdf._tool('pdfinfo',server)
+            (server.DATA / 'tool_paths.json').write_text(json.dumps({'pdfinfo':str(tool)}),encoding='utf-8')
             self.assertEqual(attendance_pdf._tool('pdfinfo',server),str(tool))

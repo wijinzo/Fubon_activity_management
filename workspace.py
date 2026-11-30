@@ -11,10 +11,49 @@ def present(value):
     return value is not None and value != ""
 
 
+# A reviewed count answers three questions: what was counted, how repeat visits count, and over what span.
+COUNT_KINDS = ("attended", "online", "registered", "responses")
+PARTICIPATION_KINDS = ("attended", "online")
+COUNT_REPEATS = ("each", "once")
+COUNT_SPANS = ("whole", "session")
+# Decisions saved before the three questions existed used one combined definition.
+LEGACY_COUNT_BASIS = {"attendances": ("attended", "each", "whole"), "unique_people": ("attended", "once", "whole"),
+                      "session": ("attended", "each", "session")}
+
+
+def count_basis(spec):
+    """(kind, repeat, span) of a manual count decision or its record source."""
+    spec = spec or {}
+    if spec.get("measure") in LEGACY_COUNT_BASIS:
+        return LEGACY_COUNT_BASIS[spec["measure"]]
+    return spec.get("measure"), spec.get("repeat"), spec.get("span")
+
+
+def count_field(kind, repeat):
+    """Only attendance (in person or online) counted per visit adds to participant attendances."""
+    if kind == "registered":
+        return "registration_count"
+    if kind == "responses":
+        return "response_count"
+    return "unique_participant_count" if repeat == "once" else "participant_count"
+
+
+def count_report_line(record, lang=None):
+    """One report sentence for a confirmed manual count, naming what was counted."""
+    source, fields = record.get("source") or {}, record["fields"]
+    kind, repeat, span = count_basis(source)
+    date = fields.get("activity_date") if span == "session" else None
+    return str(t("count_fix.report_line", lang, scope=source.get("activity_name") or record.get("title", ""),
+                 date=f"（{date}）" if date else "", approx=t("count_fix.approx", lang) if source.get("approx") else "",
+                 value=fields.get(count_field(kind, repeat)), unit=t(f"count_unit.{kind}.{repeat}", lang),
+                 basis=fields.get("notes") or ""))
+
+
 def suggested_fields(record):
     fields = record["fields"]
     if record.get('source',{}).get('kind')=='manual_count':
-        return ['participant_group','notes','unique_participant_count' if record['source'].get('measure')=='unique_people' else 'participant_count']+(['activity_date'] if record['source'].get('measure')=='session' else [])
+        kind, repeat, span = count_basis(record['source'])
+        return ['participant_group','notes',count_field(kind, repeat)]+(['activity_date'] if span=='session' else [])
     return {
         "stakeholders": ["participant_group", "organization_name"],
         "inputs": (["resource_item", "resource_quantity", "resource_unit"]
@@ -66,7 +105,9 @@ def enrich_activity(activity):
     active = [r for r in records if r["review_status"] != "excluded"]
     confirmed = [r for r in active if r["review_status"] == "confirmed" and r["category"] in REPORT_CATEGORIES]
     def metric(category, key, selected=None):
-        values = [r["fields"].get(key) for r in (confirmed if selected is None else selected) if r["category"] == category]
+        # An approximate reviewed count is reported on its own line, never summed with exact counts.
+        values = [r["fields"].get(key) for r in (confirmed if selected is None else selected) if r["category"] == category
+                  and not (r.get("source", {}).get("kind") == "manual_count" and r["source"].get("approx"))]
         numbers = [v for v in values if type(v) in (int, float)]
         return sum(numbers) if numbers else None
     populated = sum(present(r["fields"].get(k)) for r in active for k in suggested_fields(r))
@@ -82,6 +123,10 @@ def enrich_activity(activity):
         "participant_attendances": metric("outputs", "participant_count"),
         "reviewed_unique_counts": [{"scope":r['source'].get('activity_name'),"value":r['fields']['unique_participant_count']}
             for r in confirmed if r.get('source',{}).get('kind')=='manual_count' and type(r['fields'].get('unique_participant_count')) is int],
+        # Registrations and questionnaire responses are kept apart; they are not participation.
+        "reviewed_other_counts": [{"scope":r['source'].get('activity_name'),"kind":count_basis(r['source'])[0],
+                                   "value":r['fields'].get(count_field(*count_basis(r['source'])[:2]))}
+            for r in confirmed if r.get('source',{}).get('kind')=='manual_count' and count_basis(r['source'])[0] in ('registered','responses')],
         "personnel_hours": metric("inputs", "total_person_hours"),
         "recorded_participant_attendances": metric("outputs", "participant_count", active),
         "recorded_personnel_hours": metric("inputs", "total_person_hours", active),

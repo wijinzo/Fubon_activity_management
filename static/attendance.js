@@ -11,7 +11,7 @@ prepareFile=function(file){
   const image=/\.(png|jpe?g|webp)$/i.test(file.name),pdf=/\.pdf$/i.test(file.name),visual=image||pdf;
   let pageCount=data.attendance_extraction?.page_count||1;
   const pageUrl=n=>pdf?`/api/files/${file.id}/attendance-pages/${n}`:`/api/files/${file.id}/content`;
-  openModal(t('att.title'),`<div id="attendance-job" class="attendance-job" role="status" aria-live="polite" hidden><strong>${t('att.processing')}</strong><progress aria-label="${t('att.processing')}"></progress><span id="attendance-job-time"></span></div><div class="attendance-workspace"><aside><h3>${esc(file.name)}</h3>${pdf?`<label for="attendance-page">${t('att.pdf_page')}</label><select id="attendance-page"></select><p class="helper">${t('att.pdf_help')}</p>`:''}${visual?`<div class="attendance-image-scroll"><div id="attendance-preview-status" class="attendance-preview-status" role="status"><progress aria-label="${t('att.preview_loading')}"></progress><span>${t('att.preview_loading')}</span></div><div class="attendance-image"><img id="attendance-preview" hidden alt="${esc(file.name)}"><span id="attendance-highlight" hidden></span></div></div>`:sourcePreview(file)}<a class="btn" href="/api/files/${file.id}" target="_blank" rel="noopener">${t('common.open_original')}</a><p class="helper">${t(visual?'att.send_notice':'att.image_only')}</p><button type="button" class="btn" id="attendance-recognize" ${visual?'':'disabled'}>${t('att.recognize')}</button><p id="attendance-message" role="status" aria-live="polite"></p></aside><form id="attendance-form"><p class="helper">${t('att.intro')}</p><section id="attendance-summary" aria-live="polite"></section><details class="attendance-settings" open><summary>${t('att.sessions')}</summary><div id="attendance-sessions"></div><button type="button" class="btn small" id="attendance-add-session">${t('att.add_session')}</button><p class="helper">${t('att.date_help')}</p></details><label class="inline-check"><input type="checkbox" id="attendance-columns" ${table.columns_verified?'checked':''}>${t('att.columns_verified')}</label><details class="attendance-settings" ${table.rows.length?'':'open'}><summary>${t('att.review_rows')}</summary><label class="inline-check"><input type="checkbox" id="attendance-only-unclear">${t('att.only_unclear')}</label><div class="table-scroll"><table class="dense-table attendance-grid"><thead id="attendance-head"></thead><tbody id="attendance-body"></tbody></table></div><button type="button" class="btn small" id="attendance-add-row">${t('att.add_row')}</button><p class="helper">${t('att.identity_help')}</p><label class="inline-check"><input type="checkbox" id="attendance-identities" ${table.identities_verified?'checked':''}>${t('att.identities_verified')}</label></details><p class="helper">${t('att.output_help')}</p><p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button type="button" class="btn" data-impact="prep-close">${t('common.cancel')}</button><button type="submit" class="btn">${t('att.save')}</button><button type="submit" class="btn primary" data-attendance-export>${t('att.create')}</button></div></form></div>`);
+  openModal(t('att.title'),`<div id="attendance-job" class="attendance-job" role="status" aria-live="polite" hidden><strong>${t('att.processing')}</strong><progress aria-label="${t('att.processing')}"></progress><span id="attendance-job-time"></span></div><div class="attendance-workspace"><aside><h3>${esc(file.name)}</h3>${pdf?`<label for="attendance-page">${t('att.pdf_page')}</label><select id="attendance-page"></select><p class="helper">${t('att.pdf_help')}</p>`:''}${visual?`<div class="attendance-image-scroll"><div id="attendance-preview-status" class="attendance-preview-status" role="status"><progress aria-label="${t('att.preview_loading')}"></progress><span>${t('att.preview_loading')}</span></div><div class="attendance-image"><img id="attendance-preview" hidden alt="${esc(file.name)}"><span id="attendance-highlight" hidden></span></div></div>`:sourcePreview(file)}${originalFileAction(file)}<p class="helper">${t(visual?'att.send_notice':'att.image_only')}</p><button type="button" class="btn" id="attendance-recognize" ${visual?'':'disabled'}>${t('att.recognize')}</button><p id="attendance-message" role="status" aria-live="polite"></p></aside><form id="attendance-form"><p class="helper">${t('att.intro')}</p><section id="attendance-summary" aria-live="polite"></section><details class="attendance-settings" open><summary>${t('att.sessions')}</summary><div id="attendance-sessions"></div><button type="button" class="btn small" id="attendance-add-session">${t('att.add_session')}</button><p class="helper">${t('att.date_help')}</p></details><label class="inline-check"><input type="checkbox" id="attendance-columns" ${table.columns_verified?'checked':''}>${t('att.columns_verified')}</label><details class="attendance-settings" ${table.rows.length?'':'open'}><summary>${t('att.review_rows')}</summary><label class="inline-check"><input type="checkbox" id="attendance-only-unclear">${t('att.only_unclear')}</label><div class="table-scroll"><table class="dense-table attendance-grid"><thead id="attendance-head"></thead><tbody id="attendance-body"></tbody></table></div><button type="button" class="btn small" id="attendance-add-row">${t('att.add_row')}</button><p class="helper">${t('att.identity_help')}</p><label class="inline-check"><input type="checkbox" id="attendance-identities" ${table.identities_verified?'checked':''}>${t('att.identities_verified')}</label></details><p class="helper">${t('att.output_help')}</p><p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button type="button" class="btn" data-impact="prep-close">${t('common.cancel')}</button><button type="submit" class="btn">${t('att.save')}</button><button type="submit" class="btn primary" data-attendance-export>${t('att.create')}</button></div></form></div>`);
   modal.classList.add('preparation-dialog');preparationDirty=false;
   const preview=$('#attendance-preview'),previewStatus=$('#attendance-preview-status');
   const loadPage=page=>{
@@ -35,6 +35,10 @@ prepareFile=function(file){
     if(extraction){
       message.textContent=t('att.pdf_result',{n:extraction.page_count,skipped:(extraction.skipped_pages||[]).join(', ')||'—',duplicates:(extraction.duplicate_pages||[]).map(d=>`${d.page}→${d.duplicate_of}`).join(', ')||'—'});
     }
+  }
+  if(data.attendance_extraction?.omitted_boxes){
+    const note=t('att.boxes_omitted',{n:data.attendance_extraction.omitted_boxes});
+    $('#attendance-message').textContent=[$('#attendance-message').textContent,note].filter(Boolean).join(' ');
   }
   const stateOptions=s=>[['present','att.marked'],['blank','att.blank'],['unclear','att.unclear'],['not_applicable','att.not_applicable']].map(([value,key])=>`<option value="${value}" ${s===value?'selected':''}>${t(key)}</option>`).join('');
   const input=(r,key,i)=>`<input data-att-row="${i}" data-att-key="${key}" aria-label="${esc(t('att.'+key))}" maxlength="160" value="${esc(r[key])}">`;
@@ -99,7 +103,7 @@ prepareFile=function(file){
       const result=await api(`/files/${file.id}/process`,'POST',{revision,consent:true,overwrite:true});
       if(!result.available){message.textContent=result.message;return;}
       activity=result.activity;renderWorkspace();
-      if(modal.open&&modal.contains(form)){prepareFile(activity.files.find(f=>f.id===file.id));$('#attendance-message').textContent=result.message;}
+      if(modal.open&&modal.contains(form)){prepareFile(activity.files.find(f=>f.id===file.id));const current=$('#attendance-message');current.textContent=[result.message,current.textContent].filter(Boolean).join(' ');}
       else toast(result.message);
     }catch(error){message.textContent=error.message;message.setAttribute('role','alert');}
     finally{
@@ -120,13 +124,14 @@ prepareFile=function(file){
     });
   };
   render();
+  mountFilePurpose(file,'attendance');
 };
 const attendanceBaseDetail=evidenceDetail;
 evidenceDetail=function(file){
   attendanceBaseDetail(file);
   if(filePurpose(file)!=='attendance')return;
   const stats=file.preparation?.participation_summary;
-  const button=modal.querySelector('[data-impact="prepare"]');if(button)button.textContent=t('att.title');
+  const button=modal.querySelector('[data-impact="prepare"]');if(button)button.textContent=t('common.edit');
   if(!stats)return;
   modal.querySelector('.drawer-status').insertAdjacentHTML('afterend',`<section class="attendance-total"><strong>${t('att.total',{n:stats.participant_attendances})}</strong><span>${stats.unique_participants===null?t('att.unique_unknown'):t('att.unique',{n:stats.unique_participants})}</span>${stats.needs_review?`<span>${t('att.pending',{n:stats.needs_review})}</span>`:''}</section>`);
 };

@@ -3,6 +3,7 @@
 const workspaceTabs = ['overview','data','evidence','impact','review','report'];
 let workspacePage = 'overview', workspaceActivityId = null;
 let dataQuery = '', dataStatus = 'active', dataSort = 'source', dataView = 'table', dataGroup = 'default', dataPage = 0;
+const collapsedWorkbooks=new Set();
 let reviewQueue = 'pending', evidenceQuery = '', listStatus = 'all', listProject = 'all', currentProject = null;
 let overviewScope = 'all', lastRoutedHash = '';
 let archiveSelectionMode=false,archiveBusy=false,archiveVisibleIds=[];
@@ -17,13 +18,13 @@ const rawSelected = new Set();
 const fmt = value => present(value) ? (typeof value==='number' ? fmtNumber(value) : esc(value)) : `<span class="null-value">${t('common.null')}</span>`;
 const nativeOpenModal = openModal;
 openModal = (title,content) => {
-  modal.classList.remove('detail-drawer','raw-dialog');
+  modal.classList.remove('detail-drawer','raw-dialog','map-dialog');
   delete modal.dataset.recordId;delete modal.dataset.recordView;delete modal.dataset.recordField;
   nativeOpenModal(title,content);
   modal.scrollTop=0;
 };
 const nativeBadge = badge;
-badge = status => {const cls={excluded:'outline',saved:'green',no_records:'amber',needs_setup:'amber'}[status];return cls?`<span class="badge ${cls}">${label(status)}</span>`:nativeBadge(status);};
+badge = status => {const cls={excluded:'outline',saved:'green',no_records:'amber',needs_setup:'amber',needs_mapping:'amber'}[status];return cls?`<span class="badge ${cls}">${label(status)}</span>`:nativeBadge(status);};
 
 activityForm = async function(edit=false,projectId='') {
   const a=edit?activity:{project_id:projectId}, projectList=await api('/projects');
@@ -215,32 +216,45 @@ function barChart(records,groupKey,valueKey) {
 }
 // Data conflicts (server: conflicts.py). Values are shown side by side with their sources; a person adopts one,
 // edits the data, or says both are right with a note. Every decision can be undone.
-const conflictKinds={value:'conflict.kind.value',logic:'conflict.kind.logic',name:'conflict.kind.name',approx:'conflict.kind.approx'};
+const conflictKinds={value:'conflict.kind.value',logic:'conflict.kind.logic',name:'conflict.kind.name',approx:'conflict.kind.approx',row:'conflict.kind.row'};
 function conflictItem(c,item,i){
-  const record=item.ref.record_id?activity.records.find(r=>r.id===item.ref.record_id):null,adopted=c.decision?.decision==='adopt'&&c.decision.choice===i,dropped=['reject','manual'].includes(c.decision?.decision)||c.decision?.decision==='adopt'&&c.decision.choice!==i;
+  const record=item.ref.record_id?activity.records.find(r=>r.id===item.ref.record_id):null,adopted=c.decision?.decision==='adopt'&&(c.decision.choices||[c.decision.choice]).includes(i),dropped=['reject','manual'].includes(c.decision?.decision)||c.decision?.decision==='adopt'&&!adopted;
   const view=record?`<button type="button" class="btn small" data-work="detail" data-id="${record.id}">${t('conflict.view_source')}</button>`:item.file_id?`<button type="button" class="btn small" data-work="evidence-detail" data-id="${item.file_id}">${t('conflict.view_source')}</button>`:'';
   return `<div class="conflict-item ${adopted?'adopted':''} ${dropped?'dropped':''}"><div class="conflict-value">${esc(item.value||'—')}${item.approx?`<span class="badge outline">${t('conflict.approximate')}</span>`:''}${adopted?`<span class="badge green">${t('conflict.adopted')}</span>`:''}${dropped?`<span class="badge">${t('conflict.not_adopted')}</span>`:''}</div><div class="conflict-src"><strong>${esc(item.ref.clue_id?t('conflict.from_clue'):item.title)}</strong>${item.location?`<span>${esc(item.location)}</span>`:''}${item.quote?`<q>${esc(item.quote)}</q>`:''}</div><div class="actions">${view}${c.open?`<button type="button" class="btn small" data-conflict-adopt="${c.key}" data-choice="${i}">${t('conflict.adopt')}</button>`:''}${record&&c.kind!=='approx'?`<button type="button" class="btn small" data-action="edit-record" data-id="${record.id}">${t('conflict.edit_data')}</button>`:''}</div></div>`;
 }
+// Count-correction questions: [option label, help shown after choosing]. Keys are written out for the catalog check.
+const COUNT_CHOICES={
+  measure:{attended:['count_fix.measure.attended','count_fix.measure.attended.help'],online:['count_fix.measure.online','count_fix.measure.online.help'],
+    registered:['count_fix.measure.registered','count_fix.measure.registered.help'],responses:['count_fix.measure.responses','count_fix.measure.responses.help']},
+  repeat:{each:['count_fix.repeat.each','count_fix.repeat.each.help'],once:['count_fix.repeat.once','count_fix.repeat.once.help']},
+  span:{whole:['count_fix.span.whole','count_fix.span.whole.help'],session:['count_fix.span.session','count_fix.span.session.help']}};
+const COUNT_UNITS={attended:{each:'count_unit.attended.each',once:'count_unit.attended.once'},online:{each:'count_unit.online.each',once:'count_unit.online.once'},
+  registered:{each:'count_unit.registered.each',once:'count_unit.registered.once'},responses:{each:'count_unit.responses.each',once:'count_unit.responses.once'}};
+// Decisions saved before the three questions existed.
+const COUNT_LEGACY={attendances:['attended','each'],unique_people:['attended','once'],session:['attended','each']};
+const countSummary=d=>{const [kind,repeat]=COUNT_LEGACY[d.measure]||[d.measure,d.repeat];return `${d.approx?t('count_fix.approx_short'):''}${d.value} ${t(COUNT_UNITS[kind]?.[repeat]||'count_fix.manual')}`;};
+const countChoice=name=>`<select name="${name}" required><option value="">${t('count_fix.choose')}</option>${Object.entries(COUNT_CHOICES[name]).map(([v,[label]])=>`<option value="${v}">${t(label)}</option>`).join('')}</select><span class="helper" data-help="${name}"></span>`;
 function conflictCard(c){
   const d=c.decision;
-  const footer=c.kind==='approx'&&!['manual','reject'].includes(d?.decision)?`<p class="helper">${t('conflict.approx_help')}</p>`:c.open?`<div class="conflict-both"><input type="text" maxlength="500" data-conflict-note="${c.key}" placeholder="${t('conflict.note_placeholder')}" aria-label="${t('conflict.note_placeholder')}"><button type="button" class="btn small" data-conflict-both="${c.key}">${t('conflict.both_right')}</button></div>`
-    :`<div class="conflict-decided">${d.decision==='both'?`<span class="badge green">${t('conflict.both_right')}</span><input type="text" maxlength="500" data-conflict-note="${c.key}" value="${esc(d.note||'')}" aria-label="${t('conflict.note_placeholder')}"><button type="button" class="btn small" data-conflict-both="${c.key}">${t('conflict.update_note')}</button>`:`<span class="muted">${t('conflict.decided_at',{time:esc(fmtDateTime(d.updated_at))})}</span>`}<button type="button" class="btn small" data-conflict-undo="${c.key}">${t('conflict.undo')}</button></div>`;
-  const correction=['reject','manual'].includes(d?.decision)?`<div class="upload-notice"><strong>${t(d.decision==='manual'?'count_fix.manual':'count_fix.reject')}</strong>${d.decision==='manual'?`<p>${esc(d.scope)} · ${d.value} ${t(d.measure==='unique_people'?'count_fix.people':'count_fix.times')} ${esc(d.date||'')}</p><button type="button" class="btn small" data-work="detail" data-id="${d.record_id}">${t('count_fix.review_record')}</button>`:''}<p>${esc(d.note)}</p></div>`:'';
-  const fix=c.field==='participant_count'&&!['reject','manual'].includes(d?.decision)?`<button type="button" class="btn small" data-count-fix="${c.key}">${t('count_fix.button')}</button>`:'';
-  return `<article class="conflict-card ${c.open?'open':'closed'} kind-${c.kind}"><header><span class="badge ${c.open?'amber':''}">${t(conflictKinds[c.kind])}</span><strong>${esc(c.message)}</strong></header><div class="conflict-items">${c.items.map((item,i)=>conflictItem(c,item,i)).join('')}</div>${correction}${footer}${fix}</article>`;
+  const fix=(c.fields||[c.field]).includes('participant_count')&&!['reject','manual'].includes(d?.decision)?`<button type="button" class="btn small" data-count-fix="${c.key}">${t('count_fix.button')}</button>`:'';
+  const footer=c.kind==='approx'&&!['manual','reject'].includes(d?.decision)?`<p class="helper">${t('conflict.approx_help')}</p>${fix?`<div class="conflict-both">${fix}</div>`:''}`:c.open?`<div class="conflict-both"><input type="text" maxlength="500" data-conflict-note="${c.key}" placeholder="${t('conflict.note_placeholder')}" aria-label="${t('conflict.note_placeholder')}"><button type="button" class="btn small" data-conflict-both="${c.key}">${t('conflict.both_right')}</button>${fix}</div>`
+    :`<div class="conflict-decided">${d.decision==='both'?`<span class="badge green">${t('conflict.both_right')}</span><input type="text" maxlength="500" data-conflict-note="${c.key}" value="${esc(d.note||'')}" aria-label="${t('conflict.note_placeholder')}"><button type="button" class="btn small" data-conflict-both="${c.key}">${t('conflict.update_note')}</button>`:`<span class="muted">${t('conflict.decided_at',{time:esc(fmtDateTime(d.updated_at))})}</span>`}<button type="button" class="btn small" data-conflict-undo="${c.key}">${t('conflict.undo')}</button>${fix}</div>`;
+  const correction=['reject','manual'].includes(d?.decision)?`<div class="upload-notice"><strong>${t(d.decision==='manual'?'count_fix.manual':'count_fix.reject')}</strong>${d.decision==='manual'?`<p>${esc(d.scope)} · ${countSummary(d)} ${esc(d.date||'')}</p><button type="button" class="btn small" data-work="detail" data-id="${d.record_id}">${t('count_fix.review_record')}</button>`:''}<p>${esc(d.note)}</p></div>`:'';
+  return `<article class="conflict-card ${c.open?'open':'closed'} kind-${c.kind}"><header><span class="badge ${c.open?'amber':''}">${t(conflictKinds[c.kind])}</span><strong>${esc(c.message)}</strong></header><div class="conflict-items">${c.items.map((item,i)=>conflictItem(c,item,i)).join('')}</div>${correction}${footer}</article>`;
 }
 
 document.addEventListener('click',event=>{
   const button=event.target.closest('[data-count-fix]');if(!button)return;
   const c=activity.conflicts.find(c=>c.key===button.dataset.countFix);if(!c)return;
-  openModal(t('count_fix.button'),`<p class="upload-notice">${t('count_fix.effect')}</p><form id="count-fix-form"><label>${t('count_fix.action')}<select name="decision" id="count-fix-action"><option value="manual">${t('count_fix.manual')}</option><option value="reject">${t('count_fix.reject')}</option></select></label><div id="count-fix-values"><label>${t('count_fix.measure')}<select name="measure" id="count-fix-measure"><option value="attendances">${t('count_fix.attendances')}</option><option value="unique_people">${t('count_fix.unique')}</option><option value="session">${t('count_fix.session')}</option></select></label><label>${t('count_fix.value')}<input type="number" name="value" min="0" step="1" required></label><label>${t('count_fix.scope')}<input name="scope" maxlength="160" value="${esc(activity.activity_name)}" required></label><label id="count-fix-date-label" hidden>${t('count_fix.date')}<input type="date" name="date" id="count-fix-date"></label></div><label>${t('count_fix.basis')}<textarea name="note" maxlength="500" required rows="3">${esc(c.decision?.note||'')}</textarea></label><p class="helper">${t('count_fix.pending')}</p><p id="form-error" class="form-error" role="alert"></p><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">${t('common.cancel')}</button><button class="btn primary" type="submit">${t('count_fix.save')}</button></div></form>`);
-  const sync=()=>{const manual=$('#count-fix-action').value==='manual',session=manual&&$('#count-fix-measure').value==='session';$('#count-fix-values').hidden=!manual;$('#count-fix-values').querySelectorAll('input,select').forEach(el=>el.disabled=!manual);$('#count-fix-date-label').hidden=!session;$('#count-fix-date').required=session;};
-  $('#count-fix-action').onchange=sync;$('#count-fix-measure').onchange=sync;sync();
-  $('#count-fix-form').onsubmit=e=>{e.preventDefault();formSubmit(e.target,async fd=>{const body={key:c.key,decision:fd.get('decision'),note:fd.get('note')};if(body.decision==='manual')Object.assign(body,{value:Number(fd.get('value')),measure:fd.get('measure'),scope:fd.get('scope'),date:fd.get('date')||''});activity=await api(`/activities/${activity.id}/conflicts`,'PATCH',body);modal.close();renderWorkspace();toast(t('count_fix.saved'));});};
+  openModal(t('count_fix.button'),`<p class="upload-notice">${t('count_fix.effect')}</p><form id="count-fix-form"><label>${t('count_fix.action')}<select name="decision" id="count-fix-action"><option value="manual">${t('count_fix.manual')}</option><option value="reject">${t('count_fix.reject')}</option></select></label><div id="count-fix-values"><label>${t('count_fix.q_measure')}${countChoice('measure')}</label><label>${t('count_fix.q_repeat')}${countChoice('repeat')}</label><label>${t('count_fix.q_span')}${countChoice('span')}</label><label id="count-fix-date-label" hidden>${t('count_fix.date')}<input type="date" name="date" id="count-fix-date"></label><label>${t('count_fix.value')}<input type="number" name="value" min="0" step="1" required></label><label class="inline-check"><input type="checkbox" name="approx"> ${t('count_fix.approx_check')}</label><label>${t('count_fix.scope')}<input name="scope" maxlength="160" value="${esc(activity.activity_name)}" required></label></div><label>${t('count_fix.basis')}<textarea name="note" maxlength="500" required rows="3" placeholder="${esc(t('count_fix.basis_placeholder'))}">${esc(c.decision?.note||'')}</textarea></label><p class="helper">${t('count_fix.pending')}</p><p id="form-error" class="form-error" role="alert"></p><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">${t('common.cancel')}</button><button class="btn primary" type="submit">${t('count_fix.save')}</button></div></form>`);
+  const form=$('#count-fix-form');
+  const sync=()=>{const manual=form.decision.value==='manual',session=manual&&form.span.value==='session';$('#count-fix-values').hidden=!manual;$('#count-fix-values').querySelectorAll('input,select').forEach(el=>el.disabled=!manual);$('#count-fix-date-label').hidden=!session;$('#count-fix-date').required=session;for(const name of ['measure','repeat','span'])form.querySelector(`[data-help="${name}"]`).textContent=form[name].value?t(COUNT_CHOICES[name][form[name].value][1]):'';};
+  form.addEventListener('change',sync);sync();
+  form.onsubmit=e=>{e.preventDefault();formSubmit(e.target,async fd=>{const body={key:c.key,decision:fd.get('decision'),note:fd.get('note')};if(body.decision==='manual')Object.assign(body,{value:Number(fd.get('value')),measure:fd.get('measure'),repeat:fd.get('repeat'),span:fd.get('span'),approx:fd.get('approx')==='on',scope:fd.get('scope'),date:fd.get('span')==='session'?fd.get('date')||'':''});activity=await api(`/activities/${activity.id}/conflicts`,'PATCH',body);modal.close();renderWorkspace();toast(t('count_fix.saved'));});};
 });
 function conflictsPanel(){
   const list=[...(activity.conflicts||[])].sort((a,b)=>(b.open-a.open)||((a.kind==='approx')-(b.kind==='approx')));
-  return list.length?`<p class="helper conflict-intro">${t('conflict.intro')}</p><div class="conflict-list">${list.map(conflictCard).join('')}</div>`:empty(t('conflict.none_title'),t('conflict.none_text'));
+  return list.length?`<div class="conflict-panel"><p class="helper conflict-intro">${t('conflict.intro')}</p><div class="conflict-list">${list.map(conflictCard).join('')}</div></div>`:empty(t('conflict.none_title'),t('conflict.none_text'));
 }
 document.addEventListener('click',async e=>{
   const adopt=e.target.closest('[data-conflict-adopt]'),both=e.target.closest('[data-conflict-both]'),undo=e.target.closest('[data-conflict-undo]');
@@ -287,9 +301,136 @@ function reviewPanel() {
   const queues=[['pending','label.pending_review'],['missing','ws.queue_missing'],['duplicate','ws.queue_duplicate'],['conflict','ws.queue_conflict'],['ai','ws.queue_ai'],['inferred','ws.queue_inferred'],['suggestion','ws.queue_suggestion'],['evidence','ws.queue_evidence'],['changes','ws.queue_changes']];
   return `<div class="review-layout"><aside class="panel queue-list"><h2>${t('ws.review_queues')}</h2>${queues.map(([key,title])=>{const count=key==='changes'?(activity.change_log||[]).length:key==='conflict'?(activity.summary.open_conflicts||0):scopeRecords().filter(r=>key==='pending'?r.review_status==='pending_review':r.issues?.some(i=>i.kind===key)).length;return `<button class="queue ${reviewQueue===key?'active':''}" data-work="queue" data-value="${key}" aria-pressed="${reviewQueue===key}"><span>${t(title)}</span><span>${count}</span></button>`;}).join('')}<div class="queue-divider"></div><a class="queue" href="#activity/${activity.id}/evidence"><span>${t('ws.import_issues')}</span><span>${activity.files.filter(f=>['error','no_records','awaiting_adapter','needs_setup'].includes(f.status)||f.warning).length}</span></a></aside><section class="panel"><div class="section-head review-title"><h2>${t(queues.find(([key])=>key===reviewQueue)?.[1]||'label.review')}</h2><span class="muted">${t('ws.hints_human')}</span></div>${reviewQueue==='conflict'?conflictsPanel():reviewQueue==='changes'?changeLogPanel():dataBody()}</section></div>`;
 }
+function worksheetFile(file,name){
+  const entry=file.worksheets?.find(s=>s.sheet_name===name);
+  return entry?{...file,sheet_name:name,worksheet_entry:entry,survey_stats:(file.survey_stats||[]).filter(s=>s.sheet_name===name)}:file;
+}
+function worksheetDetail(file,name){
+  if(!file)return;
+  const scoped=worksheetFile(file,name),entry=scoped.worksheet_entry;
+  if(!entry||entry.deleted_at)return;
+  const single=(file.worksheets||[]).filter(s=>!s.deleted_at).length===1;
+  const records=uploadedFileUsage(scoped).records;
+  const imported=records.filter(r=>r.source.file_id===file.id&&r.source.sheet_name===name);
+  const categories=Object.keys(definitions).map(c=>[c,imported.filter(r=>r.category===c).length]).filter(([,n])=>n);
+  const attrs=`data-id="${file.id}" data-sheet="${esc(name)}"`;
+  const info=[[t('worksheet.original_file'),file.name],[t('imp.detail.uploaded'),fmtDateTime(file.created_at)],
+    [t('imp.detail.imported_records'),categories.length?categories.map(([c,n])=>`${label(c)} ${n}`).join(' · '):t('common.none')],
+    [t('imp.detail.linked_records'),String(records.length-imported.length)]];
+  openModal(single?file.name:name,`<div class="drawer-status">${preparationStatus(scoped)}${uploadedFileUsageStatus(scoped)}</div>
+    ${sourceBar({file,name:file.name,extra:`<button class="btn small" data-work="worksheet-open" ${attrs}>${t('worksheet.open')}</button>`})}
+    <div class="drawer-actions"><button class="btn small" data-work="worksheet-edit" ${attrs}>${t('common.edit')}</button>
+    ${single?'':`<button class="btn small" data-work="evidence-detail" data-id="${file.id}">${t('worksheet.source_details')}</button>`}
+    <button class="btn small danger-text" data-work="worksheet-remove" ${attrs}>${t('common.delete')}</button></div>
+    <section class="drawer-section"><h3>${t('worksheet.details')}</h3><dl class="info-grid">${info.map(([k,v])=>`<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></section>
+    ${single&&file.warning?`<section class="drawer-section"><h3>${t('imp.detail.processing_details')}</h3><p class="helper">${esc(file.warning)}</p></section>`:''}
+    ${entry.kind==='survey'||scoped.survey_stats.length?statisticsSection(scoped):''}<section class="drawer-section"><h3>${t('imp.detail.related_records')}</h3>
+    ${records.map(r=>`<div class="evidence-record"><button class="cell-link" data-work="detail" data-id="${r.id}">${esc(r.title)}</button>${badge(r.review_status)}<small>${esc(label(r.category))} · ${t(imported.includes(r)?'imp.detail.imported_here':'imp.detail.linked_evidence')}</small></div>`).join('')||`<p class="muted">${t('imp.detail.no_related')}</p>`}</section>`);
+  modal.classList.add('detail-drawer');
+}
+function toggleWorkbook(id){
+  if(collapsedWorkbooks.has(id))collapsedWorkbooks.delete(id);else collapsedWorkbooks.add(id);
+  renderWorkspace();
+  document.querySelector(`[data-work="workbook-toggle"][data-id="${id}"]`)?.focus({preventScroll:true});
+}
+function workbookRows(file){
+  const query=evidenceQuery.toLowerCase(),whole=file.name.toLowerCase().includes(query);
+  const activeSheets=file.worksheets.filter(s=>!s.deleted_at),single=activeSheets.length===1;
+  const sheets=activeSheets.filter(s=>whole||s.sheet_name.toLowerCase().includes(query));
+  if(single)collapsedWorkbooks.delete(file.id);
+  const collapsed=!single&&collapsedWorkbooks.has(file.id);
+  const group=single?'':`<tr class="workbook-source" data-workbook="${file.id}"><td colspan="5"><div class="section-head"><div><button type="button" class="workbook-toggle" data-work="workbook-toggle" data-id="${file.id}" aria-expanded="${!collapsed}" aria-label="${esc(t(collapsed?'worksheet.expand':'worksheet.collapse',{name:file.name}))}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="${collapsed?'m9 5 7 7-7 7':'m5 9 7 7 7-7'}"/></svg><strong>${esc(file.name)}</strong></button><span class="subtext">${t('worksheet.source_note',{n:sheets.length})}</span></div><div class="actions"><button class="btn small" data-work="evidence-detail" data-id="${file.id}">${t('worksheet.source_details')}</button><a class="btn small" href="/api/files/${file.id}">${t('common.download_original')}</a></div></div></td></tr>`;
+  if(collapsed)return group;
+  if(!sheets.length)return group+`<tr><td colspan="5" class="muted">${t('worksheet.none_visible')}</td></tr>`;
+  return group+sheets.map(sheet=>{
+    const name=sheet.sheet_name,attrs=`data-id="${file.id}" data-sheet="${esc(name)}"`;
+    const count=activity.records.filter(r=>r.source.file_id===file.id&&r.source.sheet_name===name).length;
+    return `<tr data-evidence-file="${file.id}" data-sheet-name="${esc(name)}" tabindex="0" aria-label="${esc(t('ws.open_details_for',{name}))}"><td><div class="file-title">${icon('file')}<div><button type="button" class="file-name-link" data-work="worksheet-detail" ${attrs}>${esc(single?file.name:name)}</button><span class="subtext">${esc(single?name:file.name)}</span></div></div></td><td>${badge(sheet.status)}</td><td>${count}</td><td>${esc(fmtDate(file.created_at))}</td><td><div class="actions file-row-actions">${fileRowActions(file,name)}</div></td></tr>`;
+  }).join('');
+}
+async function removeWorksheet(file,name){
+  const preview=await api(`/files/${file.id}/worksheets/removal-preview`,'POST',{sheet_name:name});
+  openModal(t('worksheet.remove_title'),`<p>${esc(t('worksheet.remove_warning',{name,n:preview.records.length}))}</p><p class="helper">${t('worksheet.remove_restore')}</p>${preview.records.length?`<ul>${preview.records.map(r=>`<li>${esc(r.title)} ${badge(r.review_status)}</li>`).join('')}</ul>`:''}${preview.impact_drafts.length?`<p class="upload-notice">${t('worksheet.draft_warning',{n:preview.impact_drafts.length})}</p>`:''}<p id="form-error" class="form-error" role="alert"></p><div class="modal-actions"><button class="btn" data-action="close-modal">${t('common.cancel')}</button><button class="btn danger" id="worksheet-confirm-remove">${t('worksheet.confirm_remove')}</button></div>`);
+  $('#worksheet-confirm-remove').onclick=async e=>{
+    setButtonBusy(e.target,true);
+    try{activity=await api(`/files/${file.id}/worksheets/remove`,'POST',{sheet_name:name,confirmed:true,fingerprint:preview.fingerprint});rawCache.delete(file.id);modal.close();renderWorkspace();toast(t('worksheet.removed'));}
+    catch(error){$('#form-error').textContent=error.message;setButtonBusy(e.target,false);}
+  };
+}
+async function editEvidenceFile(file,sheetName=''){
+  if(!file)return;
+  const entry=sheetName?file.worksheets?.find(s=>s.sheet_name===sheetName):null;
+  if(entry){
+    if(entry.kind==='survey')return surveySetup(file.id,sheetName);
+    if(['pending','skipped','routed'].includes(entry.mapping_status))return sheetMapping(file.id,sheetName);
+    return rawPreview(file.id,sheetName);
+  }
+  if(/\.xlsx$/i.test(file.name)){
+    const active=(file.worksheets||[]).filter(s=>!s.deleted_at);
+    if(active.length===1)return editEvidenceFile(file,active[0].sheet_name);
+  }
+  if(file.sheet_mapping?.pending)return sheetMapping(file.id);
+  return prepareFile(file);
+}
+function originalViewLabel(file){
+  const ext=file.name.split('.').pop().toLowerCase();
+  if(['xlsx','xls','csv'].includes(ext))return t('file_actions.view_sheet');
+  if(['png','jpg','jpeg','webp'].includes(ext))return t('file_actions.view_image');
+  if(['mp3','wav','m4a'].includes(ext))return t('file_actions.play_audio');
+  if(['mp4','mov'].includes(ext))return t('file_actions.play_video');
+  return t('file_actions.view_document');
+}
+function fileRowActions(file,sheetName=''){
+  const attrs=`data-id="${file.id}"${sheetName?` data-sheet="${esc(sheetName)}"`:''}`;
+  const edit=`<button class="btn small file-edit" data-work="${sheetName?'worksheet-edit':'file-edit'}" ${attrs}>${t('common.edit')}</button>`;
+  const view=sheetName?`<button class="file-view" data-work="worksheet-open" ${attrs}>${originalViewLabel(file)}</button>`:originalFileAction(file,originalViewLabel(file),'file-view');
+  return `${edit}${view}<button type="button" class="file-more" data-work="file-more" ${attrs} aria-haspopup="menu" aria-expanded="false" aria-label="${esc(t('file_actions.more_for',{name:sheetName||file.name}))}">⋯</button>`;
+}
+let fileMoreTrigger=null;
+function closeFileMore(restoreFocus=false){
+  document.getElementById('file-actions-menu')?.remove();
+  const trigger=fileMoreTrigger;fileMoreTrigger=null;trigger?.setAttribute('aria-expanded','false');
+  if(restoreFocus&&trigger?.isConnected)trigger.focus({preventScroll:true});
+}
+function showFileMore(file,sheetName,trigger){
+  if(fileMoreTrigger===trigger){closeFileMore(true);return;}
+  closeFileMore();fileMoreTrigger=trigger;trigger.setAttribute('aria-expanded','true');
+  const menu=document.createElement('div');menu.id='file-actions-menu';menu.className='file-more-menu';menu.setAttribute('role','menu');
+  menu.setAttribute('aria-label',t('file_actions.more_for',{name:sheetName||file.name}));
+  menu.innerHTML=`<a role="menuitem" href="/api/files/${file.id}">${t('common.download_original')}</a><button role="menuitem" class="danger-text" ${sheetName?`data-work="worksheet-remove" data-sheet="${esc(sheetName)}"`:'data-impact="delete-file"'} data-id="${file.id}">${t('file_actions.delete')}</button>`;
+  document.body.append(menu);positionFileMore();
+  menu.addEventListener('click',event=>{const download=!!event.target.closest('a');setTimeout(()=>closeFileMore(download),0);});menu.querySelector('[role="menuitem"]').focus({preventScroll:true});
+}
+function positionFileMore(){
+  const menu=document.getElementById('file-actions-menu');if(!menu||!fileMoreTrigger)return;
+  if(!fileMoreTrigger.isConnected){closeFileMore();return;}
+  const rect=fileMoreTrigger.getBoundingClientRect(),box=menu.getBoundingClientRect();
+  if(rect.bottom<0||rect.top>innerHeight){closeFileMore();return;}
+  menu.style.left=Math.max(8,Math.min(rect.right-box.width,innerWidth-box.width-8))+'px';
+  menu.style.top=(rect.bottom+box.height+4>innerHeight?Math.max(8,rect.top-box.height-4):rect.bottom+4)+'px';
+}
+document.addEventListener('click',event=>{
+  if(fileMoreTrigger&&!event.target.closest('#file-actions-menu,[data-work="file-more"]'))closeFileMore();
+},true);
+document.addEventListener('keydown',event=>{
+  if(event.target.matches('[data-work="file-more"]')&&['ArrowDown','ArrowUp'].includes(event.key)){
+    event.preventDefault();showFileMore(activity.files.find(f=>f.id===event.target.dataset.id),event.target.dataset.sheet||'',event.target);return;
+  }
+  const menu=document.getElementById('file-actions-menu');if(!menu)return;
+  if(event.key==='Escape'){event.preventDefault();event.stopImmediatePropagation();closeFileMore(true);return;}
+  if(event.key==='Tab'){closeFileMore(true);return;}
+  if(['ArrowDown','ArrowUp','Home','End'].includes(event.key)){
+    event.preventDefault();const items=[...menu.querySelectorAll('[role="menuitem"]')],index=items.indexOf(document.activeElement);
+    const next=event.key==='Home'?0:event.key==='End'?items.length-1:(index+(event.key==='ArrowDown'?1:-1)+items.length)%items.length;
+    items[next].focus();
+  }
+},true);
+window.addEventListener('resize',()=>closeFileMore());
+window.addEventListener('scroll',()=>{if(fileMoreTrigger)positionFileMore();},true);
+
 function evidencePanel() {
-  const files=activity.files.filter(f=>f.name.toLowerCase().includes(evidenceQuery.toLowerCase()));
-  return `<section class="panel"><div class="data-toolbar"><div class="search">${icon('search')}<input id="evidence-query" type="search" placeholder="${t('ws.search_files')}" aria-label="${t('ws.search_evidence_files')}" value="${esc(evidenceQuery)}"></div><button class="btn primary" data-action="upload-data">${icon('upload')} ${t('ws.import_data')}</button></div><div class="table-scroll"><table class="dense-table"><thead><tr><th>${t('ws.file')}</th><th>${t('common.status')}</th><th>${t('ws.records')}</th><th>${t('ws.uploaded')}</th><th>${t('common.actions')}</th></tr></thead><tbody>${files.map(f=>{const rows=activity.records.filter(r=>r.source.file_id===f.id||r.evidence_ids.includes(f.id));return `<tr data-evidence-file="${f.id}" tabindex="0" aria-label="${t('ws.open_details_for',{name:esc(f.name)})}"><td><div class="file-title">${icon(f.kind==='excel'?'file':f.kind==='media'?'image':'folder')}<div><strong>${esc(f.name)}</strong><span class="subtext">${esc(label(f.kind))} · ${(f.size/1024).toFixed(1)} KB</span></div></div>${f.warning?`<details class="file-details"><summary>${t('ws.processing_details')}</summary><p>${esc(f.warning)}</p></details>`:''}</td><td>${badge(f.status)}</td><td>${rows.length}</td><td>${esc(fmtDate(f.created_at))}</td><td><div class="actions">${f.name.toLowerCase().endsWith('.xlsx')?`<button class="btn small ${f.status==='needs_setup'?'primary':''}" data-work="survey" data-id="${f.id}">${t('ws.questionnaire_setup')}</button><button class="btn small" data-work="raw" data-id="${f.id}">${t('ws.raw_data_mapping')}</button>`:''}<button class="btn small" data-work="evidence-detail" data-id="${f.id}">${t('common.open')}</button><a class="btn small" href="/api/files/${f.id}" aria-label="${t('ws.download_name',{name:esc(f.name)})}">${icon('download')}</a></div></td></tr>`;}).join('')}</tbody></table></div>${files.length?'':empty(t('ws.no_source_files'),t('ws.no_source_files_text'))}</section>`;
+  const files=activity.files.filter(f=>f.name.toLowerCase().includes(evidenceQuery.toLowerCase())||(f.worksheets||[]).some(s=>!s.deleted_at&&s.sheet_name.toLowerCase().includes(evidenceQuery.toLowerCase())));
+  return `<section class="panel"><div class="data-toolbar"><div class="search">${icon('search')}<input id="evidence-query" type="search" placeholder="${t('ws.search_files')}" aria-label="${t('ws.search_evidence_files')}" value="${esc(evidenceQuery)}"></div><button class="btn primary" data-action="upload-data">${icon('upload')} ${t('ws.import_data')}</button></div><div class="table-scroll"><table class="dense-table"><thead><tr><th>${t('ws.file')}</th><th>${t('common.status')}</th><th>${t('ws.records')}</th><th>${t('ws.uploaded')}</th><th>${t('common.actions')}</th></tr></thead><tbody>${files.map(f=>{if(f.worksheets?.length&&/\.xlsx$/i.test(f.name))return workbookRows(f);const rows=activity.records.filter(r=>r.source.file_id===f.id||r.evidence_ids.includes(f.id));return `<tr data-evidence-file="${f.id}" tabindex="0" aria-label="${t('ws.open_details_for',{name:esc(f.name)})}"><td><div class="file-title">${icon(f.kind==='excel'?'file':f.kind==='media'?'image':'folder')}<div><button type="button" class="file-name-link" data-work="evidence-detail" data-id="${f.id}">${esc(f.name)}</button><span class="subtext">${esc(label(f.kind))} · ${(f.size/1024).toFixed(1)} KB</span></div></div></td><td>${badge(f.status)}</td><td>${rows.length}</td><td>${esc(fmtDate(f.created_at))}</td><td><div class="actions file-row-actions">${fileRowActions(f)}</div></td></tr>`;}).join('')}</tbody></table></div>${files.length?'':empty(t('ws.no_source_files'),t('ws.no_source_files_text'))}</section>`;
 }
 // Slide table: the client's one-slide summary (four cells), generated from confirmed records and editable.
 // Edits are saved per cell; "Reset" goes back to the generated text. "＿" marks values that are still missing.
@@ -390,17 +531,22 @@ function bindWorkspaceControls() {
     const select=document.getElementById(id);if(select)select.onchange=e=>{setter(e.target.value);dataPage=0;selectedRecordIds.clear();refreshData();};
   }
   if($('#data-group'))$('#data-group').value=dataGroup;
-  bindSearchInput($('#evidence-query'),value=>{evidenceQuery=value;refreshData();});
+  bindSearchInput($('#evidence-query'),value=>{evidenceQuery=value;collapsedWorkbooks.clear();refreshData();});
   main.querySelectorAll('details.record-group').forEach(group=>group.addEventListener('toggle',()=>{group.open?expandedGroupKeys.add(group.dataset.groupKey):expandedGroupKeys.delete(group.dataset.groupKey);}));
   const tabs=main.querySelector('.category-tabs');if(tabs)tabs.onkeydown=event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;const categories=['all',...Object.keys(definitions).filter(c=>c!=='impact')];let index=categories.indexOf(currentCategory);index=event.key==='Home'?0:event.key==='End'?categories.length-1:(index+(event.key==='ArrowRight'?1:categories.length-1))%categories.length;event.preventDefault();currentCategory=categories[index];selectedRecordIds.clear();dataPage=0;renderWorkspace();$('#tab-'+currentCategory).focus();};
 }
 
 // Shared "where this came from" bar, shown at the top of the Data record and Evidence file drawers
 // (and the citation source dialog) so the original file is always one click away without scrolling.
-const inlineExtensions=['png','jpg','jpeg','webp','mp4','mov','mp3','wav','m4a'];
+function originalFileAction(file,text=t('common.open_original'),className='btn'){
+  if(!file)return '';
+  if(/\.xlsx$/i.test(file.name))return `<button type="button" class="${className}" data-work="raw" data-id="${file.id}">${esc(text)}</button>`;
+  return `<a class="${className}" href="/api/files/${file.id}/view?lang=${encodeURIComponent(uiLang)}" target="_blank" rel="noopener">${esc(text)}</a>`;
+}
+
 function sourceBar({file=null,name='',meta='',extra='',workbook=false}={}) {
   const ext=file?file.name.split('.').pop().toLowerCase():'';
-  const actions=file?`${inlineExtensions.includes(ext)?`<a class="btn small" href="/api/files/${file.id}/content" target="_blank" rel="noopener">${t('common.open_original')}</a>`:''}${workbook&&ext==='xlsx'?`<button class="btn small" data-work="raw" data-id="${file.id}">${t('ws.workbook_view')}</button>`:''}${extra}<a class="btn small" href="/api/files/${file.id}">${icon('download')} ${t('common.download')}</a>`:extra;
+  const actions=file?`${ext==='xlsx'?(workbook?originalFileAction(file,t('ws.workbook_view'),'btn small'):''):originalFileAction(file,t('common.open_original'),'btn small')}${extra}<a class="btn small" href="/api/files/${file.id}">${icon('download')} ${t('common.download')}</a>`:extra;
   return `<section class="source-bar" aria-label="${t('common.source')}"><div class="source-bar-file">${icon(file?'file':'edit')}<div><span class="source-bar-label">${t('common.source')}</span><strong>${esc(name||file?.name||'')}</strong>${meta?`<span class="subtext">${meta}</span>`:''}</div></div>${actions?`<div class="actions">${actions}</div>`:''}</section>`;
 }
 function detailDrawer(record) {
@@ -414,7 +560,7 @@ function detailDrawer(record) {
   // Same inline preview as the Evidence drawer, so a photo or recording can be checked without leaving Data.
   const ext=file?file.name.split('.').pop().toLowerCase():'',url=file?`/api/files/${file.id}/content`:'';
   const preview=!file?'':['png','jpg','jpeg','webp'].includes(ext)?`<img class="evidence-preview" src="${url}" alt="${esc(file.name)}">`:['mp4','mov'].includes(ext)?`<video class="evidence-preview" src="${url}" controls></video>`:['mp3','wav','m4a'].includes(ext)?`<audio src="${url}" controls preload="none"></audio>`:'';
-  openModal(record.title,`<div class="drawer-status">${badge(record.review_status)}<span>${label(record.category)}</span></div>${sourceBar({file,name:file?.name||record.source_label||source.label||t('label.manual'),meta,extra:rowButton})}${preview}<div class="drawer-actions"><button class="btn small" data-action="edit-record" data-id="${record.id}">${icon('edit')} ${t('common.edit')}</button><button class="btn small ${record.review_status==='confirmed'?'':'soft'}" data-work="detail-status" data-id="${record.id}" data-value="${record.review_status==='confirmed'?'reopen':'confirm'}">${record.review_status==='confirmed'?t('common.return_to_review'):t('common.confirm')}</button><button class="btn small danger-text" data-action="delete-record" data-id="${record.id}">${icon('trash')} ${t('common.delete')}</button></div>${record.issues.length?`<section class="drawer-section"><h3>${t('ws.review_hints')}</h3><ul class="hint-list">${record.issues.map(i=>`<li>${esc(i.message)}</li>`).join('')}</ul></section>`:''}<section class="drawer-section"><h3>${t('ws.record_details')}</h3><dl class="info-grid">${fields.map(key=>`<div><dt>${esc(label(key))}</dt><dd>${fmt(displayValue(key,record.fields[key]))}</dd></div>`).join('')}</dl></section>${calculation}<section class="drawer-section"><div class="section-head"><h3>${t('ws.linked_evidence')}</h3><button class="btn small" data-work="link-evidence" data-id="${record.id}">${t('ws.link_files')}</button></div>${record.evidence_ids.map(id=>`<p><a class="text-link" href="/api/files/${id}">${esc(activity.files.find(f=>f.id===id)?.name||id)}</a></p>`).join('')||`<p class="muted">${t('ws.no_evidence_linked')}</p>`}</section><section class="drawer-section"><details><summary>${t('ws.source_metadata')}</summary><pre class="code">${esc(JSON.stringify(source,null,2))}</pre></details></section><section class="drawer-section"><h3>${t('ws.review_history')}</h3>${historyList(record.history)}</section>`);
+  openModal(record.title,`<div class="drawer-status">${badge(record.review_status)}<span>${label(record.category)}</span></div>${sourceBar({file,name:file?.name||record.source_label||source.label||t('label.manual'),meta,extra:rowButton})}${preview}<div class="drawer-actions"><button class="btn small" data-action="edit-record" data-id="${record.id}">${icon('edit')} ${t('common.edit')}</button><button class="btn small ${record.review_status==='confirmed'?'':'soft'}" data-work="detail-status" data-id="${record.id}" data-value="${record.review_status==='confirmed'?'reopen':'confirm'}">${record.review_status==='confirmed'?t('common.return_to_review'):t('common.confirm')}</button><button class="btn small danger-text" data-action="delete-record" data-id="${record.id}">${icon('trash')} ${t('common.delete')}</button></div>${record.issues.length?`<section class="drawer-section"><h3>${t('ws.review_hints')}</h3><ul class="hint-list">${record.issues.map(i=>`<li>${esc(i.message)}</li>`).join('')}</ul></section>`:''}<section class="drawer-section"><h3>${t('ws.record_details')}</h3><dl class="info-grid">${fields.map(key=>`<div><dt>${esc(label(key))}</dt><dd>${fmt(displayValue(key,record.fields[key]))}</dd></div>`).join('')}</dl></section>${calculation}<section class="drawer-section"><div class="section-head"><h3>${t('ws.linked_evidence')}</h3><button class="btn small" data-work="link-evidence" data-id="${record.id}">${t('ws.link_files')}</button></div>${record.evidence_ids.map(id=>`<p>${originalFileAction(activity.files.find(f=>f.id===id),activity.files.find(f=>f.id===id)?.name||id,'text-link')}</p>`).join('')||`<p class="muted">${t('ws.no_evidence_linked')}</p>`}</section><section class="drawer-section"><details><summary>${t('ws.source_metadata')}</summary><pre class="code">${esc(JSON.stringify(source,null,2))}</pre></details></section><section class="drawer-section"><h3>${t('ws.review_history')}</h3>${historyList(record.history)}</section>`);
   if(record.issues.some(issue=>issue.kind==='duplicate'))modal.querySelector('.hint-list').insertAdjacentHTML('afterend',`<button class="btn small" data-work="keep-separate" data-id="${record.id}">${t('ws.keep_separate')}</button>`);
   const items=modal.querySelector('.info-grid')?.children;
   if(items)fields.forEach((key,index)=>{
@@ -496,23 +642,41 @@ function describeFile(file) {
   $('#description-form').onsubmit=e=>{e.preventDefault();formSubmit(e.target,async fd=>{activity=await api(`/activities/${activity.id}/records`,'POST',{category:'observations',title:t('ws.description_title',{name:file.name}).slice(0,180),fields:{content_description:fd.get('content_description')},source:{kind:'manual',file_id:file.id,label:file.name}});modal.close();renderWorkspace();toast(t('ws.description_saved'));});};
 }
 uploadForm = function() {
-  openModal(t('ws.import_data'),`<form id="upload-form"><div class="form-field"><label for="upload-file">${t('ws.choose_file')}</label><input id="upload-file" type="file" accept="${purposeAccept.evidence}" required aria-describedby="upload-help"><p class="helper" id="upload-help">${t('ws.max_12mb')} ${t('ws.import_help')}</p></div><div id="upload-purpose-fields" hidden><div class="form-field"><label for="upload-purpose">${t('ws.file_purpose')}</label><select id="upload-purpose" required></select><p class="helper" id="upload-purpose-help"></p></div><div id="upload-photo-options" hidden><label class="inline-check"><input id="upload-photo-auto" type="checkbox" checked>${t('photo.auto_upload')}</label><p class="helper">${t('photo.upload_notice')}</p></div><div id="upload-document-options" hidden><label class="inline-check"><input id="upload-document-auto" type="checkbox" checked>${t('proposal.auto')}</label><p class="helper">${t('proposal.notice')}</p></div></div>${actionsFooter(t('ws.import_data'))}</form>`);
+  openModal(t('ws.import_data'),`<form id="upload-form"><div class="form-field"><label for="upload-file">${t('ws.choose_file')}</label><input id="upload-file" type="file" multiple accept="${purposeAccept.evidence}" required aria-describedby="upload-help"><p class="helper" id="upload-help">${t('ws.max_12mb')} ${t('ws.import_help')}</p></div><div id="upload-batch-fields" hidden></div><div id="upload-purpose-fields" hidden><div class="form-field" id="upload-single-purpose"><label for="upload-purpose">${t('ws.file_purpose')}</label><select id="upload-purpose" required></select><p class="helper" id="upload-purpose-help"></p></div><div id="upload-photo-options" hidden><label class="inline-check"><input id="upload-photo-auto" type="checkbox" checked>${t('photo.auto_upload')}</label><p class="helper">${t('photo.upload_notice')}</p></div><div id="upload-excel-options" hidden><label class="inline-check"><input id="upload-excel-ai" type="checkbox" checked>${t('map.upload_ai')}</label></div><div id="upload-document-options" hidden><label class="inline-check"><input id="upload-document-auto" type="checkbox" checked>${t('proposal.auto')}</label><p class="helper">${t('proposal.notice')}</p></div></div>${actionsFooter(t('ws.import_data'))}</form>`);
   const fileInput=$('#upload-file'),purposeInput=$('#upload-purpose');
-  let manualPurpose=false;
+  let manualPurpose=false,batchJobs=[];
   const updatePurpose=()=>{
+    const purposes=batchJobs.length>1?batchJobs.map(j=>j.purpose):[purposeInput.value];
     const purpose=purposeInput.value;
-    $('#upload-photo-options').hidden=purpose!=='photo';
-    $('#upload-document-options').hidden=purpose!=='document';
+    $('#upload-photo-options').hidden=!purposes.includes('photo');
+    $('#upload-document-options').hidden=!purposes.includes('document');
+    $('#upload-excel-options').hidden=!purposes.includes('excel');
     $('#upload-purpose-help').textContent=t(purpose==='excel'?'ws.upload_help_excel':purpose==='survey'?'ws.import_help_survey':'ws.import_help_other');
   };
   fileInput.onchange=()=>{
+    const selectedFiles=[...fileInput.files],multiple=selectedFiles.length>1;
+    batchJobs=multiple?selectedFiles.map(file=>({file,purpose:defaultUploadPurpose(file.name)})):[];
+    $('#upload-batch-fields').hidden=!multiple;
+    $('#upload-single-purpose').hidden=multiple;purposeInput.disabled=multiple;
+    if(multiple){
+      $('#upload-purpose-fields').hidden=false;
+      $('#upload-batch-fields').innerHTML=`<p class="helper">${t('upload_batch.selection',{n:batchJobs.length})}</p><div class="upload-batch-list">${batchJobs.map((job,i)=>{
+        const ext='.'+job.file.name.split('.').pop().toLowerCase();
+        const compatible=Object.keys(purposeLabels).filter(key=>purposeAccept[key].split(',').includes(ext));
+        return `<div class="upload-batch-item"><div><strong>${esc(job.file.name)}</strong><span class="subtext">${(job.file.size/1024).toFixed(1)} KB${job.file.size>12*1024*1024?` · ${t('ws.choose_file_12mb')}`:''}</span></div><label>${t('ws.file_purpose')}<select data-upload-purpose="${i}" aria-label="${esc(t('upload_batch.purpose_for',{name:job.file.name}))}">${compatible.map(key=>`<option value="${key}" ${key===job.purpose?'selected':''}>${purposeLabel(key)}</option>`).join('')||`<option value="">${t('ws.import_invalid_purpose')}</option>`}</select></label></div>`;
+      }).join('')}</div>`;
+      modal.classList.add('upload-batch-dialog');
+      modal.querySelectorAll('[data-upload-purpose]').forEach(select=>select.onchange=()=>{batchJobs[Number(select.dataset.uploadPurpose)].purpose=select.value;updatePurpose();});
+      updatePurpose();return;
+    }
+    modal.classList.remove('upload-batch-dialog');
     const file=fileInput.files[0];
     $('#upload-purpose-fields').hidden=!file;
     if(!file){purposeInput.innerHTML='';return;}
     const ext='.'+file.name.split('.').pop().toLowerCase();
     const compatible=Object.keys(purposeLabels).filter(key=>purposeAccept[key].split(',').includes(ext));
     if(!compatible.includes(purposeInput.value))manualPurpose=false;
-    const preferred=['.xlsx','.xls'].includes(ext)?'excel':['.png','.jpg','.jpeg','.webp'].includes(ext)?'photo':['.mp3','.wav','.m4a'].includes(ext)?'audio':['.pdf','.txt','.docx'].includes(ext)?'document':'evidence';
+    const preferred=['.xlsx','.xls','.csv'].includes(ext)?'excel':['.png','.jpg','.jpeg','.webp'].includes(ext)?'photo':['.mp3','.wav','.m4a'].includes(ext)?'audio':['.pdf','.txt','.docx'].includes(ext)?'document':'evidence';
     const selected=manualPurpose&&compatible.includes(purposeInput.value)?purposeInput.value:preferred;
     purposeInput.innerHTML=compatible.map(key=>`<option value="${key}" ${key===selected?'selected':''}>${purposeLabel(key)}</option>`).join('');
     if(!compatible.includes(selected))purposeInput.value=compatible[0]||'';
@@ -521,6 +685,11 @@ uploadForm = function() {
   };
   purposeInput.onchange=()=>{manualPurpose=true;updatePurpose();};
   $('#upload-form').onsubmit=e=>{e.preventDefault();formSubmit(e.target,async()=>{
+    if(batchJobs.length>1){
+      await uploadBatchFiles(batchJobs,{
+        photo:$('#upload-photo-auto').checked,document:$('#upload-document-auto').checked,excel:$('#upload-excel-ai').checked,
+      });return;
+    }
     const file=fileInput.files[0];if(!file||file.size>12*1024*1024)throw new Error(t('ws.choose_file_12mb'));
     const purpose=purposeInput.value;
     const ext='.'+file.name.split('.').pop().toLowerCase();
@@ -528,15 +697,80 @@ uploadForm = function() {
     const content=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=()=>reject(new Error(t('ws.cannot_read_file')));reader.readAsDataURL(file);});
     const autoPhoto=purpose==='photo'&&$('#upload-photo-auto').checked,previousFileIds=new Set(activity.files.map(f=>f.id));
     const autoDocument=purpose==='document'&&$('#upload-document-auto').checked;
-    activity=await api(`/activities/${activity.id}/files`,'POST',{name:file.name,content,purpose});rawCache.clear();modal.close();renderWorkspace();
-    const uploaded=activity.files.find(f=>!previousFileIds.has(f.id));
+    activity=await api(`/activities/${activity.id}/files`,'POST',{name:file.name,content,purpose,...(purpose==='excel'?{ai_assist:$('#upload-excel-ai').checked}:{})});rawCache.clear();modal.close();renderWorkspace();
+    const uploaded=activity.files.find(f=>!previousFileIds.has(f.id))||activity.files.find(f=>f.id===activity.upload_result?.file_id);
+    if(activity.upload_result?.duplicate){toast(t(activity.upload_result.restored_sheets.length?'worksheet.restored':'worksheet.already_present',{n:activity.upload_result.restored_sheets.length}));return;}
     if(autoPhoto&&uploaded.status!=='error'){preparePhotoFile(uploaded,true);return;}
     if(autoDocument&&uploaded.status!=='error'){prepareDocumentFile(uploaded,true);return;}
     if(uploaded.status==='needs_setup'){await surveySetup(uploaded.id);toast(t('ws.confirm_question_types'));return;}
+    if(uploaded.sheet_mapping?.pending&&uploaded.status!=='error'){await sheetMapping(uploaded.id);toast(t('map.upload_toast',{n:uploaded.sheet_mapping.pending}));return;}
     toast(uploaded.status==='error'?t('ws.processing_failed_toast'):t('ws.file_saved_toast'));
     if(uploaded.kind==='excel'&&uploaded.warning)showImportWarnings(uploaded);
   });};
 }
+
+function defaultUploadPurpose(name){
+  const ext='.'+name.split('.').pop().toLowerCase();
+  return ['.xlsx','.xls','.csv'].includes(ext)?'excel':['.png','.jpg','.jpeg','.webp'].includes(ext)?'photo':['.mp3','.wav','.m4a'].includes(ext)?'audio':['.pdf','.txt','.docx'].includes(ext)?'document':'evidence';
+}
+async function uploadBatchFiles(selection,options){
+  const activityId=activity.id,jobs=selection.map(j=>({...j,status:'queued',message:'',fileId:null}));
+  let stop=false,done=0,latestActivity=activity;
+  const form=$('#upload-form');
+  const controls=[...modal.querySelectorAll('input,select,button')].map(el=>[el,el.disabled]);
+  controls.forEach(([el])=>el.disabled=true);form.setAttribute('aria-busy','true');
+  $('#upload-batch-fields').innerHTML=`<p id="upload-batch-progress" role="status" aria-live="polite"></p><progress id="upload-batch-meter" max="${jobs.length}" value="0" aria-label="${t('upload_batch.progress')}"></progress><div id="upload-batch-results" class="upload-batch-list"></div><button type="button" class="btn" id="upload-batch-stop">${t('upload_batch.stop')}</button>`;
+  const progress=$('#upload-batch-progress'),meter=$('#upload-batch-meter'),results=$('#upload-batch-results');
+  $('#upload-batch-stop').onclick=e=>{stop=true;e.target.disabled=true;};
+  const preventClose=e=>e.preventDefault();modal.addEventListener('cancel',preventClose);
+  const redraw=()=>{
+    progress.textContent=t('upload_batch.progress_n',{done,n:jobs.length});meter.value=done;
+    results.innerHTML=jobs.map(job=>`<div class="upload-batch-item"><div><strong>${esc(job.file.name)}</strong><span class="subtext">${esc(purposeLabel(job.purpose))}</span></div><div><span>${t(uploadBatchStatusText[job.status])}</span>${job.message?`<p class="helper">${esc(job.message)}</p>`:''}</div></div>`).join('');
+  };
+  try{
+    for(const job of jobs){
+      if(stop){job.status='stopped';redraw();continue;}
+      job.status='uploading';redraw();
+      try{
+        if(job.file.size>12*1024*1024)throw new Error(t('ws.choose_file_12mb'));
+        const ext='.'+job.file.name.split('.').pop().toLowerCase();
+        if(!purposeAccept[job.purpose]?.split(',').includes(ext))throw new Error(t('ws.import_invalid_purpose'));
+        const content=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=()=>reject(new Error(t('ws.cannot_read_file')));reader.readAsDataURL(job.file);});
+        const previousIds=new Set(latestActivity.files.map(f=>f.id));
+        const updated=await api(`/activities/${activityId}/files`,'POST',{name:job.file.name,content,purpose:job.purpose,...(job.purpose==='excel'?{ai_assist:options.excel}:{})});
+        const uploaded=updated.files.find(f=>f.id===updated.upload_result?.file_id)||updated.files.find(f=>!previousIds.has(f.id));
+        if(!uploaded)throw new Error(t('ws.processing_failed_toast'));
+        job.fileId=uploaded.id;latestActivity=updated;if(activity?.id===activityId)activity=updated;rawCache.clear();
+        if(updated.upload_result?.duplicate){
+          job.status='duplicate';job.message=t(updated.upload_result.restored_sheets.length?'worksheet.restored':'worksheet.already_present',{n:updated.upload_result.restored_sheets.length});
+        }else if(uploaded.status==='error'){
+          job.status='saved_error';job.message=uploaded.warning||t('ws.processing_failed_toast');
+        }else{
+          job.status='uploaded';
+          if(!stop&&options[job.purpose]&&['photo','document'].includes(job.purpose)){
+            job.status='processing';redraw();
+            try{
+              const processed=await api(`/files/${uploaded.id}/process`,'POST',{revision:uploaded.preparation?.revision||0,consent:true,overwrite:false});
+              if(processed.activity){latestActivity=processed.activity;if(activity?.id===activityId)activity=processed.activity;}
+              job.status=processed.available?'uploaded':'saved_error';job.message=processed.message||'';
+            }catch(error){job.status='saved_error';job.message=error.message;}
+          }
+        }
+      }catch(error){job.status='failed';job.message=error.message;}
+      done++;redraw();
+    }
+  }finally{
+    modal.removeEventListener('cancel',preventClose);
+    controls.forEach(([el,disabled])=>el.disabled=disabled);
+    if(form.isConnected)form.setAttribute('aria-busy','false');
+    if(activity.id===activityId)renderWorkspace();
+  }
+  const saved=jobs.filter(j=>j.fileId).length;
+  if(activity?.id!==activityId){toast(t('upload_batch.summary',{saved,n:jobs.length}));return;}
+  openModal(t('upload_batch.finished'),`<p role="status">${t('upload_batch.summary',{saved,n:jobs.length})}</p><div class="upload-batch-list">${jobs.map(job=>`<div class="upload-batch-item"><div><strong>${esc(job.file.name)}</strong><span class="subtext">${esc(purposeLabel(job.purpose))}</span></div><div><span>${t(uploadBatchStatusText[job.status])}</span>${job.message?`<p class="helper">${esc(job.message)}</p>`:''}${job.fileId?`<button class="btn small" data-work="evidence-detail" data-id="${job.fileId}">${t('common.details')}</button>`:''}</div></div>`).join('')}</div><div class="modal-actions"><button type="button" class="btn primary" data-action="close-modal">${t('common.close')}</button></div>`);
+  modal.classList.add('upload-batch-dialog');
+}
+const uploadBatchStatusText={queued:'upload_batch.queued',uploading:'upload_batch.uploading',processing:'upload_batch.processing',uploaded:'upload_batch.uploaded',duplicate:'upload_batch.duplicate',saved_error:'upload_batch.saved_error',failed:'upload_batch.failed',stopped:'upload_batch.stopped'};
 
 function showImportWarnings(file) {
   openModal(t('ws.check_workbook'),`<p><strong>${esc(file.name)}</strong></p><p class="helper">${t('ws.check_workbook_helper')}</p><p class="upload-notice">${esc(file.warning)}</p><div class="modal-actions"><button class="btn" data-action="close-modal">${t('common.close')}</button>${file.name.toLowerCase().endsWith('.xlsx')?`<button class="btn" data-work="raw" data-id="${file.id}">${t('ws.view_original_mapping')}</button>`:''}<button class="btn primary" data-work="review-import">${t('ws.review_imported')}</button></div>`);
@@ -738,11 +972,16 @@ document.addEventListener('click',async event=>{
     detailDrawer(activity.records.find(record=>record.id===row.dataset.detailRecord));
     return;
   }
+  const workbookRow=event.target.closest('[data-workbook]');
+  if(workbookRow&&!event.target.closest('button,a,input,select,textarea,label,summary')){
+    if(window.getSelection()?.toString().trim())return;
+    event.stopImmediatePropagation();toggleWorkbook(workbookRow.dataset.workbook);return;
+  }
   const fileRow=event.target.closest('[data-evidence-file]');
   if(fileRow&&!event.target.closest('button,a,input,select,textarea,label,summary,[contenteditable="true"]')){
     if(window.getSelection()?.toString().trim())return;
     event.stopImmediatePropagation();
-    evidenceDetail(activity.files.find(file=>file.id===fileRow.dataset.evidenceFile));
+    if(fileRow.dataset.sheetName)worksheetDetail(activity.files.find(file=>file.id===fileRow.dataset.evidenceFile),fileRow.dataset.sheetName);else evidenceDetail(activity.files.find(file=>file.id===fileRow.dataset.evidenceFile));
     return;
   }
   const button=event.target.closest('[data-work],[data-action="confirm-selected"],[data-action="reopen-selected"]');if(!button||button.disabled)return;
@@ -782,7 +1021,14 @@ document.addEventListener('click',async event=>{
       await rawPreview(id,button.dataset.sheet,button.dataset.row,button.dataset.sourceRecord,button.dataset.field);
       rawReturnView=previous;setButtonBusy(button,false);
     }
-    if(action==='survey'){setButtonBusy(button,true);await surveySetup(id);setButtonBusy(button,false);}
+    if(action==='sheet-mapping'){setButtonBusy(button,true);try{await sheetMapping(id,button.dataset.sheet||'');}finally{setButtonBusy(button,false);}}
+    if(action==='workbook-toggle')toggleWorkbook(id);
+    if(action==='file-more')showFileMore(activity.files.find(f=>f.id===id),button.dataset.sheet||'',button);
+    if(action==='file-edit'||action==='worksheet-edit')await editEvidenceFile(activity.files.find(f=>f.id===id),button.dataset.sheet||'');
+    if(action==='worksheet-detail')worksheetDetail(activity.files.find(f=>f.id===id),button.dataset.sheet);
+    if(action==='worksheet-open'){await rawPreview(id,button.dataset.sheet);}
+    if(action==='worksheet-remove'){await removeWorksheet(activity.files.find(f=>f.id===id),button.dataset.sheet);}
+    if(action==='survey'){setButtonBusy(button,true);await surveySetup(id,button.dataset.sheet||'');setButtonBusy(button,false);}
     if(action==='raw-page'){rawPage+=Number(value);rawFocus=null;rawSelected.clear();renderRaw();}
     if(action==='raw-jump'){rawTarget=null;rawReturnView=null;const sheet=button.dataset.sheet,row=button.dataset.row?Number(button.dataset.row):null,column=button.dataset.column!=null&&button.dataset.column!==''?Number(button.dataset.column):null;if(!rawFile||rawFile.file_id!==id||!modal.classList.contains('raw-dialog')||!$('#raw-sheet'))await rawPreview(id,sheet,row,null,null,true);rawSheet=sheet;rawSelected.clear();rawFocus={row,column};rawPage=row?rawPageOf(row):0;renderRaw();}
     if(action==='raw-exclude'){setButtonBusy(button,true);await rawUpdate('rows',{sheet_name:rawSheet,row_numbers:[...rawSelected],action:'exclude',reason:$('#raw-reason').value,note:$('#raw-note').value});toast(t('ws.rows_excluded'));}
@@ -807,7 +1053,7 @@ document.addEventListener('keydown',event=>{
   }
   if(event.target.matches('[data-evidence-file]')&&['Enter',' '].includes(event.key)){
     event.preventDefault();
-    evidenceDetail(activity.files.find(file=>file.id===event.target.dataset.evidenceFile));
+    if(event.target.dataset.sheetName)worksheetDetail(activity.files.find(file=>file.id===event.target.dataset.evidenceFile),event.target.dataset.sheetName);else evidenceDetail(activity.files.find(file=>file.id===event.target.dataset.evidenceFile));
   }
 });
 // The Impact extension starts routing after installing its presentation hooks.
