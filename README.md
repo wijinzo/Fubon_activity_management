@@ -19,6 +19,12 @@ This is a **loopback-only demo server**: no accounts, malware scanning, backgrou
   no manual deletion or new copy is required. Settings are remembered. Generated fields are refreshed, custom fields
   retained, and results no longer produced by the settings are excluded. Recheck any manual edits to generated fields.
 
+- **Documents → report data**: scan once to prepare stakeholders (organizations, audience, roles), inputs
+  (people, materials, money/currency) and outputs (attendance, sessions, deliverables), with original quotations and
+  pages. Review actual/planned nature, use the existing Data conflicts cards, then choose destinations, preview and
+  confirm adoption. New or updated items remain pending review. Planning references stay separate from actual totals.
+  Existing documents need an explicit new scan or manual preparation. The Excel purpose is now **Input statistics table**.
+
 - **Planning documents**: purpose Brief / document can automatically prepare PDF, DOCX, TXT and image content after
   upload. Review goals, planned participants/dates/resources, activities and expected outcomes against source quotations.
   Extracted dates, times and locations automatically fill empty activity fields without per-field Apply actions,
@@ -53,7 +59,7 @@ This is a **loopback-only demo server**: no accounts, malware scanning, backgrou
 
 - **Activities**: create, edit, search and filter workspaces. One workspace is one analysis scope.
 - **Upload**: one file at a time, up to 12 MB. `.xlsx` is parsed automatically for three header layouts; other worksheets can be mapped manually, and questionnaires require setup. Purpose-specific optional extraction supports photos, attendance, audio and planning documents as described above. CSV and video remain stored/manual evidence. `.xls` is not parsed.
-- **Overview / SROI items / Uploaded data / Impact / Review / Report** tabs: summaries and charts, an editable data table with bulk actions, evidence links, Impact authoring, review queues for missing fields, duplicates, conflicts and missing impact evidence, and the report.
+- **Overview / SROI data / Uploaded data / Impact / Review / Report** tabs: summaries and charts, an editable data table with bulk actions, evidence links, Impact authoring, review queues for missing fields, duplicates, conflicts and missing impact evidence, and the report.
 - **Review**: every imported or edited record is pending until a person confirms it. Records can be excluded without deleting them. Impact records need linked evidence before confirmation.
 - **Report**: confirmed four-category records only, with summaries, charts and data limitations. Download HTML or print to PDF. JSON export contains all records and sources.
 - **Sample**: a synthetic sample workspace, created only on request and labelled as synthetic.

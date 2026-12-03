@@ -1,5 +1,7 @@
 # Activity Manager Specification
 
+> 整合工作區改版已撤回（2026-12-03），目前恢復改版前介面。保留 [整合需求 SPEC](SROI_WORKSPACE_SPEC.md) 供重新討論；不代表已完成。SROI 資料與投入統計表命名保留。
+
 
 ## PDF 簽到辨識格式錯誤排查（2026-11-30，實際根因待確認）
 
@@ -916,3 +918,91 @@ These need agreement before implementation:
 - Questionnaire configurations are not saved for reuse; each import is configured again. CSV questionnaires are not parsed.
 
 If code and this document differ, report the mismatch before changing a shared contract, then update this file in the same change.
+
+## Related-record navigation (2026-12-03)
+
+Uploaded-file and worksheet details show an SROI items link with a small arrow beside Related records. It closes the detail drawer and opens the current activity’s SROI items tab with category, search, status and pagination reset to the default active-record view. Individual related-record titles continue to open their details.
+
+## Document data for reports (2026-12-03)
+
+This section extends the planning-only document behavior above. The document scan reads each page once for both
+existing planning metadata and `report_items` for **stakeholders, inputs and outputs**. It does not create Impact
+prose or confirm report records. Existing documents are not automatically rescanned after code updates.
+
+- `report_items`: up to 100 items. Each has `category`, `title`, `nature` (`actual`, `planned`, `unclear`),
+  `fields`, `scope`, `quote` (up to 1,500 characters), and `page` (1–10). Scope can state activity name, full date,
+  reporting period, subject, counting measure and coverage. Each item has a server-derived content key; order changes
+  do not change its identity. Manual preparation works without an AI key.
+- New built-in fields: stakeholders `audience`; inputs `financial_amount`, `currency`; outputs `session_count`,
+  `output_item`, `output_quantity`, `output_unit`, plus the existing separate unique-person/registration/response counts.
+  All three categories support `content_description` and `data_nature`. Legacy records default to actual.
+  Currency is required with money. Numeric values must be finite and nonnegative; count fields must be integers.
+- During extraction every number must be explicitly supported by Arabic numerals in its quotation; unsupported
+  Chinese-number-only quantities stay descriptions. No inferred totals, unit conversions, unique-person estimates
+  or achieved impacts. Exact source-text quotation checks apply to TXT/DOCX; image/PDF quotes require visual review.
+  `participant_count` requires an attendance-visits basis; unique people, registrations and responses use separate fields.
+- Existing preparation save/confirm retains `report_items` and derives prepared text from reviewed fields/quotes.
+  Source confirmation does not adopt or confirm any report item. Planning candidates retain their nature.
+- `POST /api/files/{id}/report-adopt`: select item `key`, preparation `revision`, `target` (`new`, `link`, `update`),
+  and `record_id` for existing targets. Preview returns destination title, field changes, original quotation, scope,
+  and fingerprint. Confirmation requires `confirmed:true` and that fingerprint. `selections` supports an atomic batch
+  with a combined preview/fingerprint. A stale source, target or decision rejects the request; any batch failure rolls
+  back all its changes. Targets must belong to this activity and category, with compatible actual/planned nature.
+- New adoption creates a pending record; link-only adds a source without changing values; update previews and replaces
+  matching fields. Sources are retained as `source.document_links` snapshots and evidence links. Repeated adoption
+  cannot silently create a second record. An explicit update can replace an older quotation of the same file/scope;
+  previous snapshots remain in change history. Different scopes and currencies remain distinct.
+- File details provide **Use this data → destination → preview → confirm** and links to adopted records. Activity metadata
+  application and clue adoption share that interaction wording; metadata application now has an explicit preview stage.
+  The UI file purpose `excel` is named **Input statistics table / 投入統計表**; the stored purpose and import behavior stay compatible.
+- Document comparisons reuse Review > Data conflicts, its source cards, adopt/both/edit/undo operations and decisions.
+  They compare within/across documents and with existing records. Actual and planned items are separate. Missing scope
+  becomes a scope-check card rather than a definite contradiction. Exact duplicates prompt review; different currencies,
+  material units, scopes and counting bases are not combined. Both-sources decisions require a scope explanation.
+- Unreviewed extraction cannot remove existing confirmed report totals. Once its source is confirmed, unresolved
+  document comparisons (and nonselected alternatives) are withheld from report totals. Stable content identities keep
+  decisions valid after adoption; changed source content/values create new decisions. Count-correction controls meant
+  for imported attendance data are not offered on document comparison cards.
+- Editing, rescanning or changing the purpose of a document reopens only citing confirmed records. Missing/changed
+  quotations prevent reconfirmation until rechecked/replaced. Saved source snapshots survive for traceability.
+- Both the slide table and full HTML report render approved audience, descriptions, money/currency, sessions and
+  deliverables. Confirmed planning references appear separately and do not enter actual totals; unclear nature is not
+  reportable. Existing manually edited slide text is preserved; updated generated text remains available through Reset.
+
+Validation uses synthetic sources and mocked extraction only; no uploaded client document or live AI call is needed.
+
+Source-maintenance details: document updates preview the old quotations they replace, including obsolete quotations
+whose scope was corrected. Record details also offer `POST /api/records/{id}/document-source-remove`: first preview,
+then confirm with a fingerprint. This preserves the record and original file, retains the removed snapshot in history,
+and returns the record to review. Equal source data can be linked to the existing record selected on a duplicate card;
+blank destination fields are complements rather than contradictory values. Missing-field hints follow the actual
+record type (audience, finance, deliverables, sessions or descriptions), without asking for unrelated attendance/personnel fields.
+
+## Document entry discoverability follow-up (2026-12-03)
+
+Document details always show Report data and a Prepare report data button, including empty or legacy preparations.
+Supported legacy planning fields (target group, planned resources/activities/participants) appear as editable planned
+report drafts in the preparation editor when no report_items property has been saved; opening the editor writes
+nothing. Adoption remains an explicit user choice. Raw file actions are named Original worksheet/image/document/audio/video.
+When a date source lacks full year/month/day, the activity-application form retains the existing date, explains why,
+and disables unchanged application. A user-entered complete date still needs preview and confirmation before saving.
+
+Legacy empty-array follow-up: report preparation treats absent or empty `report_items` as legacy content when it has
+not been explicitly reviewed. It displays the supported planning fields directly in document details and seeds editable
+planned report drafts in the editor. `report_items_reviewed` (document-only boolean) records a deliberate save, including
+intentional removal of all report drafts, so removed rows do not reappear. This does not adopt records automatically.
+
+## Grouped document presentation (2026-12-03)
+
+Document details show report data in category order (stakeholders, inputs, outputs), then group all values of one
+field together. Every value retains its nature, quotation and page; monetary and quantity values keep currency/unit
+context. Quotations are collapsed until opened. This presentation does not merge or sum the stored records.
+Preparation editors and the destination picker use the same category groups while retaining original item indexes
+and keys. Raw planning rows are grouped by exact field type under Activity information and source notes; report-mapped
+planning fields are not repeated in the read-only metadata section. Grouping does not change adoption or review rules.
+
+Grouped text editing: each nonnumeric report value in document details has an inline Edit action with a multiline
+input, Save and Cancel. The original array index is kept across visual grouping, so editing one audience value
+cannot replace another. Saving uses preparation revision checking, retains quotation/page/provenance, and marks the
+source pending review; citing confirmed records are reopened by the existing source lifecycle. Cancelling writes
+nothing. Legacy planning-derived report drafts can be edited in the same place before adoption.

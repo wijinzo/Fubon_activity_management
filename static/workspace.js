@@ -236,7 +236,7 @@ const countSummary=d=>{const [kind,repeat]=COUNT_LEGACY[d.measure]||[d.measure,d
 const countChoice=name=>`<select name="${name}" required><option value="">${t('count_fix.choose')}</option>${Object.entries(COUNT_CHOICES[name]).map(([v,[label]])=>`<option value="${v}">${t(label)}</option>`).join('')}</select><span class="helper" data-help="${name}"></span>`;
 function conflictCard(c){
   const d=c.decision;
-  const fix=(c.fields||[c.field]).includes('participant_count')&&!['reject','manual'].includes(d?.decision)?`<button type="button" class="btn small" data-count-fix="${c.key}">${t('count_fix.button')}</button>`:'';
+  const fix=(c.fields||[c.field]).includes('participant_count')&&!c.document_report&&!['reject','manual'].includes(d?.decision)?`<button type="button" class="btn small" data-count-fix="${c.key}">${t('count_fix.button')}</button>`:'';
   const footer=c.kind==='approx'&&!['manual','reject'].includes(d?.decision)?`<p class="helper">${t('conflict.approx_help')}</p>${fix?`<div class="conflict-both">${fix}</div>`:''}`:c.open?`<div class="conflict-both"><input type="text" maxlength="500" data-conflict-note="${c.key}" placeholder="${t('conflict.note_placeholder')}" aria-label="${t('conflict.note_placeholder')}"><button type="button" class="btn small" data-conflict-both="${c.key}">${t('conflict.both_right')}</button>${fix}</div>`
     :`<div class="conflict-decided">${d.decision==='both'?`<span class="badge green">${t('conflict.both_right')}</span><input type="text" maxlength="500" data-conflict-note="${c.key}" value="${esc(d.note||'')}" aria-label="${t('conflict.note_placeholder')}"><button type="button" class="btn small" data-conflict-both="${c.key}">${t('conflict.update_note')}</button>`:`<span class="muted">${t('conflict.decided_at',{time:esc(fmtDateTime(d.updated_at))})}</span>`}<button type="button" class="btn small" data-conflict-undo="${c.key}">${t('conflict.undo')}</button>${fix}</div>`;
   const correction=['reject','manual'].includes(d?.decision)?`<div class="upload-notice"><strong>${t(d.decision==='manual'?'count_fix.manual':'count_fix.reject')}</strong>${d.decision==='manual'?`<p>${esc(d.scope)} · ${countSummary(d)} ${esc(d.date||'')}</p><button type="button" class="btn small" data-work="detail" data-id="${d.record_id}">${t('count_fix.review_record')}</button>`:''}<p>${esc(d.note)}</p></div>`:'';
@@ -254,7 +254,7 @@ document.addEventListener('click',event=>{
 });
 function conflictsPanel(){
   const list=[...(activity.conflicts||[])].sort((a,b)=>(b.open-a.open)||((a.kind==='approx')-(b.kind==='approx')));
-  return list.length?`<div class="conflict-panel"><p class="helper conflict-intro">${t('conflict.intro')}</p><div class="conflict-list">${list.map(conflictCard).join('')}</div></div>`:empty(t('conflict.none_title'),t('conflict.none_text'));
+  return list.length?`<div class="conflict-panel"><p class="helper conflict-intro">${t('conflict.intro')}</p>${list.some(c=>c.document_report)?`<p class="helper">${t('document_report.conflict_help')}</p>`:''}<div class="conflict-list">${list.map(conflictCard).join('')}</div></div>`:empty(t('conflict.none_title'),t('conflict.none_text'));
 }
 document.addEventListener('click',async e=>{
   const adopt=e.target.closest('[data-conflict-adopt]'),both=e.target.closest('[data-conflict-both]'),undo=e.target.closest('[data-conflict-undo]');
@@ -305,6 +305,9 @@ function worksheetFile(file,name){
   const entry=file.worksheets?.find(s=>s.sheet_name===name);
   return entry?{...file,sheet_name:name,worksheet_entry:entry,survey_stats:(file.survey_stats||[]).filter(s=>s.sheet_name===name)}:file;
 }
+function relatedRecordsHeading(actions=''){
+  return `<div class="section-head related-records-head"><div class="related-records-title"><h3>${t('imp.detail.related_records')}</h3><a class="text-link" href="#activity/${activity.id}/data" data-work="related-records" aria-label="${t('ws.open_data')}">${t('label.data')} ${icon('arrow')}</a></div>${actions}</div>`;
+}
 function worksheetDetail(file,name){
   if(!file)return;
   const scoped=worksheetFile(file,name),entry=scoped.worksheet_entry;
@@ -324,7 +327,7 @@ function worksheetDetail(file,name){
     <button class="btn small danger-text" data-work="worksheet-remove" ${attrs}>${t('common.delete')}</button></div>
     <section class="drawer-section"><h3>${t('worksheet.details')}</h3><dl class="info-grid">${info.map(([k,v])=>`<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></section>
     ${single&&file.warning?`<section class="drawer-section"><h3>${t('imp.detail.processing_details')}</h3><p class="helper">${esc(file.warning)}</p></section>`:''}
-    ${entry.kind==='survey'||scoped.survey_stats.length?statisticsSection(scoped):''}<section class="drawer-section"><h3>${t('imp.detail.related_records')}</h3>
+    ${entry.kind==='survey'||scoped.survey_stats.length?statisticsSection(scoped):''}<section class="drawer-section">${relatedRecordsHeading()}
     ${records.map(r=>`<div class="evidence-record"><button class="cell-link" data-work="detail" data-id="${r.id}">${esc(r.title)}</button>${badge(r.review_status)}<small>${esc(label(r.category))} · ${t(imported.includes(r)?'imp.detail.imported_here':'imp.detail.linked_evidence')}</small></div>`).join('')||`<p class="muted">${t('imp.detail.no_related')}</p>`}</section>`);
   modal.classList.add('detail-drawer');
 }
@@ -625,7 +628,7 @@ function batchEdit() {
   const records=categoryRecords().filter(r=>selectedRecordIds.has(r.id));
   const keys=unique(records.flatMap(r=>Object.keys(r.fields)));
   openModal(t('ws.batch_edit_title',{n:records.length}),`<form id="batch-edit-form"><div class="form-field"><label for="batch-key">${t('ws.field')}</label><select id="batch-key" name="key">${keys.map(key=>`<option value="${key}">${esc(label(key))}</option>`).join('')}</select></div><div class="form-field"><label for="batch-value">${t('ws.new_value')}</label><input id="batch-value" name="value"></div><p class="helper">${t('ws.batch_edit_helper')}</p>${actionsFooter(t('ws.update_selected'))}</form>`);
-  $('#batch-edit-form').onsubmit=e=>{e.preventDefault();formSubmit(e.target,async fd=>{const key=fd.get('key'),raw=fd.get('value').trim(),numeric=['personnel_count','participant_count','working_hours','total_person_hours','resource_quantity','activity_duration_hours'].includes(key)||(activity.custom_fields||[]).some(f=>f.key===key&&f.field_type==='number');const value=raw===''?null:numeric?Number(raw):raw;if(numeric&&raw!==''&&!Number.isFinite(value))throw new Error(t('ws.enter_valid_number'));activity=await api(`/activities/${activity.id}/batch-edit`,'POST',{record_ids:records.map(r=>r.id),fields:{[key]:value}});selectedRecordIds.clear();modal.close();renderWorkspace();toast(t('ws.selected_updated'));});};
+  $('#batch-edit-form').onsubmit=e=>{e.preventDefault();formSubmit(e.target,async fd=>{const key=fd.get('key'),raw=fd.get('value').trim(),numeric=['personnel_count','participant_count','working_hours','total_person_hours','resource_quantity','activity_duration_hours','financial_amount','output_quantity','session_count','unique_participant_count','registration_count','response_count'].includes(key)||(activity.custom_fields||[]).some(f=>f.key===key&&f.field_type==='number');const value=raw===''?null:numeric?Number(raw):raw;if(numeric&&raw!==''&&!Number.isFinite(value))throw new Error(t('ws.enter_valid_number'));activity=await api(`/activities/${activity.id}/batch-edit`,'POST',{record_ids:records.map(r=>r.id),fields:{[key]:value}});selectedRecordIds.clear();modal.close();renderWorkspace();toast(t('ws.selected_updated'));});};
 }
 function linkEvidence(record) {
   openModal(t('ws.link_evidence_title'),`<form id="link-form"><div class="checkbox-list">${activity.files.map(file=>`<label><input type="checkbox" name="files" value="${file.id}" ${record.evidence_ids.includes(file.id)?'checked':''}> ${esc(file.name)}</label>`).join('')||`<p>${t('ws.no_files_uploaded')}</p>`}</div>${actionsFooter(t('ws.save_links'))}</form>`);
@@ -998,7 +1001,7 @@ document.addEventListener('click',async event=>{
       selectedRecordIds.clear();renderWorkspace();toast(confirm?t('ws.n_records_confirmed',{n:records.length}):t('ws.n_records_returned',{n:records.length}));
     }
     if(action==='category'||action==='category-link'){currentCategory=value;dataPage=0;selectedRecordIds.clear();if(action==='category-link')location.hash=`activity/${activity.id}/data`;else renderWorkspace();}
-    if(action==='review-import'){modal.close();currentCategory='all';dataQuery='';dataStatus='active';dataPage=0;selectedRecordIds.clear();location.hash=`activity/${activity.id}/data`;renderWorkspace();}
+    if(action==='review-import'||action==='related-records'){modal.close();currentCategory='all';dataQuery='';dataStatus='active';dataPage=0;selectedRecordIds.clear();location.hash=`activity/${activity.id}/data`;renderWorkspace();}
     if(action==='view'){dataView=value;renderWorkspace();}
     if(action==='page'){dataPage+=Number(value);selectedRecordIds.clear();renderWorkspace();}
     if(action==='queue'){reviewQueue=value;currentCategory='all';dataPage=0;dataQuery='';selectedRecordIds.clear();renderWorkspace();}

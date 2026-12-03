@@ -18,6 +18,7 @@ Clues (layer 2) come from clues.py: only verified clues of confirmed preparation
 import hashlib
 import json
 import re
+import document_report
 
 from localization import field_label, t
 
@@ -111,7 +112,7 @@ def load_clues(db, activity_id):
 
 
 def _active(activity):
-    return [r for r in activity["records"] if r["review_status"] != "excluded"]
+    return [r for r in activity["records"] if r["review_status"] != "excluded" and r["fields"].get("data_nature", "actual") == "actual"]
 
 
 def _lecturer_name(record):
@@ -133,7 +134,7 @@ def _value_conflicts(activity, clues):
     groups = {}
     for record in _active(activity):
         fields = record["fields"]
-        if record["category"] not in VALUE_FIELDS:
+        if record["category"] not in VALUE_FIELDS or document_report.links(record):
             continue
         source = record.get("source") or {}
         label = _text(fields.get("participant_group") if record["category"] == "outputs" else fields.get("personnel_role"))
@@ -307,10 +308,10 @@ def compute(db, activity):
     rejected = {i['ref']['clue_id'] for o in overrides for i in o['conflict']['items'] if i['ref'].get('clue_id')}
     # Unverified clues (value only from the model's reading of the wording) are shown for review, never compared.
     clues = [c for c in clues if c['id'] not in rejected and c.get('verified', 1)]
-    found = _value_conflicts(activity, clues) + _logic_conflicts(activity, clues) + _name_conflicts(activity, clues)
+    found = _value_conflicts(activity, clues) + _logic_conflicts(activity, clues) + _name_conflicts(activity, clues) + document_report.comparisons(activity)
     decisions = {row["conflict_key"]: dict(row) for row in db.execute("SELECT * FROM conflict_decisions WHERE activity_id=?", (activity["id"],))}
     for conflict in found:
-        refs = [json.dumps(i["ref"], sort_keys=True) + "=" + i["value"] for i in conflict["items"]]
+        refs = [json.dumps({k:v for k,v in i["ref"].items() if k != "record_id" or not i["ref"].get("document_key")}, sort_keys=True) + "=" + i["value"] for i in conflict["items"]]
         conflict["key"] = _key(conflict["rule"], refs)
         decision = decisions.get(conflict["key"]) or _legacy_decision(conflict, decisions)
         conflict["decision"] = {"decision": decision["decision"], "choice": decision["choice"], "note": decision["note"],
@@ -338,7 +339,7 @@ def _merge_shared(found, decisions):
     """One card per item: conflicts about the same field that share a value (e.g. the 76 from a recording compared
     with the records' total and with the questionnaire responses) are shown together. Earlier decisions on the separate
     cards are kept: when every part was decided, the merged card shows them all."""
-    mergeable = [c for c in found if c["kind"] in ("value", "logic", "row")]
+    mergeable = [c for c in found if c["kind"] in ("value", "logic", "row") and not c.get("document_report")]
     parent = {id(c): id(c) for c in mergeable}
 
     def root(x):
@@ -418,6 +419,8 @@ def dispatch(db, method, path, body, api):
         log("conflict_undone", None)
         return api.get_activity(db, activity["id"])
     note = body.get("note") or ""
+    if known[key].get("document_report") and decision == "both" and not str(note).strip():
+        raise api.RequestError("document_report.err.note")
     choice = body.get("choice")
     if decision not in ("adopt", "both") or not isinstance(note, str) or len(note) > 500:
         raise api.RequestError("conflict.err.invalid")

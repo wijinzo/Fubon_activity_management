@@ -275,7 +275,7 @@ def enrich(db, activity):
 def validate_payload(body, purpose, api):
     payload = body.get("payload")
     if not isinstance(payload, dict) or set(payload) - {"text", "location", "attendance_rows", "survey_rows",
-                                                        "transcript_segments", "transcription", "attendance_table", "attendance_extraction", "photo_extraction", "proposal_items", "proposal_extraction"}:
+                                                        "transcript_segments", "transcription", "attendance_table", "attendance_extraction", "photo_extraction", "proposal_items", "proposal_extraction", "report_items", "report_items_reviewed"}:
         raise api.RequestError("prep.err.payload")
     result = {"text": api.clean_text(payload.get("text", ""), "prepared_text", 50000),
               "location": api.clean_text(payload.get("location", ""), "source_location", 300),
@@ -309,6 +309,15 @@ def validate_payload(body, purpose, api):
         if purpose!='document':raise api.RequestError('proposal.err.items')
         result['proposal_items']=proposal.validate_items(payload['proposal_items'],api)
         result['text']=proposal.as_text(result['proposal_items'])
+    if 'report_items' in payload:
+        import document_report
+        if purpose != 'document': raise api.RequestError('document_report.err.items')
+        result['report_items'] = document_report.validate_items(payload['report_items'], api)
+        result['text'] = '\n\n'.join(filter(None, (result['text'], document_report.as_text(result['report_items']))))
+    if 'report_items_reviewed' in payload:
+        if purpose != 'document' or type(payload['report_items_reviewed']) is not bool:
+            raise api.RequestError('document_report.err.items')
+        result['report_items_reviewed'] = payload['report_items_reviewed']
     if len(json.dumps(result, ensure_ascii=False)) > 500000:
         raise api.RequestError("prep.err.too_large")
     return result
@@ -332,6 +341,8 @@ def switch_preparation_purpose(db, fid, body, api):
     db.execute('INSERT OR REPLACE INTO file_preparations VALUES (?,?,?,?,?,?)',(fid,purpose,payload,'pending_review',revision+1,timestamp))
     import attendance
     attendance.invalidate(db,fid,api)
+    import document_report
+    document_report.invalidate(db,fid,api)
     api.record_event(db,file['activity_id'],fid,'preparation_saved',{'changes':[{'field':'purpose','before':existing['purpose'] if existing else None,'after':purpose}],
         'revision':revision+1,'restored':bool(saved)},entity='file',label=file['name'])
     db.execute('UPDATE activities SET updated_at=? WHERE id=?',(timestamp,file['activity_id']))
@@ -347,6 +358,9 @@ def dispatch(db, method, path, body, api):
     if purpose_match and method=='POST':
         db.execute('BEGIN IMMEDIATE')
         return switch_preparation_purpose(db,purpose_match[1],body,api)
+    import document_report
+    report_result = document_report.dispatch(db, method, path, body, api)
+    if report_result is not None: return report_result
     apply_match = re.fullmatch(r'/api/files/(file_[a-f0-9]+)/document-apply', path)
     if apply_match:
         if method != 'POST': raise api.RequestError('err.method_not_supported', 405)
@@ -436,6 +450,7 @@ def dispatch(db, method, path, body, api):
             old = json.loads(existing["payload_json"]) if existing else {}
             import attendance
             attendance.invalidate(db, fid, api)
+            document_report.invalidate(db, fid, api)
             changes = api.field_changes({"status": existing["review_status"] if existing else None, "purpose": existing["purpose"] if existing else None,
                                          "text": old.get("text"), "location": old.get("location")},
                                         {"status": status, "purpose": purpose, "text": data.get("text"), "location": data.get("location")})

@@ -15,7 +15,7 @@ const LABELS = {};
 const VALUE_LABELS = {};
 const label = s => hasMessage('label.'+s) ? t('label.'+s) : activity?.field_labels?.[s] || s.replaceAll('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
 const sampleText = value => value;
-const displayValue = (key, value, demo=false) => ['personnel_type','contribution_stage','evaluation_method'].includes(key) && hasMessage('label.'+value) ? label(value) : sampleText(value,demo);
+const displayValue = (key, value, demo=false) => ['personnel_type','contribution_stage','evaluation_method','data_nature'].includes(key) && hasMessage('label.'+value) ? label(value) : sampleText(value,demo);
 // The server translates source labels and file warnings (X-Lang); kept so callers do not change.
 const sourceText = value => value;
 const recordSourceLabel = record => record.source_label || record.source?.label;
@@ -51,9 +51,9 @@ const groupsToOpen = new Set();
 const selectedRecordIds = new Set();
 let toastTimer;
 const definitions = {
-  stakeholders: {fields:{personnel_type:'text', personnel_role:'text', participant_group:'text', organization_name:'text'}},
-  inputs:{fields:{contribution_stage:'text', personnel_type:'text', personnel_role:'text', personnel_count:'integer', working_hours:'number', total_person_hours:'number', resource_item:'text', resource_quantity:'number', resource_unit:'text'}},
-  outputs:{fields:{participant_group:'text', organization_name:'text', participant_count:'integer', activity_duration_hours:'number'}},
+  stakeholders: {fields:{personnel_type:'text', personnel_role:'text', participant_group:'text', organization_name:'text', audience:'text', content_description:'long', data_nature:'text'}},
+  inputs:{fields:{contribution_stage:'text', personnel_type:'text', personnel_role:'text', personnel_count:'integer', working_hours:'number', total_person_hours:'number', resource_item:'text', resource_quantity:'number', resource_unit:'text', financial_amount:'number', currency:'text', content_description:'long', data_nature:'text'}},
+  outputs:{fields:{participant_group:'text', organization_name:'text', participant_count:'integer', activity_duration_hours:'number', unique_participant_count:'integer', registration_count:'integer', response_count:'integer', session_count:'integer', output_item:'text', output_quantity:'number', output_unit:'text', content_description:'long', data_nature:'text'}},
   impact:{fields:{evaluation_method:'text', quantitative_results:'long', evaluation_notes:'long', evidence_reference:'text'}},
   observations:{fields:{content_description:'long'}}
 };
@@ -72,7 +72,7 @@ function toast(text) { clearTimeout(toastTimer); $('#toast').textContent=text; $
 function badge(status) { const classes={pending_review:'amber',confirmed:'green',awaiting_adapter:'amber',needs_review:'amber',error:'red'};const text=label(status),cls=classes[status]||'';return `<span class="badge ${cls}">${text}</span>`; }
 function openModal(title,content) { $('#modal-content').innerHTML=`<div class="modal-head"><h2 id="modal-title">${esc(title)}</h2><button class="close-btn" data-action="close-modal" aria-label="${esc(t('common.close_dialog'))}">×</button></div>${content}`;if(!modal.open)modal.showModal(); }
 const actionsFooter = text => `<p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button class="btn" type="button" data-action="close-modal">${t('common.cancel')}</button><button class="btn primary" type="submit">${text}</button></div>`;
-const field = (key,value='',type='text',required=false) => `<div class="form-field"><label for="f-${esc(key)}">${label(key)}${required?' *':''}</label>${type==='long'?`<textarea id="f-${key}" name="${key}">${esc(value)}</textarea>`:`<input id="f-${key}" name="${key}" type="${type==='integer'||type==='number'?'number':type}" ${type==='integer'?'step="1" min="0"':type==='number'?'step="any" min="0"':''} ${required?'required':''} value="${esc(value)}" ${type==='text'?'maxlength="500"':''}>`}</div>`;
+const field = (key,value='',type='text',required=false) => `<div class="form-field"><label for="f-${esc(key)}">${label(key)}${required?' *':''}</label>${key==='data_nature'?`<select id="f-data_nature" name="data_nature">${['actual','planned','unclear'].map(v=>`<option value="${v}" ${v===(value||'actual')?'selected':''}>${t('label.'+v)}</option>`).join('')}</select>`:type==='long'?`<textarea id="f-${key}" name="${key}">${esc(value)}</textarea>`:`<input id="f-${key}" name="${key}" type="${type==='integer'||type==='number'?'number':type}" ${type==='integer'?'step="1" min="0"':type==='number'?'step="any" min="0"':''} ${required?'required':''} value="${esc(value)}" ${type==='text'?'maxlength="500"':''}>`}</div>`;
 function setButtonBusy(button,busy) { button.disabled=busy;button.classList.toggle('is-loading',busy);if(busy)button.setAttribute('aria-busy','true');else button.removeAttribute('aria-busy'); }
 async function formSubmit(form,callback) { const btn=form.querySelector('[type=submit]');setButtonBusy(btn,true);$('#form-error').textContent='';try {await callback(new FormData(form));} catch(e){$('#form-error').textContent=e.message;} finally {setButtonBusy(btn,false);} }
 
@@ -220,8 +220,8 @@ function recordForm(record=null,category=currentCategory) {
   const types={...categoryFields(category)};
   if(record)for(const [k,v] of Object.entries(record.fields))if(!types[k])types[k]=typeof v==='number'?'number':'text';
   const keys=record?Object.keys(record.fields):Object.keys(types);
-  openModal(record?t('app.edit_record'):t('app.add_category_record',{category:label(category).toLowerCase()}),`<p class="helper">${t('app.changes_require_review')}</p><form id="record-form">${field('title',sampleText(record?.title,activity.is_demo),'text',true)}<div class="form-grid">${keys.map(k=>field(k,displayValue(k,record?.fields[k],activity.is_demo),types[k])).join('')}</div>${actionsFooter(t('app.save_record'))}</form>`);
-  $('#record-form').addEventListener('submit',e=>{e.preventDefault();formSubmit(e.target,async fd=>{const fields={};for(const k of keys){const value=fd.get(k).trim();fields[k]=record&&value===String(displayValue(k,record.fields[k],activity.is_demo)??'')?record.fields[k]:value===''?null:['number','integer'].includes(types[k])?Number(value):value;}const title=record&&fd.get('title')===sampleText(record.title,activity.is_demo)?record.title:fd.get('title');const body={category,title,fields};if(!record)body.source={kind:'manual',label:'Manual entry'};activity=await api(record?`/records/${record.id}`:`/activities/${activity.id}/records`,record?'PATCH':'POST',body);modal.close();renderWorkspace();toast(t('app.record_saved'));});});
+  openModal(record?t('app.edit_record'):t('app.add_category_record',{category:label(category).toLowerCase()}),`<p class="helper">${t('app.changes_require_review')}</p><form id="record-form">${field('title',sampleText(record?.title,activity.is_demo),'text',true)}<div class="form-grid">${keys.map(k=>field(k,k==='data_nature'?record?.fields[k]:displayValue(k,record?.fields[k],activity.is_demo),types[k])).join('')}</div>${actionsFooter(t('app.save_record'))}</form>`);
+  $('#record-form').addEventListener('submit',e=>{e.preventDefault();formSubmit(e.target,async fd=>{const fields={};for(const k of keys){const value=fd.get(k).trim();fields[k]=k==='data_nature'&&!value?'actual':record&&value===String(displayValue(k,record.fields[k],activity.is_demo)??'')?record.fields[k]:value===''?null:['number','integer'].includes(types[k])?Number(value):value;}const title=record&&fd.get('title')===sampleText(record.title,activity.is_demo)?record.title:fd.get('title');const body={category,title,fields};if(!record)body.source={kind:'manual',label:'Manual entry'};activity=await api(record?`/records/${record.id}`:`/activities/${activity.id}/records`,record?'PATCH':'POST',body);modal.close();renderWorkspace();toast(t('app.record_saved'));});});
 }
 
 function deleteRecord(record) {

@@ -10,6 +10,8 @@ import re
 from zipfile import ZipFile
 import xml.etree.ElementTree as ET
 
+import document_report
+
 from localization import display_text, field_label, format_date, get_lang, html_lang, localize_text, normalize_lang, t, use_lang
 
 
@@ -764,6 +766,8 @@ def _column_summary(category, entries):
         for record in entries:
             fields = record["fields"]
             role = _text(fields.get("personnel_role")) or ""
+            if fields.get("financial_amount") is not None or not any(fields.get(k) is not None for k in ("resource_item", "personnel_count", "working_hours", "total_person_hours")):
+                continue
             if fields.get("resource_item") is not None:
                 key = ("resource", t("report.sum.resource_unit", item=fields["resource_item"], unit=fields["resource_unit"])
                        if fields.get("resource_unit") else t("report.sum.resource", item=fields["resource_item"]))
@@ -818,6 +822,11 @@ def _column_summary(category, entries):
             names = {r.get("source", {}).get("activity_name") or r.get("title", "") for r in group}
             label = t("report.sum.grouping", name=name, count=len(names)) if len(names) > 1 else name
             lines.append(f"{label}: " + " · ".join(parts + notes or [t("report.sum.no_numeric")]))
+    if category == 'inputs':
+        currencies = dict.fromkeys(r['fields'].get('currency') for r in entries if r['fields'].get('financial_amount') is not None)
+        for currency in currencies:
+            amount = _sum_numbers(r['fields'].get('financial_amount') for r in entries if r['fields'].get('currency') == currency)
+            lines.append(f"{field_label('financial_amount')}: {amount:g} {currency or ''}")
     return lines
 
 
@@ -832,43 +841,53 @@ def render_report(activity, records, lang=None):
 
 def _render_report(activity, records, lang):
     categories = tuple((category, t("report.col." + category)) for category in ("stakeholders", "inputs", "outputs", "impact"))
-    confirmed = [
+    reviewed = [
         record for record in records
         if record.get("review_status") == "confirmed"
         and record.get("category") in {category for category, _ in categories}
+        and not record.get("report_blocked")
+        and record.get("fields", {}).get("data_nature") != "unclear"
     ]
+    confirmed = [record for record in reviewed if document_report.report_actual(record)]
     pending = sum(record.get("review_status") == "pending_review" for record in records)
     sections = []
     for category, heading in categories:
-        entries = [record for record in confirmed if record.get("category") == category]
-        items = []
+        entries = [record for record in reviewed if record.get("category") == category]
+        items = []; planning_items = []
         for record in entries:
             fields = record.get("fields") or {}
             labels = {**record.get("source", {}).get("custom_field_labels", {}), **(activity.get("field_labels") or {})}
+            if document_report.links(record):
+                labels['content_description'] = str(t('document_report.description'))
             colon = "：" if get_lang() == "zh-TW" else ": "
             field_items = "".join(
                 f"<li><span>{escape(str(labels.get(key) or (t('label.unconfigured_custom_field') if str(key).startswith('custom_') else field_label(str(key)))))}</span>{colon}"
                 f"{escape(display_text(value, activity.get('is_demo', False), key))}</li>"
-                for key, value in fields.items()
+                for key, value in fields.items() if value not in (None, "")
             )
             source = record.get("source") or {}
             source_text = localize_text(str(source.get("label") or t("source.manual")))
             evidence = [file for file in activity.get("files", []) if file["id"] in record.get("evidence_ids", [])]
             evidence_html = "".join(f'<li>{escape(file["name"])}</li>' for file in evidence)
             evidence_html = f'<p class="source">{escape(t("report.supporting_evidence"))}</p><ul class="fields">{evidence_html}</ul>' if evidence else ""
+            document_sources = ''.join(f'<p class="source">{escape(str(t("document_report.source")))}: {escape(str(s["file_name"]))} · {escape(str(t("proposal.page", n=s["page"])))}</p><blockquote>{escape(s["quote"])}</blockquote>' for s in source.get('document_links', []))
+            evidence_html += document_sources
             calculation = ""
             if category == "inputs" and all(type(fields.get(key)) in (int, float) for key in ("personnel_count", "working_hours")):
                 people, hours = fields["personnel_count"], fields["working_hours"]
                 calculation = '<p class="source">' + escape(t("report.calculation", people=f"{people:g}", hours=f"{hours:g}", total=f"{people * hours:g}",
                                                                      recorded=display_text(fields.get("total_person_hours")))) + '</p>'
-            items.append(
+            destination = planning_items if fields.get("data_nature") == "planned" else items
+            destination.append(
                 f'<li class="record"><h3>{escape(display_text(record.get("title"), activity.get("is_demo", False)))}</h3>'
                 f'<ul class="fields">{field_items}</ul>'
                 f'<p class="source">{escape(t("report.source", source=source_text))}</p>{calculation}{evidence_html}</li>'
             )
         empty = t("report.empty_impact") if category == "impact" else t("report.empty")
         body = "".join(items) or f'<li class="empty">{escape(empty)}</li>'
-        summary_lines = _column_summary(category, entries)
+        if planning_items:
+            body += f'<li class="planning-reference"><h3>{escape(str(t("document_report.planning")))}</h3><ul>{"".join(planning_items)}</ul></li>'
+        summary_lines = _column_summary(category, [r for r in entries if document_report.report_actual(r)])
         column_summary = (
             f'<div class="column-summary"><h3>{escape(t("report.summary"))}</h3><ul>'
             + "".join(f"<li>{escape(line)}</li>" for line in summary_lines)

@@ -1,6 +1,7 @@
 """Read-only summaries and review hints. These are presentation rules, not SROI rules."""
 import json
 import math
+import document_report
 
 from localization import field_label, localize_text, t
 
@@ -51,6 +52,17 @@ def count_report_line(record, lang=None):
 
 def suggested_fields(record):
     fields = record["fields"]
+    if record['category'] == 'inputs' and present(fields.get('financial_amount')):
+        return ['financial_amount', 'currency']
+    if record['category'] == 'outputs' and present(fields.get('output_item')):
+        return ['output_item', 'output_quantity', 'output_unit']
+    if document_report.links(record) or record.get('source', {}).get('kind') == 'document_report':
+        if record['category'] == 'stakeholders':
+            return [k for k in ('organization_name', 'audience', 'participant_group', 'personnel_role') if present(fields.get(k))] or ['content_description']
+        if record['category'] == 'outputs':
+            return [k for k in ('participant_count', 'unique_participant_count', 'registration_count', 'response_count', 'session_count', 'activity_duration_hours') if present(fields.get(k))] or ['content_description']
+        if record['category'] == 'inputs' and not any(present(fields.get(k)) for k in ('resource_item', 'personnel_count', 'working_hours', 'total_person_hours')):
+            return ['content_description']
     if record.get('source',{}).get('kind')=='manual_count':
         kind, repeat, span = count_basis(record['source'])
         return ['participant_group','notes',count_field(kind, repeat)]+(['activity_date'] if span=='session' else [])
@@ -101,12 +113,17 @@ def enrich_activity(activity):
         factors = [fields.get(key) for key in ("personnel_count", "working_hours", "total_person_hours")]
         if all(type(value) in (int, float) for value in factors) and not math.isclose(factors[0] * factors[1], factors[2]):
             issues.append({"kind": "conflict", "message": t("issue.conflict")})
+        if record.get('document_sources_stale'):
+            issues.append({'kind': 'evidence', 'message': t('document_report.err.stale')})
+        elif record.get('report_blocked'):
+            issues.append({'kind': 'conflict', 'message': t('document_report.err.conflicts')})
         record["issues"] = [issue for issue in issues if issue["kind"] not in record.get("dismissed_issue_kinds", [])]
     active = [r for r in records if r["review_status"] != "excluded"]
-    confirmed = [r for r in active if r["review_status"] == "confirmed" and r["category"] in REPORT_CATEGORIES]
+    confirmed = [r for r in active if r["review_status"] == "confirmed" and r["category"] in REPORT_CATEGORIES and document_report.report_actual(r)]
     def metric(category, key, selected=None):
         # An approximate reviewed count is reported on its own line, never summed with exact counts.
         values = [r["fields"].get(key) for r in (confirmed if selected is None else selected) if r["category"] == category
+                  and document_report.report_actual(r)
                   and not (r.get("source", {}).get("kind") == "manual_count" and r["source"].get("approx"))]
         numbers = [v for v in values if type(v) in (int, float)]
         return sum(numbers) if numbers else None

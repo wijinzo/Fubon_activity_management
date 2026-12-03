@@ -65,6 +65,24 @@ def _m(en, zh):
 
 
 MESSAGES = {
+
+    'document_report.description': _m('Description', '內容說明'),
+    'document_report.err.items': _m('Invalid document report items. Check category, fields, source quotation and scope.', '檔案SROI 資料無效，請檢查分類、欄位、原文與範圍。'),
+    'document_report.err.currency': _m('Specify the currency for a financial amount.', '經費金額需註明幣別。'),
+    'document_report.err.measure': _m('Attendance visits require an explicit counting basis. Use the separate fields for unique people, registrations and responses.', '出席人次需註明計算口徑；不重複人數、報名數與回覆數請使用各自欄位。'),
+    'document_report.err.target': _m('Choose a current item in the same category and activity.', '請選擇同一活動、同一分類的有效項目。'),
+    'document_report.err.duplicate': _m('This content is already used or duplicates an existing item. Link it to that item instead.', '這份內容已採用或與既有項目重複，請選擇補充至既有項目。'),
+    'document_report.err.nature': _m('Clarify whether the content is planned or actual; do not mix their destinations.', '請確認資料是規劃或實際內容，兩種性質不能混入同一項目。'),
+    'document_report.err.conflicts': _m('Resolve the related Data conflicts before using or confirming this item.', '請先在「資料矛盾」處理相關差異，再採用或確認此項目。'),
+    'document_report.err.stale': _m('The document source changed or was removed. Recheck or replace its quotation before confirmation.', '檔案來源已變更或移除，請重新核對或替換引用後再確認。'),
+    'document_report.err.note': _m('Explain why both sources apply to different scopes.', '請說明兩份資料各自適用的範圍。'),
+    'document_report.document_value': _m('Document and record values differ for the same scope.', '檔案與紀錄在相同範圍有不同數值。'),
+    'document_report.document_duplicate': _m('Possible duplicate document data. Check scope before adding it to the report.', '檔案資料可能重複，納入報告前請核對範圍。'),
+    'document_report.document_scope': _m('Document descriptions differ or their comparison scope is incomplete. Check both sources.', '檔案描述不同或比對範圍不完整，請核對兩邊來源。'),
+    'document_report.planning': _m('Planning references', '規劃參考'),
+    'document_report.source': _m('Document source', '檔案來源'),
+    'document_report.conflict_help': _m('Use a source, edit the data, or keep both with a scope note. Unresolved document data is held out of report totals.', '可採用其中一份、修改資料，或說明範圍後保留雙方；未處理的檔案差異不納入報告統計。'),
+
     'proposal.err.read': _m('Cannot read this planning document. Use an unencrypted PDF (up to 10 pages), DOCX with readable text, UTF-8/UTF-16 TXT, or an image. Text limit: 50,000 characters.', '無法讀取企劃檔案。請使用未加密 PDF（最多 10 頁）、含可讀文字的 DOCX、UTF-8／UTF-16 TXT 或圖片，文字上限 50,000 字元。'),
     'proposal.err.items': _m('Invalid planning fields. Use at most 100 items with values and source quotations.', '企劃欄位無效，最多 100 項，每項需有內容及原文引用。'),
     'proposal.err.quote': _m('A quotation does not match the source text; the previous result was preserved.', '引用與原文不符，已保留原本的整理結果。'),
@@ -72,7 +90,7 @@ MESSAGES = {
     'proposal.no_key': _m('OpenAI is not configured. The document is saved and can be prepared manually.', '尚未設定 OpenAI，檔案已儲存，可手動整理。'),
     'proposal.err.consent': _m('Confirm sending the document content to OpenAI.', '請確認將企劃內容傳送至 OpenAI。'),
     'proposal.err.overwrite': _m('Explicitly allow replacing the current prepared document.', '請明確同意取代目前的企劃整理內容。'),
-    'proposal.done': _m('Planning draft prepared. Review its values and sources; these are plans, not actual outcomes.', '企劃草稿已整理完成，請核對內容與來源；這是計畫資料，不是實際成效。'),
+    'proposal.done': _m('Document data prepared. Review the source, data nature and report destinations.', '檔案資料已整理完成，請核對來源、資料性質與報告用途。'),
     'proposal.planned': _m('[Planning only — not actual results]', '【企劃／預計，非實際成果】'),
     'proposal.quote': _m('Source quote', '原文引用'),
     'proposal.page': _m('Page/section {n}', '第 {n} 頁／段'),
@@ -565,6 +583,18 @@ MESSAGES = {
 
 # Field labels (stored keys → people-facing names). Also used as {label} in validation errors.
 FIELD_LABELS = {
+    'actual': _m('Actual', '實際'),
+    'planned': _m('Planned', '規劃'),
+    'unclear': _m('Unclear', '尚不明確'),
+    'data_nature': _m('Data nature', '資料性質'),
+    'audience': _m('Target audience', '目標受眾'),
+    'financial_amount': _m('Financial amount', '經費金額'),
+    'currency': _m('Currency', '幣別'),
+    'session_count': _m('Session count', '場次數'),
+    'output_item': _m('Deliverable', '交付成果'),
+    'output_quantity': _m('Deliverable quantity', '成果數量'),
+    'output_unit': _m('Deliverable unit', '成果單位'),
+
     'unique_participant_count': _m('Unique participant count', '不重複參與人數'),
     'registration_count': _m('Registration count', '報名人數'),
     'response_count': _m('Questionnaire responses', '問卷回覆數'),
@@ -593,6 +623,7 @@ FIELD_LABELS = {
 FIELD_LABELS["project"] = FIELD_LABELS["project_name"]
 
 VALUE_LABELS = {
+    'actual': _m('Actual', '實際'), 'planned': _m('Planned', '規劃'), 'unclear': _m('Unclear', '尚不明確'),
     "internal": _m("Internal", "內部"), "external": _m("External", "外部"),
     "before": _m("Before", "活動前"), "during": _m("During", "活動期間"), "after": _m("After", "活動後"),
     "questionnaire": _m("Questionnaire", "問卷"), "interview": _m("Interview", "訪談"), "other": _m("Other", "其他"),
@@ -687,7 +718,7 @@ def list_join(items, lang=None):
 def display_text(value, is_demo=False, field=None):
     if value is None or value == "":
         return t("common.null")
-    if field in ("personnel_type", "contribution_stage", "evaluation_method"):
+    if field in ("personnel_type", "contribution_stage", "evaluation_method", "data_nature"):
         return value_label(value)
     return str(value)
 

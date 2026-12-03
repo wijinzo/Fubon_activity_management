@@ -24,6 +24,7 @@ import impact_workflow
 import impact_ai
 import slide_report
 import conflicts
+import document_report
 import clues
 import sheet_review
 import sheet_mapping
@@ -299,13 +300,17 @@ def validate_record(body, custom_fields=()):
             import math
             if not math.isfinite(value):
                 raise RequestError("err.finite_number")
-        if key in ("personnel_count", "participant_count", "unique_participant_count", "registration_count", "response_count") and value is not None and (type(value) is not int or value < 0):
+        if key in ("personnel_count", "participant_count", "unique_participant_count", "registration_count", "response_count", "session_count") and value is not None and (type(value) is not int or value < 0):
             raise RequestError("err.non_negative_integer", label=field_label(key))
-        if key in ("working_hours", "total_person_hours", "resource_quantity", "activity_duration_hours") and value is not None and (type(value) not in (int, float) or value < 0):
+        if key in ("working_hours", "total_person_hours", "resource_quantity", "activity_duration_hours", "financial_amount", "output_quantity") and value is not None and (type(value) not in (int, float) or value < 0):
             raise RequestError("err.non_negative_number", label=field_label(key))
         custom = next((f for f in custom_fields if f["key"] == key), None)
         if custom and custom["field_type"] == "number" and value is not None and (type(value) not in (int, float) or value < 0):
             raise RequestError("err.non_negative_number", label=custom["label"])
+    if fields.get('financial_amount') is not None and not fields.get('currency'):
+        raise RequestError('document_report.err.currency')
+    if (fields.get('data_nature') or 'actual') not in document_report.NATURES:
+        raise RequestError('document_report.err.nature')
     source = body.get("source", {"kind": "manual", "label": str(t("source.manual", "en"))})
     if not isinstance(source, dict) or len(json.dumps(source)) > 100000:
         raise RequestError("err.invalid_source")
@@ -368,7 +373,10 @@ def get_activity(db, activity_id):
     result["field_labels"] = {f["key"]: f["label"] for f in result["custom_fields"]}
     activity = enrich_activity(impact_ai.enrich(db, impact_workflow.enrich(db, result)))
     activity["clues"] = clues.with_adoptions(db, clues.current(db, activity_id), activity_id)
+    activity["document_candidates"] = document_report.candidates(activity)
     activity["conflicts"] = conflicts.compute(db, activity)
+    document_report.set_eligibility(activity)
+    enrich_activity(activity)
     activity["summary"]["open_conflicts"] = sum(c["open"] for c in activity["conflicts"])
     return activity
 
@@ -409,13 +417,15 @@ def record_event(db, activity_id, record_id, action, details=None, entity="recor
 
 
 def check_confirmation(db, activity_id, record_ids):
-    records = {r["id"]: r for r in get_activity(db, activity_id)["records"]}
+    records_activity = get_activity(db, activity_id)
+    records = {r["id"]: r for r in records_activity["records"]}
     for rid in record_ids:
         record = records[rid]
         if record['source'].get('kind') == 'attendance':
             prep = db.execute('SELECT revision,review_status FROM file_preparations WHERE file_id=?', (record['source'].get('file_id'),)).fetchone()
             if not prep or prep['review_status'] != 'confirmed' or prep['revision'] != record['source'].get('attendance_revision'):
                 raise RequestError('attendance.err.stale')
+        document_report.check_confirmation(record, records_activity, sys.modules[__name__])
         if record.get("citations_stale"):
             raise RequestError("err.citations_stale")
         if any(c["review_status"] != "confirmed" for c in record.get("citations", [])):
@@ -1108,7 +1118,7 @@ def dispatch(method, path, body, query=None):
                         if warnings:
                             raise RequestError("err.map_row_not_numeric", row=number, label=target_activity["field_labels"][key])
                         fields[key] = parsed
-                    if key in ("personnel_count", "participant_count", "working_hours", "total_person_hours", "resource_quantity", "activity_duration_hours"):
+                    if key in ("personnel_count", "participant_count", "working_hours", "total_person_hours", "resource_quantity", "activity_duration_hours", "financial_amount", "output_quantity"):
                         warnings = []
                         parsed = a_excel_report._number(value, warnings, key, integer=key in ("personnel_count", "participant_count"))
                         if warnings:
@@ -1198,7 +1208,7 @@ def _application(environ, start_response):
                     extra.append(("Content-Disposition", 'attachment; filename="activity-report.html"'))
             else:
                 content, mime = json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8"
-        elif method == "GET" and path in ("/", "/i18n.js", "/app.js", "/workspace.js", "/impact.js", "/audio.js", "/attendance.js", "/photo.js", "/document.js", "/sheet_mapping.js", "/upload_usage.js", "/attendance.css", "/style.css", "/workspace.css", "/impact.css", "/zh.css"):
+        elif method == "GET" and path in ("/", "/i18n.js", "/app.js", "/workspace.js", "/impact.js", "/audio.js", "/attendance.js", "/photo.js", "/document.js", "/document_report.js", "/sheet_mapping.js", "/upload_usage.js", "/attendance.css", "/style.css", "/workspace.css", "/impact.css", "/zh.css"):
             name = "index.html" if path == "/" else path[1:]
             content = (ROOT / "static" / name).read_bytes()
             mime = ("text/html" if name.endswith(".html") else "text/javascript" if name.endswith(".js") else "text/css") + "; charset=utf-8"

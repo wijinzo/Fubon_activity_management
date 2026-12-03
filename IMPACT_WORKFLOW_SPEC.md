@@ -365,3 +365,11 @@ library. The Evidence drawer's header actions wrap.
 
 Tests: `tests/test_impact_ai.py` (synthetic workbook, mocked opener, no network).
 
+
+## Report document extension (2026-12-03)
+
+`PROJECT_SPEC.md` > Document data for reports defines `report_items`, source snapshots, atomic adoption,
+existing-conflict-card integration and planned/actual report separation. This extends document preparation for the
+report's stakeholders, inputs and outputs; it does not change Impact drafting or final-impact integration.
+The document process returns existing planning items and report candidates in the same page pass. Confirming the
+source still creates no report records. Only explicit preview/confirmation adopts candidates as pending records.

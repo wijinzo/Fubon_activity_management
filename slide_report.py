@@ -12,6 +12,8 @@ Routes:
 import html
 import json
 import re
+import document_report
+from localization import field_label, display_text, t
 from collections import Counter
 
 CELLS = ("stakeholders", "inputs", "outputs", "impact")
@@ -42,7 +44,7 @@ def _sum(values):
 
 
 def _confirmed(activity, category):
-    return [r for r in activity["records"] if r["category"] == category and r["review_status"] == "confirmed"]
+    return [r for r in activity["records"] if r["category"] == category and r["review_status"] == "confirmed" and document_report.report_actual(r) and r.get("source", {}).get("kind") != "document_report"]
 
 
 def _responses(activity):
@@ -225,12 +227,29 @@ def cells(db, activity):
     out = {}
     for cell in CELLS:
         generated = GENERATORS[cell](activity)
+        document_parts = []
+        for record in activity['records']:
+            if record['category'] != cell or record['review_status'] != 'confirmed' or record.get('report_blocked'):
+                continue
+            fields = record['fields']; nature = fields.get('data_nature') or 'actual'
+            if nature == 'unclear': continue
+            full = record.get('source', {}).get('kind') == 'document_report' or nature == 'planned'
+            if not full and not document_report.links(record): continue
+            extra_keys = {'audience', 'financial_amount', 'currency', 'session_count', 'output_item', 'output_quantity', 'output_unit', 'content_description'}
+            values = '\n'.join(f"- {t('document_report.description', 'zh-TW') if k == 'content_description' else field_label(k, 'zh-TW')}：{display_text(v, field=k)}" for k, v in fields.items()
+                               if v not in (None, '') and k != 'data_nature' and (full or k in extra_keys))
+            if values:
+                prefix = '規劃參考｜' if nature == 'planned' else ''
+                document_parts.append(prefix + record['title'] + '\n' + values)
+        if document_parts:
+            generated = '\n\n'.join(([generated] if _confirmed(activity, cell) else []) + document_parts)
+
         text = edits.get(cell, generated)
         out[cell] = {"text": text, "generated": generated, "edited": cell in edits, "missing": BLANK in text, "conflicts": []}
     # Open data conflicts (conflicts.py) that touch a cell's numbers or names are listed with it.
     for conflict in activity.get("conflicts", []):
         if conflict.get("open"):
-            out[CONFLICT_CELLS.get(conflict.get("field"), "outputs")]["conflicts"].append(conflict["message"])
+            out[conflict.get("category") or CONFLICT_CELLS.get(conflict.get("field"), "outputs")]["conflicts"].append(conflict["message"])
     return out
 
 
