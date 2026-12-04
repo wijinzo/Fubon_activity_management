@@ -3,6 +3,8 @@
 const workspaceTabs = ['overview','data','evidence','impact','review','report'];
 let workspacePage = 'overview', workspaceActivityId = null;
 let dataQuery = '', dataStatus = 'active', dataSort = 'source', dataView = 'table', dataGroup = 'default', dataPage = 0;
+// Set when SROI data is opened from an uploaded file: {ids, name, target}. Shows only that file's records and marks the clicked one.
+let dataFocus = null;
 const collapsedWorkbooks=new Set();
 let reviewQueue = 'pending', evidenceQuery = '', listStatus = 'all', listProject = 'all', currentProject = null;
 let overviewScope = 'all', lastRoutedHash = '';
@@ -123,6 +125,7 @@ function activityTable(rows) {
 }
 function empty(title,text='') { return `<div class="empty-state"><div class="empty-symbol">${icon('folder')}</div><h3>${esc(title)}</h3>${text?`<p>${esc(text)}</p>`:''}</div>`; }
 function metricCard(name,value,note='') {return `<div class="metric-card"><span>${esc(name)}</span><strong>${fmt(value)}</strong>${note?`<small>${esc(note)}</small>`:''}</div>`;}
+const DATA_TABS=['all','stakeholders','inputs','outputs','observations','survey'];
 function scopeRecords() {return activity.records.filter(r=>r.review_status!=='excluded');}
 function queueMatches(record) {
   if(record.review_status==='excluded')return false;
@@ -131,15 +134,47 @@ function queueMatches(record) {
   return record.issues?.some(issue=>issue.kind===reviewQueue);
 }
 function filteredRecords() {
-  let records=activity.records.filter(r=>workspacePage==='review'?queueMatches(r):(currentCategory==='all'?r.category!=='impact':r.category===currentCategory));
-  if(workspacePage!=='review')records=records.filter(r=>dataStatus==='all'||(dataStatus==='active'?r.review_status!=='excluded':r.review_status===dataStatus));
+  let records=activity.records.filter(r=>workspacePage==='review'?queueMatches(r):inDataTab(r,currentCategory));
+  if(workspacePage!=='review'&&dataFocus)records=records.filter(r=>dataFocus.ids.has(r.id));
+  else if(workspacePage!=='review')records=records.filter(r=>dataStatus==='all'||(dataStatus==='active'?r.review_status!=='excluded':r.review_status===dataStatus));
   records=records.filter(r=>[r.title,r.category,...Object.values(r.fields),...Object.values(r.source)].join(' ').toLowerCase().includes(dataQuery.toLowerCase()));
   if(dataSort==='title')records.sort((a,b)=>a.title.localeCompare(b.title));
   if(dataSort==='organization')records.sort((a,b)=>String(a.fields.organization_name||'').localeCompare(String(b.fields.organization_name||'')));
   if(dataSort==='updated')records.sort((a,b)=>b.updated_at.localeCompare(a.updated_at));
+  // Pending review first, then confirmed, then excluded; the chosen order applies within each (stable sort).
+  const rank={pending_review:0,confirmed:1,excluded:2};
+  records.sort((a,b)=>(rank[a.review_status]??1)-(rank[b.review_status]??1));
   return records;
 }
-categoryRecords = () => filteredRecords().slice(dataPage*pageSize,(dataPage+1)*pageSize);
+categoryRecords = () => {
+  const {survey,rest}=splitSurvey(filteredRecords());
+  return [...survey,...rest.slice(dataPage*pageSize,(dataPage+1)*pageSize)];
+};
+// A questionnaire is stored one question per record in several categories (ratings → impact, choice and open
+// questions → observations, respondents/speakers → stakeholders/inputs/outputs). Screens show it as one unit.
+const SURVEY_PARTS=[['rating','ws.survey_part.rating'],['choice','ws.survey_part.choice'],['text','ws.survey_part.text'],['derived','ws.survey_part.derived']];
+function surveyKey(r){const s=r.source||{};return s.survey?`${s.file_id||''}::${s.sheet_name||''}`:'';}
+function surveyPart(r){const rule=r.source.survey.rule||'';return rule==='rating_distribution'?'rating':rule==='open_text'?'text':/_counts$/.test(rule)?'choice':'derived';}
+function inDataTab(r,tab){
+  if(tab==='survey')return !!surveyKey(r);
+  if(tab==='observations')return r.category==='observations'&&!surveyKey(r);
+  return tab==='all'?r.category!=='impact':r.category===tab;
+}
+function splitSurvey(records){
+  if(workspacePage!=='review'&&currentCategory!=='survey')return {survey:[],rest:records};
+  return {survey:records.filter(surveyKey),rest:records.filter(r=>!surveyKey(r))};
+}
+function surveyCards(records){
+  const groups=new Map();
+  for(const r of records){const k=surveyKey(r);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(r);}
+  return [...groups].sort((a,b)=>Number(!a[1].some(r=>r.review_status==='pending_review'))-Number(!b[1].some(r=>r.review_status==='pending_review'))).map(([key,rows])=>{
+    const src=rows[0].source, pending=rows.filter(r=>r.review_status==='pending_review').length;
+    const parts=SURVEY_PARTS.map(([part,title])=>[part,title,rows.filter(r=>surveyPart(r)===part)]).filter(([,,list])=>list.length);
+    const groupKey=[activity.id,'survey',key].join(':::');
+    if(groupsToOpen.delete(groupKey))expandedGroupKeys.add(groupKey);
+    return `<details class="record-group survey-card" data-group-key="${esc(groupKey)}" ${expandedGroupKeys.has(groupKey)?'open':''}><summary><span><strong>${t('ws.survey_card_title',{name:esc(src.file_name||src.label||''),sheet:esc(src.sheet_name||'')})}</strong><small>${parts.map(([,title,list])=>t(title)+' '+list.length).join(' · ')}</small></span><span class="group-meta">${pending?t('ws.n_pending',{n:pending}):t('label.confirmed')}</span></summary>${pending?`<div class="survey-card-actions"><span class="muted">${t('ws.survey_card_hint')}</span><button type="button" class="btn small soft" data-work="survey-confirm" data-value="${esc(key)}">${icon('check')} ${t('ws.survey_confirm_all',{n:pending})}</button></div>`:''}${parts.map(([part,title,list])=>`<h4 class="survey-part">${t(title)}${part==='derived'?` <small>${t('ws.survey_part.derived_note')}</small>`:''}</h4>${recordsTable(list,part==='rating'?['quantitative_results']:[])}`).join('')}</details>`;
+  }).join('');
+}
 function tableColumns() {
   if(customColumns[currentCategory])return customColumns[currentCategory];
   const shared=(activity.custom_fields||[]).filter(f=>f.category===currentCategory).map(f=>f.key);
@@ -147,10 +182,10 @@ function tableColumns() {
 }
 function recordRow(record,columns) {
   const problems=record.issues?.length||0;
-  return `<tr data-detail-record="${record.id}" tabindex="0" aria-label="${t('ws.open_details_for',{name:esc(record.title)})}"><td class="select-cell"><input type="checkbox" data-select-record data-id="${record.id}" aria-label="${t('ws.select_name',{name:esc(record.title)})}" ${selectedRecordIds.has(record.id)?'checked':''}></td><td class="record-name"><button class="cell-link" data-work="detail" data-id="${record.id}">${esc(record.title)}</button><span class="subtext">${esc(record.source.activity_name||label(record.category))}${problems?` · <button class="issue-link" data-work="detail" data-id="${record.id}">${t('ws.n_review_hints',{n:problems})}</button>`:''}</span></td>${columns.map(key=>`<td><button class="cell-edit" data-work="inline" data-id="${record.id}" data-field="${key}" aria-label="${t('ws.edit_field_for',{field:esc(label(key)),name:esc(record.title)})}">${fmt(displayValue(key,record.fields[key]))}</button></td>`).join('')}<td>${badge(record.review_status)}</td><td class="source-cell"><button class="source-link" data-work="detail" data-id="${record.id}">${esc(record.source_label||record.source.label||t('label.manual'))}</button><small>${t('ws.n_linked_evidence',{n:record.evidence_ids.length})}</small></td><td><button class="btn icon-btn" data-work="detail" data-id="${record.id}" aria-label="${t('ws.open_name',{name:esc(record.title)})}">${icon('arrow')}</button></td></tr>`;
+  const focused=dataFocus?.target===record.id&&workspacePage!=='review';
+  return `<tr data-detail-record="${record.id}" class="${focused?'focus-target':''}" tabindex="0" aria-label="${t('ws.open_details_for',{name:esc(record.title)})}"><td class="select-cell"><input type="checkbox" data-select-record data-id="${record.id}" aria-label="${t('ws.select_name',{name:esc(record.title)})}" ${selectedRecordIds.has(record.id)?'checked':''}></td><td class="record-name"><button class="cell-link" data-work="detail" data-id="${record.id}">${esc(record.title)}</button><span class="subtext">${esc(record.source.activity_name||label(record.category))}${problems?` · <button class="issue-link" data-work="detail" data-id="${record.id}">${t('ws.n_review_hints',{n:problems})}</button>`:''}</span></td>${columns.map(key=>`<td><button class="cell-edit" data-work="inline" data-id="${record.id}" data-field="${key}" aria-label="${t('ws.edit_field_for',{field:esc(label(key)),name:esc(record.title)})}">${fmt(displayValue(key,record.fields[key]))}</button></td>`).join('')}<td>${badge(record.review_status)}</td><td class="source-cell"><button class="source-link" data-work="detail" data-id="${record.id}">${esc(record.source_label||record.source.label||t('label.manual'))}</button><small>${t('ws.n_linked_evidence',{n:record.evidence_ids.length})}</small></td><td><button class="btn icon-btn" data-work="detail" data-id="${record.id}" aria-label="${t('ws.open_name',{name:esc(record.title)})}">${icon('arrow')}</button></td></tr>`;
 }
-function recordsTable(records) {
-  const columns=tableColumns();
+function recordsTable(records,columns=tableColumns()) {
   return `<div class="table-scroll"><table class="dense-table data-table"><thead><tr><th class="select-cell">${t('common.select')}</th><th>${t('ws.record')}</th>${columns.map(key=>`<th>${esc(label(key))}</th>`).join('')}<th>${t('common.status')}</th><th>${t('ws.source_evidence')}</th><th><span class="sr-only">${t('common.details')}</span></th></tr></thead><tbody>${records.map(r=>recordRow(r,columns)).join('')}</tbody></table></div>`;
 }
 function groupedRecords(records) {
@@ -172,10 +207,10 @@ function bulkToolbar() {
   return `<div class="batch-toolbar"><label class="select-all"><input type="checkbox" data-select-all aria-label="${t('ws.select_all_visible')}"> ${t('ws.select_page')}</label><span class="selection-count" aria-live="polite">${t('ws.n_selected',{n:0})}</span><button class="btn small soft" data-action="confirm-selected" disabled>${icon('check')} ${t('common.confirm')}</button><button class="btn small" data-action="reopen-selected" disabled>${icon('review')} ${t('common.return_to_review')}</button><button class="btn small" data-work="batch-edit" disabled>${t('ws.edit_selected')}</button><button class="btn small" data-work="exclude" disabled>${t('ws.exclude')}</button><button class="btn small danger-text" data-action="delete-selected" disabled>${icon('trash')} ${t('common.delete')}</button></div>`;
 }
 function dataBody() {
-  const all=filteredRecords();
+  const {survey,rest:all}=splitSurvey(filteredRecords());
   dataPage=Math.min(dataPage,Math.max(0,Math.ceil(all.length/pageSize)-1));
-  const page=categoryRecords();
-  return `<div class="data-toolbar"><div class="search">${icon('search')}<input id="record-query" type="search" aria-label="${t('ws.search_records')}" placeholder="${t('ws.search_records_placeholder')}" value="${esc(dataQuery)}"></div>${workspacePage!=='review'?`<select id="data-status" aria-label="${t('ws.review_status')}">${[['active','ws.active_records'],['all','ws.all_statuses'],['pending_review','label.pending_review'],['confirmed','label.confirmed'],['excluded','label.excluded']].map(([value,key])=>`<option value="${value}" ${dataStatus===value?'selected':''}>${t(key)}</option>`).join('')}</select>`:''}<select id="data-sort" aria-label="${t('ws.sort_records')}">${[['source','ws.sort_source'],['title','ws.sort_title'],['organization','ws.organization'],['updated','ws.sort_updated']].map(([value,key])=>`<option value="${value}" ${dataSort===value?'selected':''}>${t(key)}</option>`).join('')}</select><button class="btn small" data-work="columns">${t('ws.columns')}</button><div class="view-switch" aria-label="${t('ws.data_view')}"><button class="${dataView==='table'?'active':''}" data-work="view" data-value="table" aria-pressed="${dataView==='table'}">${t('ws.view_table')}</button><button class="${dataView==='grouped'?'active':''}" data-work="view" data-value="grouped" aria-pressed="${dataView==='grouped'}">${t('ws.view_grouped')}</button></div></div>${dataView==='grouped'?`<div class="group-controls"><label for="data-group">${t('ws.group_by')}</label><select id="data-group"><option value="default">${t('ws.group_default')}</option><option value="organization">${t('label.organization_name')}</option><option value="activity">${t('ws.group_activity')}</option></select></div>`:''}${bulkToolbar()}<div class="table-content">${page.length?(dataView==='table'?recordsTable(page):groupedRecords(page)):empty(t('ws.no_matching_records'),workspacePage==='review'?t('ws.empty_review_queue'):t('ws.empty_data_text'))}</div><div class="pagination"><span>${t('ws.page_range',{start:all.length?dataPage*pageSize+1:0,end:Math.min((dataPage+1)*pageSize,all.length),total:all.length})}</span><div class="actions"><button class="btn small" data-work="page" data-value="-1" ${dataPage?'':'disabled'}>${t('common.previous')}</button><span>${t('ws.page_of',{page:dataPage+1,pages:Math.max(1,Math.ceil(all.length/pageSize))})}</span><button class="btn small" data-work="page" data-value="1" ${(dataPage+1)*pageSize<all.length?'':'disabled'}>${t('common.next')}</button></div></div>`;
+  const page=all.slice(dataPage*pageSize,(dataPage+1)*pageSize);
+  return `<div class="data-toolbar"><div class="search">${icon('search')}<input id="record-query" type="search" aria-label="${t('ws.search_records')}" placeholder="${t('ws.search_records_placeholder')}" value="${esc(dataQuery)}"></div>${workspacePage!=='review'?`<select id="data-status" aria-label="${t('ws.review_status')}">${[['active','ws.active_records'],['all','ws.all_statuses'],['pending_review','label.pending_review'],['confirmed','label.confirmed'],['excluded','label.excluded']].map(([value,key])=>`<option value="${value}" ${dataStatus===value?'selected':''}>${t(key)}</option>`).join('')}</select>`:''}<select id="data-sort" aria-label="${t('ws.sort_records')}">${[['source','ws.sort_source'],['title','ws.sort_title'],['organization','ws.organization'],['updated','ws.sort_updated']].map(([value,key])=>`<option value="${value}" ${dataSort===value?'selected':''}>${t(key)}</option>`).join('')}</select><button class="btn small" data-work="columns">${t('ws.columns')}</button><div class="view-switch" aria-label="${t('ws.data_view')}"><button class="${dataView==='table'?'active':''}" data-work="view" data-value="table" aria-pressed="${dataView==='table'}">${t('ws.view_table')}</button><button class="${dataView==='grouped'?'active':''}" data-work="view" data-value="grouped" aria-pressed="${dataView==='grouped'}">${t('ws.view_grouped')}</button></div></div>${dataView==='grouped'?`<div class="group-controls"><label for="data-group">${t('ws.group_by')}</label><select id="data-group"><option value="default">${t('ws.group_default')}</option><option value="organization">${t('label.organization_name')}</option><option value="activity">${t('ws.group_activity')}</option></select></div>`:''}${workspacePage!=='review'&&dataFocus?`<div class="focus-banner" role="status"><span>${t('ws.focus_file',{name:esc(dataFocus.name),n:dataFocus.ids.size})}</span><button type="button" class="btn small" data-work="focus-clear">${t('ws.focus_clear')}</button></div>`:''}${bulkToolbar()}<div class="table-content">${survey.length?`<div class="survey-cards">${surveyCards(survey)}</div>`:''}${page.length?(dataView==='table'?recordsTable(page):groupedRecords(page)):survey.length?'':empty(t('ws.no_matching_records'),workspacePage==='review'?t('ws.empty_review_queue'):t('ws.empty_data_text'))}</div><div class="pagination"><span>${t('ws.page_range',{start:all.length?dataPage*pageSize+1:0,end:Math.min((dataPage+1)*pageSize,all.length),total:all.length})}</span><div class="actions"><button class="btn small" data-work="page" data-value="-1" ${dataPage?'':'disabled'}>${t('common.previous')}</button><span>${t('ws.page_of',{page:dataPage+1,pages:Math.max(1,Math.ceil(all.length/pageSize))})}</span><button class="btn small" data-work="page" data-value="1" ${(dataPage+1)*pageSize<all.length?'':'disabled'}>${t('common.next')}</button></div></div>`;
 }
 function overviewPanel() {
   const s=activity.summary, active=scopeRecords(), confirmed=active.filter(r=>r.review_status==='confirmed');
@@ -301,12 +336,29 @@ function reviewPanel() {
   const queues=[['pending','label.pending_review'],['missing','ws.queue_missing'],['duplicate','ws.queue_duplicate'],['conflict','ws.queue_conflict'],['ai','ws.queue_ai'],['inferred','ws.queue_inferred'],['suggestion','ws.queue_suggestion'],['evidence','ws.queue_evidence'],['changes','ws.queue_changes']];
   return `<div class="review-layout"><aside class="panel queue-list"><h2>${t('ws.review_queues')}</h2>${queues.map(([key,title])=>{const count=key==='changes'?(activity.change_log||[]).length:key==='conflict'?(activity.summary.open_conflicts||0):scopeRecords().filter(r=>key==='pending'?r.review_status==='pending_review':r.issues?.some(i=>i.kind===key)).length;return `<button class="queue ${reviewQueue===key?'active':''}" data-work="queue" data-value="${key}" aria-pressed="${reviewQueue===key}"><span>${t(title)}</span><span>${count}</span></button>`;}).join('')}<div class="queue-divider"></div><a class="queue" href="#activity/${activity.id}/evidence"><span>${t('ws.import_issues')}</span><span>${activity.files.filter(f=>['error','no_records','awaiting_adapter','needs_setup'].includes(f.status)||f.warning).length}</span></a></aside><section class="panel"><div class="section-head review-title"><h2>${t(queues.find(([key])=>key===reviewQueue)?.[1]||'label.review')}</h2><span class="muted">${t('ws.hints_human')}</span></div>${reviewQueue==='conflict'?conflictsPanel():reviewQueue==='changes'?changeLogPanel():dataBody()}</section></div>`;
 }
+// Open SROI data with only the records of one uploaded file (or worksheet); the clicked record is marked and scrolled to.
+function openRelatedRecords(fileId,sheet,target){
+  const file=activity.files.find(f=>f.id===fileId);if(!file)return;
+  const ids=new Set(uploadedFileUsage(sheet?worksheetFile(file,sheet):file).records.map(r=>r.id));
+  const record=activity.records.find(r=>r.id===target);
+  // Impact written elsewhere (not questionnaire ratings) lives on the Impact page, not in SROI data: open its details.
+  if(record&&record.category==='impact'&&!surveyKey(record)){detailDrawer(record);return;}
+  modal.close();
+  dataFocus={scroll:!!record,ids,name:sheet&&(file.worksheets||[]).filter(s=>!s.deleted_at).length>1?`${file.name} › ${sheet}`:file.name,target:record?.id||''};
+  currentCategory=record?(surveyKey(record)?'survey':record.category):'all';
+  dataQuery='';dataPage=0;selectedRecordIds.clear();
+  workspacePage='data';
+  if(record&&!surveyKey(record)){dataView='table';const idx=filteredRecords().filter(r=>!surveyKey(r)||currentCategory!=='survey').findIndex(r=>r.id===record.id);dataPage=Math.max(0,Math.floor(idx/pageSize));}
+  if(record&&surveyKey(record))groupsToOpen.add([activity.id,'survey',surveyKey(record)].join(':::'));
+  if(location.hash!==`#activity/${activity.id}/data`)location.hash=`activity/${activity.id}/data`;
+  renderWorkspace();
+}
 function worksheetFile(file,name){
   const entry=file.worksheets?.find(s=>s.sheet_name===name);
   return entry?{...file,sheet_name:name,worksheet_entry:entry,survey_stats:(file.survey_stats||[]).filter(s=>s.sheet_name===name)}:file;
 }
-function relatedRecordsHeading(actions=''){
-  return `<div class="section-head related-records-head"><div class="related-records-title"><h3>${t('imp.detail.related_records')}</h3><a class="text-link" href="#activity/${activity.id}/data" data-work="related-records" aria-label="${t('ws.open_data')}">${t('label.data')} ${icon('arrow')}</a></div>${actions}</div>`;
+function relatedRecordsHeading(actions='',file=null,sheet=''){
+  return `<div class="section-head related-records-head"><div class="related-records-title"><h3>${t('imp.detail.related_records')}</h3><a class="text-link" href="#activity/${activity.id}/data" data-work="related-records" ${file?`data-file="${file.id}" data-sheet="${esc(sheet)}"`:''} aria-label="${t('ws.open_data')}">${t('label.data')} ${icon('arrow')}</a></div>${actions}</div>`;
 }
 function worksheetDetail(file,name){
   if(!file)return;
@@ -327,8 +379,8 @@ function worksheetDetail(file,name){
     <button class="btn small danger-text" data-work="worksheet-remove" ${attrs}>${t('common.delete')}</button></div>
     <section class="drawer-section"><h3>${t('worksheet.details')}</h3><dl class="info-grid">${info.map(([k,v])=>`<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></section>
     ${single&&file.warning?`<section class="drawer-section"><h3>${t('imp.detail.processing_details')}</h3><p class="helper">${esc(file.warning)}</p></section>`:''}
-    ${entry.kind==='survey'||scoped.survey_stats.length?statisticsSection(scoped):''}<section class="drawer-section">${relatedRecordsHeading()}
-    ${records.map(r=>`<div class="evidence-record"><button class="cell-link" data-work="detail" data-id="${r.id}">${esc(r.title)}</button>${badge(r.review_status)}<small>${esc(label(r.category))} · ${t(imported.includes(r)?'imp.detail.imported_here':'imp.detail.linked_evidence')}</small></div>`).join('')||`<p class="muted">${t('imp.detail.no_related')}</p>`}</section>`);
+    ${entry.kind==='survey'||scoped.survey_stats.length?statisticsSection(scoped):''}<section class="drawer-section">${relatedRecordsHeading('',file,name)}
+    ${records.map(r=>`<div class="evidence-record"><button class="cell-link" data-work="related-records" data-target="${r.id}" data-file="${file.id}" data-sheet="${esc(name)}">${esc(r.title)}</button>${badge(r.review_status)}<small>${esc(label(r.category))} · ${t(imported.includes(r)?'imp.detail.imported_here':'imp.detail.linked_evidence')}</small></div>`).join('')||`<p class="muted">${t('imp.detail.no_related')}</p>`}</section>`);
   modal.classList.add('detail-drawer');
 }
 function toggleWorkbook(id){
@@ -502,6 +554,7 @@ renderWorkspace = function() {
   if(currentCategory==='impact')currentCategory='all';
   const requested=location.hash.split('/')[2];
   workspacePage=workspaceTabs.includes(requested)?requested:'overview';
+  if(workspacePage!=='data')dataFocus=null;
   // #activity/<id>/data/<category> selects the Data category when the URL changes (reload, Back, links).
   const hashCategory=location.hash.split('/')[3];
   if(workspacePage==='data'&&location.hash!==lastRoutedHash&&hashCategory!=='impact'&&(hashCategory==='all'||definitions[hashCategory]))currentCategory=hashCategory;
@@ -509,8 +562,9 @@ renderWorkspace = function() {
   const valid=new Set(activity.records.map(r=>r.id));for(const id of selectedRecordIds)if(!valid.has(id))selectedRecordIds.delete(id);
   const s=activity.summary;
   $('#breadcrumb').textContent=`${t('shell.activities')} / ${activity.activity_name} / ${label(workspacePage)}`;
-  main.innerHTML=`<a class="back-link" href="#activities">${icon('back')} ${t('shell.activities')}</a><div class="page-heading workspace-heading"><div><div class="title-line"><h1>${esc(activity.activity_name)}</h1>${activity.is_demo?`<span class="badge outline">${t('common.sample_data')}</span>`:''}<span class="badge ${s.pending_count?'amber':'green'}">${!s.record_count?t('common.draft'):s.pending_count?t('common.in_review'):t('common.reviewed')}</span></div><p>${activity.project?`<a class="text-link" href="#project/${activity.project.id}">${esc(activity.project.name)}</a>`:esc(activity.project_name||t('ws.project_not_provided'))} · ${esc(activity.reporting_period||activity.activity_date||t('ws.period_not_provided'))}</p></div><div class="actions"><button class="btn" data-activity-trash>${icon('archive')} ${t('trash.move')}</button><button class="btn" data-action="edit-activity">${icon('edit')} ${t('common.edit')}</button><button class="btn primary" data-action="upload-data">${icon('upload')} ${t('ws.import_data')}</button></div></div><nav class="workspace-nav" aria-label="${t('ws.activity_workspace')}">${workspaceTabs.map(tab=>`<a class="${workspacePage===tab?'selected':''}" href="#activity/${activity.id}/${tab}" ${workspacePage===tab?'aria-current="page"':''}>${label(tab)}${tab==='review'&&s.pending_count?`<span class="count">${s.pending_count}</span>`:''}</a>`).join('')}</nav>${activity.deleted_at?`<div class="trash-banner" role="status"><strong>${t('trash.banner',{time:esc(fmtDateTime(activity.deleted_at))})}</strong><button type="button" class="btn small primary" data-activity-restore="${activity.id}">${t('trash.restore')}</button></div>`:''}<div id="workspace-content">${workspacePage==='overview'?overviewPanel():workspacePage==='evidence'?evidencePanel():workspacePage==='review'?reviewPanel():workspacePage==='report'?reportPanel():workspacePage==='impact'?`<section class="impact-page">${impactPanel()}</section>`:`<section class="panel"><div class="category-tabs" role="tablist" aria-label="${t('ws.data_categories')}">${['all','stakeholders','inputs','outputs','observations'].map(c=>`<button id="tab-${c}" role="tab" aria-selected="${currentCategory===c}" class="${currentCategory===c?'selected':''}" data-work="category" data-value="${c}">${c==='all'?t('label.all'):label(c)} <span class="count">${activity.records.filter(r=>(c==='all'?r.category!=='impact':r.category===c)&&r.review_status!=='excluded').length}</span></button>`).join('')}<button class="btn small" data-action="add-record">${icon('plus')} ${t('ws.add_record')}</button></div>${dataBody()}</section>`}</div>`;
+  main.innerHTML=`<a class="back-link" href="#activities">${icon('back')} ${t('shell.activities')}</a><div class="page-heading workspace-heading"><div><div class="title-line"><h1>${esc(activity.activity_name)}</h1>${activity.is_demo?`<span class="badge outline">${t('common.sample_data')}</span>`:''}<span class="badge ${s.pending_count?'amber':'green'}">${!s.record_count?t('common.draft'):s.pending_count?t('common.in_review'):t('common.reviewed')}</span></div><p>${activity.project?`<a class="text-link" href="#project/${activity.project.id}">${esc(activity.project.name)}</a>`:esc(activity.project_name||t('ws.project_not_provided'))} · ${esc(activity.reporting_period||activity.activity_date||t('ws.period_not_provided'))}</p></div><div class="actions"><button class="btn" data-activity-trash>${icon('archive')} ${t('trash.move')}</button><button class="btn" data-action="edit-activity">${icon('edit')} ${t('common.edit')}</button><button class="btn primary" data-action="upload-data">${icon('upload')} ${t('ws.import_data')}</button></div></div><nav class="workspace-nav" aria-label="${t('ws.activity_workspace')}">${workspaceTabs.map(tab=>`<a class="${workspacePage===tab?'selected':''}" href="#activity/${activity.id}/${tab}" ${workspacePage===tab?'aria-current="page"':''}>${label(tab)}${tab==='review'&&s.pending_count?`<span class="count">${s.pending_count}</span>`:''}</a>`).join('')}</nav>${activity.deleted_at?`<div class="trash-banner" role="status"><strong>${t('trash.banner',{time:esc(fmtDateTime(activity.deleted_at))})}</strong><button type="button" class="btn small primary" data-activity-restore="${activity.id}">${t('trash.restore')}</button></div>`:''}<div id="workspace-content">${workspacePage==='overview'?overviewPanel():workspacePage==='evidence'?evidencePanel():workspacePage==='review'?reviewPanel():workspacePage==='report'?reportPanel():workspacePage==='impact'?`<section class="impact-page">${impactPanel()}</section>`:`<section class="panel"><div class="category-tabs" role="tablist" aria-label="${t('ws.data_categories')}">${DATA_TABS.map(c=>`<button id="tab-${c}" role="tab" aria-selected="${currentCategory===c}" class="${currentCategory===c?'selected':''}" data-work="category" data-value="${c}">${c==='all'?t('label.all'):c==='survey'?t('ws.survey_tab'):label(c)} <span class="count">${c==='survey'?new Set(activity.records.filter(r=>surveyKey(r)&&r.review_status!=='excluded').map(surveyKey)).size:activity.records.filter(r=>inDataTab(r,c)&&r.review_status!=='excluded').length}</span></button>`).join('')}<button class="btn small" data-action="add-record">${icon('plus')} ${t('ws.add_record')}</button></div>${dataBody()}</section>`}</div>`;
   bindWorkspaceControls();syncSelectionControls();markViewedRecord();window.scrollTo(0,scroll);
+  const focusRow=dataFocus?.scroll&&main.querySelector('tr.focus-target');if(focusRow){dataFocus.scroll=false;focusRow.scrollIntoView({block:'center'});}
 };
 renderReport = function() {location.hash=`activity/${activity.id}/report`;};
 const nativeSyncSelection = syncSelectionControls;
@@ -536,7 +590,7 @@ function bindWorkspaceControls() {
   if($('#data-group'))$('#data-group').value=dataGroup;
   bindSearchInput($('#evidence-query'),value=>{evidenceQuery=value;collapsedWorkbooks.clear();refreshData();});
   main.querySelectorAll('details.record-group').forEach(group=>group.addEventListener('toggle',()=>{group.open?expandedGroupKeys.add(group.dataset.groupKey):expandedGroupKeys.delete(group.dataset.groupKey);}));
-  const tabs=main.querySelector('.category-tabs');if(tabs)tabs.onkeydown=event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;const categories=['all',...Object.keys(definitions).filter(c=>c!=='impact')];let index=categories.indexOf(currentCategory);index=event.key==='Home'?0:event.key==='End'?categories.length-1:(index+(event.key==='ArrowRight'?1:categories.length-1))%categories.length;event.preventDefault();currentCategory=categories[index];selectedRecordIds.clear();dataPage=0;renderWorkspace();$('#tab-'+currentCategory).focus();};
+  const tabs=main.querySelector('.category-tabs');if(tabs)tabs.onkeydown=event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;const categories=DATA_TABS;let index=categories.indexOf(currentCategory);index=event.key==='Home'?0:event.key==='End'?categories.length-1:(index+(event.key==='ArrowRight'?1:categories.length-1))%categories.length;event.preventDefault();currentCategory=categories[index];selectedRecordIds.clear();dataPage=0;renderWorkspace();$('#tab-'+currentCategory).focus();};
 }
 
 // Shared "where this came from" bar, shown at the top of the Data record and Evidence file drawers
@@ -1016,8 +1070,11 @@ document.addEventListener('click',async event=>{
       if(!confirm)for(const r of records){const title=dataGroup==='organization'?r.fields.organization_name||t('ws.organization_not_provided'):dataGroup==='activity'?recordActivity(r):currentCategory==='all'?label(r.category):groupTitle(r);expandedGroupKeys.add([activity.id,currentCategory,title].join(':::'));}
       selectedRecordIds.clear();renderWorkspace();toast(confirm?t('ws.n_records_confirmed',{n:records.length}):t('ws.n_records_returned',{n:records.length}));
     }
-    if(action==='category'||action==='category-link'){currentCategory=value;dataPage=0;selectedRecordIds.clear();if(action==='category-link')location.hash=`activity/${activity.id}/data`;else renderWorkspace();}
-    if(action==='review-import'||action==='related-records'){modal.close();currentCategory='all';dataQuery='';dataStatus='active';dataPage=0;selectedRecordIds.clear();location.hash=`activity/${activity.id}/data`;renderWorkspace();}
+    if(action==='survey-confirm'){const ids=activity.records.filter(r=>surveyKey(r)===value&&r.review_status==='pending_review').map(r=>r.id);if(!ids.length)return;setButtonBusy(button,true);activity=await api(`/activities/${activity.id}/confirm`,'POST',{record_ids:ids});ids.forEach(id=>selectedRecordIds.delete(id));rememberExpandedGroups();renderWorkspace();toast(t('ws.survey_confirmed',{n:ids.length}));return;}
+    if(action==='category'||action==='category-link'){if(action==='category-link')dataFocus=null;currentCategory=value;dataPage=0;selectedRecordIds.clear();if(action==='category-link')location.hash=`activity/${activity.id}/data`;else renderWorkspace();}
+    if(action==='related-records'&&button.dataset.file){openRelatedRecords(button.dataset.file,button.dataset.sheet||'',button.dataset.target||'');return;}
+    if(action==='focus-clear'){dataFocus=null;dataPage=0;renderWorkspace();return;}
+    if(action==='review-import'||action==='related-records'){modal.close();dataFocus=null;currentCategory='all';dataQuery='';dataStatus='active';dataPage=0;selectedRecordIds.clear();location.hash=`activity/${activity.id}/data`;renderWorkspace();}
     if(action==='view'){dataView=value;renderWorkspace();}
     if(action==='page'){dataPage+=Number(value);selectedRecordIds.clear();renderWorkspace();}
     if(action==='queue'){reviewQueue=value;currentCategory='all';dataPage=0;dataQuery='';selectedRecordIds.clear();renderWorkspace();}

@@ -165,3 +165,14 @@ dialog.survey-dialog #modal-content>.survey-form{flex:1 1 auto;min-height:0;disp
 
 .document-pdf-preview{display:block;width:100%;height:65vh;min-height:380px;border:1px solid var(--line);background:var(--surface);margin:12px 0}.preparation-dialog #document-page{max-width:120px}@media(max-width:700px){.document-pdf-preview{height:55vh;min-height:320px}}
 .survey-offer{margin-bottom:12px}.survey-offer ul{margin:6px 0 10px;padding-left:18px;font-size:13px;max-height:160px;overflow:auto}.survey-offer .actions{display:flex;gap:8px;flex-wrap:wrap}
+
+/* One questionnaire = one card (review page and Data › Questionnaires) */
+.survey-cards{display:flex;flex-direction:column;gap:10px;margin-bottom:14px}
+.survey-card-actions{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--line,#d6e1e7)}
+.survey-part{margin:14px 14px 6px;font-size:14px}
+.survey-part small{font-weight:400;color:var(--muted,#5d7380)}
+
+/* Opened from an uploaded file: banner and the clicked record */
+.focus-banner{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:8px 0;padding:8px 12px;border-radius:8px;background:var(--accent-light)}
+tr.focus-target>td{background:var(--accent-light)}
+tr.focus-target>td:first-child{box-shadow:inset 4px 0 0 var(--accent)}

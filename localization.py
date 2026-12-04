@@ -591,9 +591,9 @@ FIELD_LABELS = {
     'financial_amount': _m('Financial amount', '經費金額'),
     'currency': _m('Currency', '幣別'),
     'session_count': _m('Session count', '場次數'),
-    'output_item': _m('Deliverable', '交付成果'),
-    'output_quantity': _m('Deliverable quantity', '成果數量'),
-    'output_unit': _m('Deliverable unit', '成果單位'),
+    'output_item': _m('Result (work, award…)', '成果項目（作品、獎項等）'),
+    'output_quantity': _m('Result quantity', '成果數量'),
+    'output_unit': _m('Result unit (件, 個…)', '成果單位（件、個…）'),
 
     'unique_participant_count': _m('Unique participant count', '不重複參與人數'),
     'registration_count': _m('Registration count', '報名人數'),

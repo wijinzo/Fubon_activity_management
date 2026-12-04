@@ -385,7 +385,7 @@ Hints are provisional presentation rules, not client requirements. They are comp
 
 | Kind | Rule |
 |---|---|
-| `missing` | Suggested field empty. Suggested fields: stakeholders `participant_group, organization_name`; inputs `resource_item, resource_quantity, resource_unit` when `resource_item` is set, otherwise `personnel_type, personnel_count, working_hours`; outputs all four fields; impact `evaluation_method, quantitative_results`; observations `content_description` |
+| `missing` | Suggested field empty. Suggested fields: stakeholders `participant_group, organization_name`; inputs `resource_item, resource_quantity, resource_unit` when `resource_item` is set, otherwise `personnel_type, personnel_count, working_hours`; outputs `participant_group, organization_name, participant_count` (hours are not asked for; client 2026-12-04); impact `evaluation_method, quantitative_results`; observations `content_description` |
 | `duplicate` | Same category, identical fields, same source activity name and date. Never merged automatically. "Keep separate" dismisses it until the record is edited |
 | `evidence` | Impact record without evidence link or `evidence_reference` |
 | `ai` | Source kind is `image`, `audio` or `video` |
@@ -774,8 +774,10 @@ Each cell is generated from confirmed records only. The 2026-11-18 reconciliatio
 - Inputs: personnel totals across stages; internal, external, lecturers/teams and unclassified kept separate.
   Counts are person-times unless every record carries identity keys for distinct people. Totals use person-hours;
   incomplete count/hour totals remain `＿`. Resources with the same item and unit are summed; unlike units stay separate.
-- Outputs: participation totals by source activity. Shared-session hours use the detailed report's safeguards;
-  incomplete or ambiguous totals stay `＿`. Records, question columns and dates do not establish session counts.
+- Outputs: one sentence per source activity, without hours or dates (client request 2026-12-04): `辦理N場` (sum of
+  explicit `session_count` only), `共N人次參與` (attendance rows; a missing count stays `＿`), and `產出…` listing each
+  result (`output_quantity` + `output_unit` + `output_item`, e.g. 36件影像成果, or an award name without a quantity).
+  Result-only and session-only rows are not attendance rows. Records, question columns and dates do not establish session counts.
   Empty survey-generated output placeholders are omitted. Confirmed questionnaire positive rates and n are retained.
   Numeric custom Outputs metrics are listed by their configured labels, never blindly summed.
 - Impact: confirmed final impacts, or confirmed narrative records when no final exists; retain limitations,
@@ -913,7 +915,7 @@ These need agreement before implementation:
 - Deduplication and file reprocessing; workspace deletion (file deletion is implemented as a hard delete).
 - Authentication, per-reviewer history, hosting.
 - Whether Excel layouts beyond the three above and the feedback survey must be supported automatically or through manual mapping.
-- Outputs not in the Excel (e.g. number of works produced, 36件影像成果) need a new outputs field agreed with B; participant group and partner organization are entered manually today.
+- Outputs results (works, awards: `output_item`/`output_quantity`/`output_unit`, labelled 成果項目（作品、獎項等）) are entered manually or adopted from documents; the Excel import does not map them yet. Participant group and partner organization are entered manually today.
 - Survey keyword suggestions (intention, discovery) are tuned on one form; they stay suggestions until the client agrees on impact indicators.
 - Questionnaire configurations are not saved for reuse; each import is configured again. CSV questionnaires are not parsed.
 
@@ -1006,3 +1008,29 @@ input, Save and Cancel. The original array index is kept across visual grouping,
 cannot replace another. Saving uses preparation revision checking, retains quotation/page/provenance, and marks the
 source pending review; citing confirmed records are reopened by the existing source lifecycle. Cancelling writes
 nothing. Legacy planning-derived report drafts can be edited in the same place before adoption.
+
+## One questionnaire, one place (2026-12-04)
+
+Questionnaire records stay stored per question in their categories (ratings `impact`; choice and open questions
+`observations`; respondents/speakers/session `stakeholders`/`inputs`/`outputs`), so reports and impact writing are
+unchanged. The screens group them by source file and sheet (`source.file_id` + `source.sheet_name` of records with
+`source.survey`):
+
+- Review: every queue shows matching questionnaire records as one card per questionnaire above the other records,
+  in sections Rating questions (`rating_distribution`), Choice questions (`*_counts`), Open questions (`open_text`) and
+  Inferred from the questionnaire (records without a rule). **Confirm this questionnaire** confirms all its pending
+  records in one request (`POST /activities/{id}/confirm`); single questions can still be opened, edited or excluded.
+- Data: a **Questionnaires / 問卷** tab (count = questionnaires) shows the same cards. The Observations tab no longer
+  lists questionnaire questions; it keeps field notes, descriptions and transcripts.
+- Pagination counts only the records outside the cards.
+
+## From an uploaded file to its SROI data (2026-12-04)
+
+- In uploaded-file and worksheet details, the **SROI data →** link and every related-record title open SROI data
+  showing only that file's (or worksheet's) related records (`uploadedFileUsage`), all statuses included, with a banner
+  “只顯示與「…」相關的 N 筆紀錄” and **Show all records**. A record title also selects its tab (questionnaire records:
+  Questionnaires, with the card opened), switches to the table view on the page holding it, highlights the row
+  and scrolls to it. Non-questionnaire Impact records still open their details.
+  The filter ends on Show all, choosing a category from Overview, or leaving the SROI data page.
+- SROI data and review lists put pending-review records first, then confirmed, then excluded; the chosen sort order
+  applies within each group. Questionnaire cards with pending records come first.

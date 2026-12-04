@@ -71,7 +71,7 @@ def suggested_fields(record):
         "inputs": (["resource_item", "resource_quantity", "resource_unit"]
                    if present(fields.get("resource_item")) else
                    ["personnel_type", "personnel_count", "working_hours"]),
-        "outputs": ["participant_group", "organization_name", "participant_count", "activity_duration_hours"],
+        "outputs": ["participant_group", "organization_name", "participant_count"],
         "impact": ["evaluation_method", "quantitative_results"],
         "observations": ["content_description"],
     }[record["category"]]
