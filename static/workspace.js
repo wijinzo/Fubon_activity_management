@@ -378,7 +378,7 @@ async function editEvidenceFile(file,sheetName=''){
 function originalViewLabel(file){
   const ext=file.name.split('.').pop().toLowerCase();
   if(['xlsx','xls','csv'].includes(ext))return t('file_actions.view_sheet');
-  if(['png','jpg','jpeg','webp'].includes(ext))return t('file_actions.view_image');
+  if(['png','jpg','jpeg','webp','heic','heif'].includes(ext))return t('file_actions.view_image');
   if(['mp3','wav','m4a'].includes(ext))return t('file_actions.play_audio');
   if(['mp4','mov'].includes(ext))return t('file_actions.play_video');
   return t('file_actions.view_document');
@@ -562,7 +562,7 @@ function detailDrawer(record) {
   const rowButton=file&&source.sheet_name&&source.row_number&&/\.xlsx$/i.test(file.name)?`<button class="btn small" data-work="raw" data-id="${file.id}" data-sheet="${esc(source.sheet_name)}" data-row="${source.row_number}">${t('ws.view_original_row')}</button>`:file&&/\.xlsx$/i.test(file.name)&&source.sheet_name&&source.survey?.from_columns?.length?source.survey.from_columns.slice(0,4).map(c=>`<button class="btn small" data-work="raw-jump" data-id="${file.id}" data-sheet="${esc(source.sheet_name)}" data-column="${c.column}" title="${esc(c.question)}">${t('ws.view_original_column',{column:esc(c.column_letter)})}</button>`).join(''):file&&/\.xlsx$/i.test(file.name)&&source.sheet_name&&typeof source.survey?.column==='number'?`<button class="btn small" data-work="raw-jump" data-id="${file.id}" data-sheet="${esc(source.sheet_name)}" data-column="${source.survey.column}">${t('ws.view_original_column',{column:esc(source.survey.column_letter||rawLetter(source.survey.column))})}</button>`:file&&/\.xlsx$/i.test(file.name)?`<button class="btn small" data-work="raw" data-id="${file.id}" ${source.sheet_name?`data-sheet="${esc(source.sheet_name)}"`:''}>${t('ws.workbook_view')}</button>`:'';
   // Same inline preview as the Evidence drawer, so a photo or recording can be checked without leaving Data.
   const ext=file?file.name.split('.').pop().toLowerCase():'',url=file?`/api/files/${file.id}/content`:'';
-  const preview=!file?'':['png','jpg','jpeg','webp'].includes(ext)?`<img class="evidence-preview" src="${url}" alt="${esc(file.name)}">`:['mp4','mov'].includes(ext)?`<video class="evidence-preview" src="${url}" controls></video>`:['mp3','wav','m4a'].includes(ext)?`<audio src="${url}" controls preload="none"></audio>`:'';
+  const preview=!file?'':['png','jpg','jpeg','webp','heic','heif'].includes(ext)?`<img class="evidence-preview" src="${url}" alt="${esc(file.name)}">`:['mp4','mov'].includes(ext)?`<video class="evidence-preview" src="${url}" controls></video>`:['mp3','wav','m4a'].includes(ext)?`<audio src="${url}" controls preload="none"></audio>`:'';
   openModal(record.title,`<div class="drawer-status">${badge(record.review_status)}<span>${label(record.category)}</span></div>${sourceBar({file,name:file?.name||record.source_label||source.label||t('label.manual'),meta,extra:rowButton})}${preview}<div class="drawer-actions"><button class="btn small" data-action="edit-record" data-id="${record.id}">${icon('edit')} ${t('common.edit')}</button><button class="btn small ${record.review_status==='confirmed'?'':'soft'}" data-work="detail-status" data-id="${record.id}" data-value="${record.review_status==='confirmed'?'reopen':'confirm'}">${record.review_status==='confirmed'?t('common.return_to_review'):t('common.confirm')}</button><button class="btn small danger-text" data-action="delete-record" data-id="${record.id}">${icon('trash')} ${t('common.delete')}</button></div>${record.issues.length?`<section class="drawer-section"><h3>${t('ws.review_hints')}</h3><ul class="hint-list">${record.issues.map(i=>`<li>${esc(i.message)}</li>`).join('')}</ul></section>`:''}<section class="drawer-section"><h3>${t('ws.record_details')}</h3><dl class="info-grid">${fields.map(key=>`<div><dt>${esc(label(key))}</dt><dd>${fmt(displayValue(key,record.fields[key]))}</dd></div>`).join('')}</dl></section>${calculation}<section class="drawer-section"><div class="section-head"><h3>${t('ws.linked_evidence')}</h3><button class="btn small" data-work="link-evidence" data-id="${record.id}">${t('ws.link_files')}</button></div>${record.evidence_ids.map(id=>`<p>${originalFileAction(activity.files.find(f=>f.id===id),activity.files.find(f=>f.id===id)?.name||id,'text-link')}</p>`).join('')||`<p class="muted">${t('ws.no_evidence_linked')}</p>`}</section><section class="drawer-section"><details><summary>${t('ws.source_metadata')}</summary><pre class="code">${esc(JSON.stringify(source,null,2))}</pre></details></section><section class="drawer-section"><h3>${t('ws.review_history')}</h3>${historyList(record.history)}</section>`);
   if(record.issues.some(issue=>issue.kind==='duplicate'))modal.querySelector('.hint-list').insertAdjacentHTML('afterend',`<button class="btn small" data-work="keep-separate" data-id="${record.id}">${t('ws.keep_separate')}</button>`);
   const items=modal.querySelector('.info-grid')?.children;
@@ -637,7 +637,7 @@ function linkEvidence(record) {
 function evidenceDetail(file) {
   const records=activity.records.filter(r=>r.source.file_id===file.id||r.evidence_ids.includes(file.id));
   const ext=file.name.split('.').pop().toLowerCase(),url=`/api/files/${file.id}/content`;
-  const preview=['png','jpg','jpeg','webp'].includes(ext)?`<img class="evidence-preview" src="${url}" alt="${esc(file.name)}">`:['mp4','mov'].includes(ext)?`<video class="evidence-preview" src="${url}" controls></video>`:['mp3','wav','m4a'].includes(ext)?`<audio src="${url}" controls></audio>`:'';
+  const preview=['png','jpg','jpeg','webp','heic','heif'].includes(ext)?`<img class="evidence-preview" src="${url}" alt="${esc(file.name)}">`:['mp4','mov'].includes(ext)?`<video class="evidence-preview" src="${url}" controls></video>`:['mp3','wav','m4a'].includes(ext)?`<audio src="${url}" controls></audio>`:'';
   openModal(file.name,`${badge(file.status)}${preview}${file.warning?`<p class="helper">${esc(file.warning)}</p>`:''}<section class="drawer-section"><h3>${t('ws.descriptions_related')}</h3>${records.map(r=>`<div class="evidence-record"><button class="cell-link" data-work="detail" data-id="${r.id}">${esc(r.title)}</button>${badge(r.review_status)}${r.fields.content_description?`<p>${esc(r.fields.content_description)}</p><small>${r.source.kind==='manual'?t('ws.human_description'):t('ws.extracted_description')}</small>`:''}</div>`).join('')||`<p class="muted">${t('ws.no_related_records')}</p>`}</section><div class="actions"><button class="btn" data-work="describe" data-id="${file.id}">${t('ws.add_description')}</button><a class="btn" href="/api/files/${file.id}">${t('common.download_original')}</a></div>`);modal.classList.add('detail-drawer');
 }
 function describeFile(file) {
@@ -679,7 +679,7 @@ uploadForm = function() {
     const ext='.'+file.name.split('.').pop().toLowerCase();
     const compatible=Object.keys(purposeLabels).filter(key=>purposeAccept[key].split(',').includes(ext));
     if(!compatible.includes(purposeInput.value))manualPurpose=false;
-    const preferred=['.xlsx','.xls','.csv'].includes(ext)?'excel':['.png','.jpg','.jpeg','.webp'].includes(ext)?'photo':['.mp3','.wav','.m4a'].includes(ext)?'audio':['.pdf','.txt','.docx'].includes(ext)?'document':'evidence';
+    const preferred=['.xlsx','.xls','.csv'].includes(ext)?'excel':['.png','.jpg','.jpeg','.webp','.heic','.heif'].includes(ext)?'photo':['.mp3','.wav','.m4a'].includes(ext)?'audio':['.pdf','.txt','.docx','.pptx'].includes(ext)?'document':'evidence';
     const selected=manualPurpose&&compatible.includes(purposeInput.value)?purposeInput.value:preferred;
     purposeInput.innerHTML=compatible.map(key=>`<option value="${key}" ${key===selected?'selected':''}>${purposeLabel(key)}</option>`).join('');
     if(!compatible.includes(selected))purposeInput.value=compatible[0]||'';
@@ -714,7 +714,7 @@ uploadForm = function() {
 
 function defaultUploadPurpose(name){
   const ext='.'+name.split('.').pop().toLowerCase();
-  return ['.xlsx','.xls','.csv'].includes(ext)?'excel':['.png','.jpg','.jpeg','.webp'].includes(ext)?'photo':['.mp3','.wav','.m4a'].includes(ext)?'audio':['.pdf','.txt','.docx'].includes(ext)?'document':'evidence';
+  return ['.xlsx','.xls','.csv'].includes(ext)?'excel':['.png','.jpg','.jpeg','.webp','.heic','.heif'].includes(ext)?'photo':['.mp3','.wav','.m4a'].includes(ext)?'audio':['.pdf','.txt','.docx','.pptx'].includes(ext)?'document':'evidence';
 }
 async function uploadBatchFiles(selection,options){
   const activityId=activity.id,jobs=selection.map(j=>({...j,status:'queued',message:'',fileId:null}));

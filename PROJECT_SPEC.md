@@ -1006,3 +1006,12 @@ input, Save and Cancel. The original array index is kept across visual grouping,
 cannot replace another. Saving uses preparation revision checking, retains quotation/page/provenance, and marks the
 source pending review; citing confirmed records are reopened by the existing source lifecycle. Cancelling writes
 nothing. Legacy planning-derived report drafts can be edited in the same place before adoption.
+
+## JPEG、PPTX 與 HEIC／HEIF 支援（2026-12-03）
+
+- JPEG 已有上傳、預覽與辨識支援，本次確認整條流程，不重複宣稱新增。
+- PPTX 可上傳、依 `presentation.xml` 的投影片順序預覽文字，逐張擷取活動資訊與 SROI 候選；保留原始投影片編號，空白頁不會令後續引用編號前移。每份 1～10 張，文字總長上限 50,000 字。引用須能在該張投影片文字中找到。
+- PPTX 本次處理文字，不包含原版面、圖像、講者備註或純圖片投影片 OCR。原始檔下載保持完整。
+- HEIC／HEIF 可選照片、文件、簽到表或其他佐證；本機轉 PNG 後供預覽及既有辨識流程使用，不改寫上傳原檔。多圖容器透過 libheif 的 primary image ID 對應轉圖結果，不任選第一張。
+- `file_formats.py` 集中處理 PPTX 文字與 HEIC 轉圖。HEIC 工具以 `FIELDNOTE_HEIF_CONVERT`、PATH 或 `data/tool_paths.json` 設定；本機工具保存在被 Git 忽略的 `data/tools/heif/`，避免 Codex 執行環境更新造成路徑失效。
+- `tests/test_extended_formats.py` 覆蓋格式、頁序、引用跨頁誤用、原檔保留、轉圖缺失、主圖選取及模擬 AI 呼叫。`tests/browser_extended_formats.cjs` 使用 `.test-runs/synthetic-slides.pptx` 和 `.test-runs/libheif-example.heic` 測試預設用途與原文預覽；HEIC 公開範例來源為 libheif 專案，不使用使用者文件。

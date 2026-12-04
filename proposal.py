@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 import attendance_pdf
 import env_config
 import document_report
+import file_formats
 from localization import t
 
 FIELDS=('goal','target_group','planned_participants','planned_date','planned_time','location','planned_resources','planned_activities','expected_outcomes','other')
@@ -89,15 +90,17 @@ def process(db,file,existing,body,api):
     if (old.get('text') or old.get('proposal_items')) and body.get('overwrite') is not True:raise api.RequestError('proposal.err.overwrite',409)
     path=api.DATA/'uploads'/file['stored_name'];suffix=api.Path(file['name']).suffix.lower()
     source_text=read_text(path,api) if suffix in ('.txt','.docx') else ''
-    count=attendance_pdf.page_count(path,api) if suffix=='.pdf' else 1
+    slides=file_formats.presentation_pages(path,api) if suffix=='.pptx' else None
+    count=len(slides) if slides is not None else attendance_pdf.page_count(path,api) if suffix=='.pdf' else 1
     import impact_ai
     items=[];report_items=[];models=[]
     try:
         for page in range(1,count+1):
-            if source_text:content=source_text
+            page_text=slides[page-1] if slides is not None else source_text
+            if slides is not None and not page_text:continue
+            if page_text:content=page_text
             else:
-                raw=attendance_pdf.render(path,page,api) if suffix=='.pdf' else path.read_bytes()
-                mime='image/png' if suffix=='.pdf' else {'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp'}.get(suffix)
+                raw,mime=(attendance_pdf.render(path,page,api),'image/png') if suffix=='.pdf' else file_formats.image_content(path,api)
                 if not mime:raise api.RequestError('proposal.err.read')
                 content=[{'type':'image_url','image_url':{'url':f'data:{mime};base64,'+base64.b64encode(raw).decode(),'detail':'high'}}]
             result,_,model=impact_ai.call_model([{'role':'system','content':SYSTEM},{'role':'user','content':content}],SCHEMA,
@@ -105,9 +108,9 @@ def process(db,file,existing,body,api):
             if not isinstance(result,dict):raise api.RequestError('proposal.err.items',502)
             extracted=validate_items([{**i,'page':page} if isinstance(i,dict) else i for i in result.get('items',[])],api)
             report_extracted=document_report.validate_items([{**i,'page':page} if isinstance(i,dict) else i for i in result.get('report_items',[])],api)
-            if source_text:
+            if page_text:
                 normalize=lambda s:re.sub(r'\s+','',s)
-                if any(normalize(i['quote']) not in normalize(source_text) for i in extracted+report_extracted):raise api.RequestError('proposal.err.quote',502)
+                if any(normalize(i['quote']) not in normalize(page_text) for i in extracted+report_extracted):raise api.RequestError('proposal.err.quote',502)
             items.extend(extracted);report_items.extend(report_extracted);models.append(model)
         items=validate_items(items,api)
         report_items=document_report.validate_items(report_items,api)
@@ -116,7 +119,7 @@ def process(db,file,existing,body,api):
     except OSError:raise api.RequestError('proposal.err.read')
     data={'text':'\n\n'.join(filter(None,(as_text(items),document_report.as_text(report_items)))), 'report_items':report_items,'location':old.get('location',''),'attendance_rows':[],'survey_rows':[],
           'proposal_items':items,'proposal_extraction':{'model':', '.join(dict.fromkeys(models)),'processed_at':api.now(),
-          'page_count':count,'source_text':source_text,'quote_check':'text_match' if source_text else 'visual_review_required'}}
+          'page_count':count,'source_text':('\n\n'.join(f'{n}: {text}' for n,text in enumerate(slides,1)) if slides is not None else source_text),'quote_check':'text_match' if source_text or slides is not None else 'visual_review_required'}}
     if len(json.dumps(data,ensure_ascii=False))>500000:raise api.RequestError('prep.err.too_large')
     db.execute('INSERT OR REPLACE INTO file_preparations VALUES (?,?,?,?,?,?)',(file['id'],'document',json.dumps(data,ensure_ascii=False),'pending_review',existing['revision']+1,api.now()))
     document_report.invalidate(db, file['id'], api)

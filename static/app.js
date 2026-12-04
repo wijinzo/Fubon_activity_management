@@ -235,7 +235,7 @@ function deleteSelectedRecords(records) {
 }
 
 function uploadForm(kind) {
-  const accept=kind==='excel'?'.xlsx,.xls':'.png,.jpg,.jpeg,.webp,.mp3,.wav,.m4a,.mp4,.mov';
+  const accept=kind==='excel'?'.xlsx,.xls':'.png,.jpg,.jpeg,.webp,.heic,.heif,.mp3,.wav,.m4a,.mp4,.mov';
   const notice=kind==='excel'?t('app.upload_excel_notice'):t('app.upload_media_notice');
   openModal(kind==='excel'?t('app.upload_excel'):t('app.upload_media'),`<p class="helper upload-notice">${notice}</p><form id="upload-form"><div class="form-field"><label for="upload-file">${t('app.choose_file')}</label><input id="upload-file" type="file" accept="${accept}" required><p class="helper">${t('app.max_size_hint')}</p></div>${actionsFooter(t('app.upload_file'))}</form>`);
   $('#upload-form').addEventListener('submit',e=>{e.preventDefault();formSubmit(e.target,async()=>{const f=$('#upload-file').files[0];if(!f)throw new Error(t('app.choose_file_first'));if(f.size>12*1024*1024)throw new Error(t('app.max_size_error'));const content=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=()=>reject(new Error(t('app.read_error')));reader.readAsDataURL(f);});activity=await api(`/activities/${activity.id}/files`,'POST',{name:f.name,content});modal.close();renderWorkspace();toast(t('app.file_saved'));});});

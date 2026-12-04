@@ -1,3 +1,4 @@
+import file_formats
 """Attendance evidence: flexible sessions, deterministic counts, explicit adoption. Stdlib only."""
 import base64
 import copy
@@ -163,7 +164,7 @@ def process(db, file, existing, body, api):
     if not existing or existing['purpose'] != 'attendance':
         return None
     suffix = api.Path(file['name']).suffix.lower()
-    if suffix not in ('.jpg', '.jpeg', '.png', '.webp', '.pdf'):
+    if suffix not in ('.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif', '.pdf'):
         return {'available': False, 'message': t('attendance.image_only')}
     if not env_config.enabled('OPENAI_API_KEY'):
         return {'available': False, 'message': t('attendance.no_key')}
@@ -185,13 +186,12 @@ def process(db, file, existing, body, api):
         parts, seen, skipped, duplicates, models = [], {}, [], [], []
         omitted_boxes=0
         for page in range(1, count + 1):
-            image = attendance_pdf.render(path, page, api) if suffix == '.pdf' else path.read_bytes()
+            image, mime = (attendance_pdf.render(path, page, api), 'image/png') if suffix == '.pdf' else file_formats.image_content(path, api)
             digest = hashlib.sha256(image).hexdigest()
             if digest in seen:
                 duplicates.append({'page': page, 'duplicate_of': seen[digest]})
                 continue
             seen[digest] = page
-            mime = 'image/png' if suffix == '.pdf' else {'.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp'}[suffix]
             messages = [{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': [
                 {'type': 'image_url', 'image_url': {'url': f'data:{mime};base64,' + base64.b64encode(image).decode(), 'detail': 'high'}}]}]
             content, _, model = impact_ai.call_model(messages, SCHEMA, model=env_config.get('OPENAI_ATTENDANCE_MODEL', 'gpt-4.1-mini'), timeout=90)
