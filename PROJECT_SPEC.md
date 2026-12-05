@@ -431,7 +431,16 @@ The backend accepts JPG/PNG/WebP photo preparations, uses `OPENAI_PHOTO_MODEL` (
 `visible_text` is the raw transcription; `readable_text` is the same text with obvious recognition errors, layout line
 breaks and punctuation corrected, without adding, removing or rewording content, numbers, dates or names, and with
 `〔?〕` after uncertain words (2026-12-05). The draft uses `readable_text` (falling back to `visible_text`); the raw text
-is kept as `photo_extraction.raw_visible_text` and shown collapsed in the editor for comparison. No person
+is kept as `photo_extraction.raw_visible_text` and shown collapsed in the editor for comparison.
+People visible in the photo come back only as structured `people` (`visible_count` integer 0–1000 or null,
+`whole_group_visible`, `missing` ∈ `none, few, many`, `reasons` ⊂ `cut_off, occluded, crowd, staff_included, unclear`), stored in
+`photo_extraction.people` and never written into the text. The photo editor and file details show it as a labelled field 照片人數 [N] with a hint line: an incomplete
+count (not the whole group, or any reason) is amber with 「這張照片人數不完整（…），建議不要當作實際出席人數」, or red with
+「這張照片只拍到部分的人（…），人數差距大，不建議當作實際出席人數」 when `missing` is `many` (older results without `missing`
+count as a small gap); complete is green, adopted blue, unknown grey; a complete one says the
+number can be adopted. Clicking the number (after a confirmation that repeats the warning when incomplete) creates one
+pending Outputs record: `participant_count` = the count, `notes`, source `{kind: "photo_count", file_id, file_name, label,
+approx, people}`. A photo with an active adopted record shows 已採用 with a link instead of the button. No person
 identification, full-attendance count, satisfaction, learning gains, Impact conclusions or SROI are inferred. The caption,
 legible relevant text and limitations become editable preparation text with server-owned `photo_extraction` model/time
 metadata. It always starts pending; a human can save a draft or confirm it as source evidence for Impact writing.
@@ -1050,3 +1059,39 @@ integrated records are skipped. Adding `keys` (the ticked matches) and `confirme
 transaction; a key that no longer matches (text changed since the preview) rejects the whole request with 409.
 Changed records return to pending review and each gets a `replaced` change-history event with before/after values.
 The dialog prefills the current search text, highlights matches, shows the result per match and lets the person untick any.
+
+## Observation note (2026-12-05)
+
+The activity header has **Write a note / 記錄觀察**: a small document editor (no other fields) for what no uploaded
+file records. Photos sit in the text where they belong: paste (Ctrl+V), drag, **Insert photo** from the computer, or
+pick an uploaded photo. New images (JPG/PNG/WebP, ≤12 MB) stay in the browser until Save, then upload as purpose
+`photo` without automatic description; cancelling uploads nothing. Pasted text is inserted as plain text.
+The record keeps `source.doc` (`[{text}|{photo: file_id}]` in order, shown with photos in place in the note details)
+and `content_description` as plain text with 〔照片：<file name>〕 at each photo position; every photo is linked as evidence.
+For **AI 整理** the note is split into paragraphs at blank lines (a photo also ends a paragraph); only the paragraph
+texts are sent (never the images), and photos stay where they are.
+After saving, every photo in the note that has no description yet is described automatically (`POST /files/{id}/process`
+with `context`: the nearest text block before and after it, ≤1,500 characters, identity names masked). The model uses
+that text only when it fits the image and never takes facts from it that the photo does not show; otherwise it ignores
+it. `photo_extraction.context_match` (`none | matches | partly | unrelated`) and `context` are stored and shown in
+the photo editor (「已參考筆記中照片前後的文字來解讀」 / 「…只有部分符合」 / 「…對不上，已忽略」). Photos that already
+have a description are not changed. Saving creates one `observations` record, confirmed straight away (no review step), (`content_description`
+= the text, title 「觀察：<first line>」, source `{kind: "manual", label: "人工紀錄"}`) and links the photos as evidence
+(`POST /records/{id}/evidence`). It can be cited when writing Impact like any observation; it never enters the report directly.
+
+Note tidy-up and clues (`notes.py`):
+- **AI 整理** (`POST /api/activities/{id}/note-polish {paragraphs}` → `{rewrites: [{index, text}], gaps}`) rewrites
+  each paragraph on its own (no merging or splitting; unchanged, repeated or out-of-range rewrites are dropped) into complete sentences with
+  no facts added (counts, times, names, quotes, reactions, outcomes); activity name/date/location only complete
+  sentences the note already implies. Missing information becomes 〔待補：…〕 in the text and in `gaps` (≤10).
+  Questionnaire identity names and contact details are replaced by numbered placeholders ⟦n⟧ before the call and
+  restored after. Nothing is stored; the run is logged like other AI runs. The dialog then asks 「我這樣理解有對嗎？」
+  and shows the note paragraph by paragraph: each original in grey with its editable rewrite directly under it and a
+  choice **用整理後** (default) / **保留原文**; unchanged paragraphs and photos appear in place. **回到編輯** restores the
+  original; **對，儲存** saves the chosen versions (paragraphs joined with a blank line); saving with 〔待補〕 left asks first.
+- The note record keeps `source.note: true`, and `original_text` / `ai_polished` when tidied. It is confirmed on save.
+- Then `POST /api/records/{id}/clues` extracts clues from the confirmed note with the same model, rules and
+  verification as files. They are stored with the note's record id in `clues.file_id` (revision 0) and count only
+  while the note is confirmed and unchanged since extraction (`created_at ≥ record.updated_at`). They feed data
+  conflicts and are listed in the note's details (adopt / view / extract again). Adopted records reference the
+  note as `source.note_id` (also inside `clue_links`), never as `file_id`, and get no file evidence link.

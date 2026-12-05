@@ -254,7 +254,7 @@ function barChart(records,groupKey,valueKey) {
 const conflictKinds={value:'conflict.kind.value',logic:'conflict.kind.logic',name:'conflict.kind.name',approx:'conflict.kind.approx',row:'conflict.kind.row'};
 function conflictItem(c,item,i){
   const record=item.ref.record_id?activity.records.find(r=>r.id===item.ref.record_id):null,adopted=c.decision?.decision==='adopt'&&(c.decision.choices||[c.decision.choice]).includes(i),dropped=['reject','manual'].includes(c.decision?.decision)||c.decision?.decision==='adopt'&&!adopted;
-  const view=record?`<button type="button" class="btn small" data-work="detail" data-id="${record.id}">${t('conflict.view_source')}</button>`:item.file_id?`<button type="button" class="btn small" data-work="evidence-detail" data-id="${item.file_id}">${t('conflict.view_source')}</button>`:'';
+  const view=record?`<button type="button" class="btn small" data-work="detail" data-id="${record.id}">${t('conflict.view_source')}</button>`:item.file_id?.startsWith('rec_')?`<button type="button" class="btn small" data-work="detail" data-id="${item.file_id}">${t('conflict.view_source')}</button>`:item.file_id?`<button type="button" class="btn small" data-work="evidence-detail" data-id="${item.file_id}">${t('conflict.view_source')}</button>`:'';
   return `<div class="conflict-item ${adopted?'adopted':''} ${dropped?'dropped':''}"><div class="conflict-value">${esc(item.value||'—')}${item.approx?`<span class="badge outline">${t('conflict.approximate')}</span>`:''}${adopted?`<span class="badge green">${t('conflict.adopted')}</span>`:''}${dropped?`<span class="badge">${t('conflict.not_adopted')}</span>`:''}</div><div class="conflict-src"><strong>${esc(item.ref.clue_id?t('conflict.from_clue'):item.title)}</strong>${item.location?`<span>${esc(item.location)}</span>`:''}${item.quote?`<q>${esc(item.quote)}</q>`:''}</div><div class="actions">${view}${c.open?`<button type="button" class="btn small" data-conflict-adopt="${c.key}" data-choice="${i}">${t('conflict.adopt')}</button>`:''}${record&&c.kind!=='approx'?`<button type="button" class="btn small" data-action="edit-record" data-id="${record.id}">${t('conflict.edit_data')}</button>`:''}</div></div>`;
 }
 // Count-correction questions: [option label, help shown after choosing]. Keys are written out for the catalog check.
@@ -562,7 +562,7 @@ renderWorkspace = function() {
   const valid=new Set(activity.records.map(r=>r.id));for(const id of selectedRecordIds)if(!valid.has(id))selectedRecordIds.delete(id);
   const s=activity.summary;
   $('#breadcrumb').textContent=`${t('shell.activities')} / ${activity.activity_name} / ${label(workspacePage)}`;
-  main.innerHTML=`<a class="back-link" href="#activities">${icon('back')} ${t('shell.activities')}</a><div class="page-heading workspace-heading"><div><div class="title-line"><h1>${esc(activity.activity_name)}</h1>${activity.is_demo?`<span class="badge outline">${t('common.sample_data')}</span>`:''}<span class="badge ${s.pending_count?'amber':'green'}">${!s.record_count?t('common.draft'):s.pending_count?t('common.in_review'):t('common.reviewed')}</span></div><p>${activity.project?`<a class="text-link" href="#project/${activity.project.id}">${esc(activity.project.name)}</a>`:esc(activity.project_name||t('ws.project_not_provided'))} · ${esc(activity.reporting_period||activity.activity_date||t('ws.period_not_provided'))}</p></div><div class="actions"><button class="btn" data-activity-trash>${icon('archive')} ${t('trash.move')}</button><button class="btn" data-action="edit-activity">${icon('edit')} ${t('common.edit')}</button><button class="btn primary" data-action="upload-data">${icon('upload')} ${t('ws.import_data')}</button></div></div><nav class="workspace-nav" aria-label="${t('ws.activity_workspace')}">${workspaceTabs.map(tab=>`<a class="${workspacePage===tab?'selected':''}" href="#activity/${activity.id}/${tab}" ${workspacePage===tab?'aria-current="page"':''}>${label(tab)}${tab==='review'&&s.pending_count?`<span class="count">${s.pending_count}</span>`:''}</a>`).join('')}</nav>${activity.deleted_at?`<div class="trash-banner" role="status"><strong>${t('trash.banner',{time:esc(fmtDateTime(activity.deleted_at))})}</strong><button type="button" class="btn small primary" data-activity-restore="${activity.id}">${t('trash.restore')}</button></div>`:''}<div id="workspace-content">${workspacePage==='overview'?overviewPanel():workspacePage==='evidence'?evidencePanel():workspacePage==='review'?reviewPanel():workspacePage==='report'?reportPanel():workspacePage==='impact'?`<section class="impact-page">${impactPanel()}</section>`:`<section class="panel"><div class="category-tabs" role="tablist" aria-label="${t('ws.data_categories')}">${DATA_TABS.map(c=>`<button id="tab-${c}" role="tab" aria-selected="${currentCategory===c}" class="${currentCategory===c?'selected':''}" data-work="category" data-value="${c}">${c==='all'?t('label.all'):c==='survey'?t('ws.survey_tab'):label(c)} <span class="count">${c==='survey'?new Set(activity.records.filter(r=>surveyKey(r)&&r.review_status!=='excluded').map(surveyKey)).size:activity.records.filter(r=>inDataTab(r,c)&&r.review_status!=='excluded').length}</span></button>`).join('')}<button class="btn small" data-action="add-record">${icon('plus')} ${t('ws.add_record')}</button></div>${dataBody()}</section>`}</div>`;
+  main.innerHTML=`<a class="back-link" href="#activities">${icon('back')} ${t('shell.activities')}</a><div class="page-heading workspace-heading"><div><div class="title-line"><h1>${esc(activity.activity_name)}</h1>${activity.is_demo?`<span class="badge outline">${t('common.sample_data')}</span>`:''}<span class="badge ${s.pending_count?'amber':'green'}">${!s.record_count?t('common.draft'):s.pending_count?t('common.in_review'):t('common.reviewed')}</span></div><p>${activity.project?`<a class="text-link" href="#project/${activity.project.id}">${esc(activity.project.name)}</a>`:esc(activity.project_name||t('ws.project_not_provided'))} · ${esc(activity.reporting_period||activity.activity_date||t('ws.period_not_provided'))}</p></div><div class="actions"><button class="btn" data-activity-trash>${icon('archive')} ${t('trash.move')}</button><button class="btn" data-action="edit-activity">${icon('edit')} ${t('common.edit')}</button><button class="btn" data-work="quick-note">${icon('edit')} ${t('note.open')}</button><button class="btn primary" data-action="upload-data">${icon('upload')} ${t('ws.import_data')}</button></div></div><nav class="workspace-nav" aria-label="${t('ws.activity_workspace')}">${workspaceTabs.map(tab=>`<a class="${workspacePage===tab?'selected':''}" href="#activity/${activity.id}/${tab}" ${workspacePage===tab?'aria-current="page"':''}>${label(tab)}${tab==='review'&&s.pending_count?`<span class="count">${s.pending_count}</span>`:''}</a>`).join('')}</nav>${activity.deleted_at?`<div class="trash-banner" role="status"><strong>${t('trash.banner',{time:esc(fmtDateTime(activity.deleted_at))})}</strong><button type="button" class="btn small primary" data-activity-restore="${activity.id}">${t('trash.restore')}</button></div>`:''}<div id="workspace-content">${workspacePage==='overview'?overviewPanel():workspacePage==='evidence'?evidencePanel():workspacePage==='review'?reviewPanel():workspacePage==='report'?reportPanel():workspacePage==='impact'?`<section class="impact-page">${impactPanel()}</section>`:`<section class="panel"><div class="category-tabs" role="tablist" aria-label="${t('ws.data_categories')}">${DATA_TABS.map(c=>`<button id="tab-${c}" role="tab" aria-selected="${currentCategory===c}" class="${currentCategory===c?'selected':''}" data-work="category" data-value="${c}">${c==='all'?t('label.all'):c==='survey'?t('ws.survey_tab'):label(c)} <span class="count">${c==='survey'?new Set(activity.records.filter(r=>surveyKey(r)&&r.review_status!=='excluded').map(surveyKey)).size:activity.records.filter(r=>inDataTab(r,c)&&r.review_status!=='excluded').length}</span></button>`).join('')}<button class="btn small" data-action="add-record">${icon('plus')} ${t('ws.add_record')}</button></div>${dataBody()}</section>`}</div>`;
   bindWorkspaceControls();syncSelectionControls();markViewedRecord();window.scrollTo(0,scroll);
   const focusRow=dataFocus?.scroll&&main.querySelector('tr.focus-target');if(focusRow){dataFocus.scroll=false;focusRow.scrollIntoView({block:'center'});}
 };
@@ -690,6 +690,185 @@ function replaceSnippet(text,find,matchCase){
   if(text.length<=160||i<0)return text;
   const start=Math.max(0,i-60);return (start?'…':'')+text.slice(start,i+find.length+90)+(i+find.length+90<text.length?'…':'');
 }
+// A blank note for what no file records (what staff saw or heard), optionally with photos (server: notes.py).
+// Optional AI tidy-up first: the result is shown as 「我這樣理解有對嗎？」 and saved only after the person agrees.
+// Saved straight away as a confirmed observation; then clues are extracted from it for review.
+const NOTE_IMAGE=/\.(png|jpe?g|webp)$/i;
+// The editor holds text and photo figures. New photos stay in the browser (object URLs) until Save.
+function noteFigure(photo){
+  const src=photo.fileId?`/api/files/${photo.fileId}/content`:photo.url;
+  return `<figure class="note-photo" contenteditable="false" data-photo="${photo.key}"><img src="${src}" alt=""><figcaption>${esc(photo.name)}</figcaption><button type="button" class="note-photo-remove" data-note-photo-remove aria-label="${esc(t('common.delete'))}">×</button></figure>`;
+}
+// Editor → blocks [{text}|{photo:key}]; text keeps line breaks.
+function noteBlocks(editor){
+  const blocks=[];let text='';
+  const flush=()=>{if(text.replace(/\n+$/,'').trim())blocks.push({text:text.replace(/^\n+|\n+$/g,'')});text='';};
+  const walk=node=>{
+    for(const child of node.childNodes){
+      if(child.nodeType===3){text+=child.nodeValue.replace(/ /g,' ');continue;}
+      if(child.nodeType!==1)continue;
+      if(child.matches('figure[data-photo]')){flush();blocks.push({photo:child.dataset.photo});continue;}
+      if(child.tagName==='BR'){text+='\n';continue;}
+      const block=/^(DIV|P|LI|H\d)$/.test(child.tagName);
+      if(block&&text&&!text.endsWith('\n'))text+='\n';
+      walk(child);
+      if(block&&!text.endsWith('\n'))text+='\n';
+    }
+  };
+  walk(editor);flush();return blocks;
+}
+function noteBlocksHtml(blocks,photos){
+  return blocks.map(b=>b.photo?(photos.get(b.photo)?noteFigure(photos.get(b.photo)):''):b.text.split('\n').map(l=>`<div>${esc(l)||'<br>'}</div>`).join('')).join('')||'';
+}
+function quickNote(){
+  const existing=activity.files.filter(f=>NOTE_IMAGE.test(f.name));
+  const photos=new Map();let seq=0;  // key → {key,name,fileId?,file?,url?}
+  openModal(t('note.title'),`<form id="note-form" class="note-form"><div id="note-check" class="note-check" hidden><strong>${t('note.check_title')}</strong><p class="helper">${t('note.check_help')}</p><ul id="note-gaps" class="note-gaps"></ul></div>
+    <div class="note-toolbar" role="toolbar" aria-label="${esc(t('note.title'))}"><label class="btn small" for="note-upload">${icon('upload')} ${t('note.insert_photo')}</label><input id="note-upload" type="file" accept=".png,.jpg,.jpeg,.webp" multiple hidden>${existing.length?`<button type="button" class="btn small" id="note-pick">${t('note.pick_existing',{n:existing.length})}</button>`:''}<span class="muted note-tip">${t('note.paste_tip')}</span></div>
+    <div id="note-picker" class="note-picker" hidden><div class="note-grid">${existing.map(f=>`<button type="button" class="note-thumb" data-note-existing="${f.id}"><img src="/api/files/${f.id}/content" alt="" loading="lazy"><span>${esc(f.name)}</span></button>`).join('')}</div></div>
+    <div id="note-editor" class="note-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="${esc(t('note.title'))}" data-placeholder="${esc(t('note.placeholder'))}"></div>
+    <div id="note-review" class="note-review" hidden></div>
+    <p class="helper">${t('note.helper')}</p><p id="form-error" class="form-error" role="alert"></p><div class="modal-actions" id="note-actions"></div></form>`);
+  modal.classList.add('note-dialog');
+  const editor=$('#note-editor');let range=null,original=null;  // original: {blocks, text} while an AI version is shown
+  const keep=()=>{const sel=getSelection();if(sel.rangeCount&&editor.contains(sel.anchorNode))range=sel.getRangeAt(0).cloneRange();};
+  document.addEventListener('selectionchange',keep);modal.addEventListener('close',()=>document.removeEventListener('selectionchange',keep),{once:true});
+  const insertHtml=html=>{
+    editor.focus();const sel=getSelection();
+    if(range){sel.removeAllRanges();sel.addRange(range);}else{const r=document.createRange();r.selectNodeContents(editor);r.collapse(false);sel.removeAllRanges();sel.addRange(r);}
+    document.execCommand('insertHTML',false,html+'<div><br></div>');keep();
+  };
+  const addFiles=files=>{let html='';for(const file of files){
+    if(!NOTE_IMAGE.test(file.name||'')&&!/^image\/(png|jpeg|webp)$/.test(file.type)){continue;}
+    if(file.size>12*1024*1024){toast(t('note.too_large',{name:file.name||'image'}));continue;}
+    const ext=(file.type.split('/')[1]||'png').replace('jpeg','jpg'),name=NOTE_IMAGE.test(file.name||'')&&file.name!=='image.png'?file.name:`${t('note.pasted_name')}-${new Date().toISOString().slice(0,19).replace(/[-:T]/g,'')}-${seq+1}.${ext}`;
+    const photo={key:'p'+(++seq),name,file,url:URL.createObjectURL(file)};photos.set(photo.key,photo);html+=noteFigure(photo);}
+    if(html)insertHtml(html);};
+  editor.addEventListener('paste',e=>{
+    const files=[...(e.clipboardData?.files||[])].filter(f=>f.type.startsWith('image/'));
+    e.preventDefault();
+    if(files.length){addFiles(files);return;}
+    document.execCommand('insertText',false,e.clipboardData.getData('text/plain'));
+  });
+  editor.addEventListener('drop',e=>{const files=[...(e.dataTransfer?.files||[])];if(!files.length)return;e.preventDefault();
+    const r=document.caretRangeFromPoint?.(e.clientX,e.clientY);if(r)range=r;addFiles(files);});
+  editor.addEventListener('click',e=>{const b=e.target.closest('[data-note-photo-remove]');if(b){b.closest('figure').remove();keep();}});
+  $('#note-upload').onchange=e=>{addFiles([...e.target.files]);e.target.value='';};
+  $('#note-pick')?.addEventListener('click',()=>{$('#note-picker').hidden=!$('#note-picker').hidden;});
+  $('#note-picker').onclick=e=>{const b=e.target.closest('[data-note-existing]');if(!b)return;const f=existing.find(x=>x.id===b.dataset.noteExisting);
+    const photo={key:'p'+(++seq),name:f.name,fileId:f.id};photos.set(photo.key,photo);insertHtml(noteFigure(photo));$('#note-picker').hidden=true;};
+  // AI 整理, paragraph by paragraph: paragraphs are what the person separated with blank lines (a photo also ends one).
+  // The review shows each rewrite right under its original; the person keeps the rewrite or the original.
+  let review=null;  // {seq:[{para:i,text}|{photo:key}], rewrites:Map(index→text)}
+  const actions=()=>{$('#note-actions').innerHTML=!review
+    ?`<button type="button" class="btn" data-action="close-modal">${t('common.cancel')}</button>${activity.ai_enabled?`<button type="button" class="btn" id="note-polish">✨ ${t('note.polish')}</button>`:''}<button type="submit" class="btn primary">${t('note.save')}</button>`
+    :`<button type="button" class="btn" id="note-restore">${t('note.back_to_edit')}</button><button type="submit" class="btn primary">${t('note.agree_save')}</button>`;
+    $('#note-polish')&&($('#note-polish').onclick=polish);$('#note-restore')&&($('#note-restore').onclick=restore);};
+  const showReview=gaps=>{
+    const on=!!review;$('#note-check').hidden=!on;$('#note-review').hidden=!on;editor.hidden=on;$('.note-toolbar').hidden=on;$('#note-picker').hidden=true;
+    $('#note-gaps').innerHTML=(gaps||[]).map(g=>`<li>${esc(g)}</li>`).join('');
+    if(!on){$('#note-review').innerHTML='';return;}
+    $('#note-review').innerHTML=review.seq.map(item=>{
+      if(item.photo){const photo=photos.get(item.photo);return photo?`<div class="note-review-photo">${noteFigure(photo).replace(/<button[^>]*data-note-photo-remove[^>]*>×<\/button>/,'')}</div>`:'';}
+      const orig=esc(item.text).replace(/\n/g,'<br>'),rewrite=review.rewrites.get(item.para);
+      if(rewrite===undefined)return `<div class="note-pair same"><p class="note-orig">${orig}</p><small class="muted">${t('note.unchanged')}</small></div>`;
+      const n=item.para;
+      return `<div class="note-pair"><p class="note-orig"><span class="note-tag">${t('note.tag_original')}</span>${orig}</p><div class="note-new"><span class="note-tag accent">${t('note.tag_rewrite')}</span><textarea data-rewrite="${n}" rows="${Math.min(8,Math.max(2,Math.ceil(rewrite.length/40)))}">${esc(rewrite)}</textarea></div><div class="note-choose"><label><input type="radio" name="pick-${n}" value="rewrite" checked> ${t('note.use_rewrite')}</label><label><input type="radio" name="pick-${n}" value="original"> ${t('note.keep_original')}</label></div></div>`;
+    }).join('');
+    if(!review.rewrites.size)$('#note-review').insertAdjacentHTML('afterbegin',`<p class="helper">${t('note.nothing_to_change')}</p>`);
+    $('#note-review').onchange=e=>{if(e.target.type==='radio')e.target.closest('.note-pair').classList.toggle('kept',e.target.value==='original');};
+  };
+  // Blocks to save from the review: the chosen version of each paragraph, blank lines between paragraphs kept.
+  const reviewBlocks=()=>{
+    const out=[];let text=[];const flush=()=>{if(text.length)out.push({text:text.join('\n\n')});text=[];};
+    for(const item of review.seq){
+      if(item.photo){flush();out.push({photo:item.photo});continue;}
+      const keep=!review.rewrites.has(item.para)||$(`input[name="pick-${item.para}"]:checked`)?.value==='original';
+      const value=keep?item.text:$(`[data-rewrite="${item.para}"]`).value.trim();
+      if(value)text.push(value);
+    }
+    flush();return out;
+  };
+  async function polish(){
+    const blocks=noteBlocks(editor);if(!blocks.some(b=>b.text)){$('#form-error').textContent=t('note.empty');return;}
+    const seq=[],paragraphs=[];
+    for(const b of blocks){
+      if(b.photo){seq.push({photo:b.photo});continue;}
+      for(const para of b.text.split(/\n\s*\n/).map(p=>p.trim()).filter(Boolean)){seq.push({para:paragraphs.length,text:para});paragraphs.push(para);}
+    }
+    const button=$('#note-polish');setButtonBusy(button,true);$('#form-error').textContent='';
+    try{
+      const result=await api(`/activities/${activity.id}/note-polish`,'POST',{paragraphs});
+      original={blocks,text:blocks.map(b=>b.photo?`〔${photos.get(b.photo)?.name}〕`:b.text).join('\n')};
+      review={seq,rewrites:new Map(result.rewrites.map(r=>[r.index,r.text]))};actions();showReview(result.gaps);
+    }catch(error){$('#form-error').textContent=error.message;setButtonBusy(button,false);}
+  }
+  function restore(){editor.innerHTML=noteBlocksHtml(original.blocks,photos);original=null;review=null;actions();showReview([]);editor.focus();}
+  actions();editor.focus();
+  $('#note-form').onsubmit=e=>{e.preventDefault();formSubmit(e.target,async()=>{
+    const blocks=review?reviewBlocks():noteBlocks(editor);if(!blocks.some(b=>b.text))throw new Error(t('note.empty'));
+    const plain=blocks.filter(b=>b.text).map(b=>b.text).join('\n');
+    if(/〔待補[:：]/.test(plain)&&!confirm(t('note.gaps_left')))return;
+    // Upload new photos now (in document order), then store the note with photo positions.
+    for(const block of blocks){const photo=block.photo&&photos.get(block.photo);if(!photo||photo.fileId)continue;
+      const content=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=()=>reject(new Error(t('ws.cannot_read_file')));reader.readAsDataURL(photo.file);});
+      activity=await api(`/activities/${activity.id}/files`,'POST',{name:photo.name,content,purpose:'photo'});photo.fileId=activity.files[0].id;}
+    const doc=blocks.map(b=>b.photo?{photo:photos.get(b.photo).fileId}:{text:b.text}).filter(b=>b.text||b.photo);
+    const text=doc.map(b=>b.photo?`〔照片：${activity.files.find(f=>f.id===b.photo)?.name||''}〕`:b.text).join('\n');
+    const fileIds=[...new Set(doc.filter(b=>b.photo).map(b=>b.photo))];
+    const first=plain.split('\n').find(l=>l.trim())||plain;
+    activity=await api(`/activities/${activity.id}/records`,'POST',{category:'observations',title:t('note.record_title',{text:first.trim().slice(0,40)+(first.trim().length>40?'…':'')}).slice(0,180),
+      fields:{content_description:text},source:{kind:'manual',note:true,label:t('note.source'),doc,...(original?{original_text:original.text,ai_polished:true}:{})}});
+    const record=activity.records[activity.records.length-1];
+    if(fileIds.length)activity=await api(`/records/${record.id}/evidence`,'POST',{file_ids:fileIds});
+    // Written by a person on purpose: no review step.
+    activity=await api(`/activities/${activity.id}/confirm`,'POST',{record_ids:[record.id]});
+    photos.forEach(p=>p.url&&URL.revokeObjectURL(p.url));
+    modal.close();renderWorkspace();toast(t(fileIds.length?'note.saved_photos':'note.saved',{n:fileIds.length}));
+    if(activity.ai_enabled)extractNoteClues(record.id,true);
+    describeNotePhotos(doc);
+  });};
+}
+// Photos in a note are described with the text right before and after them (the model ignores it when it does
+// not fit the photo). Photos that already have a description are left as they are.
+async function describeNotePhotos(doc){
+  const jobs=doc.map((b,i)=>b.photo?{id:b.photo,context:[doc.slice(0,i).reverse().find(x=>x.text)?.text.slice(-700),doc.slice(i+1).find(x=>x.text)?.text.slice(0,700)].filter(Boolean).join('\n…\n')}:null).filter(Boolean);
+  let done=0;
+  for(const job of jobs){
+    const file=activity.files.find(f=>f.id===job.id),p=file?.preparation;
+    if(!file||p?.payload?.text||filePurpose(file)!=='photo')continue;
+    try{const result=await api(`/files/${file.id}/process`,'POST',{revision:p?.revision||0,consent:true,context:job.context.slice(0,1500)});if(result.available){activity=result.activity;done++;}}
+    catch(error){toast(t('note.photo_failed',{name:file.name,message:error.message}));}
+  }
+  if(done){renderWorkspace();toast(t('note.photos_described',{n:done}));}
+}
+async function extractNoteClues(id,open=false){
+  try{
+    const result=await api(`/records/${id}/clues`,'POST',{});activity=result.activity;renderWorkspace();
+    const record=activity.records.find(r=>r.id===id);
+    if(open&&result.kept)detailDrawer(record);
+    else if(modal.open&&modal.classList.contains('detail-drawer')&&modal.querySelector(`[data-note-clues="${id}"]`))detailDrawer(record);
+    toast(result.kept?t('note.clues_found',{n:result.kept}):t('note.clues_none'));
+  }catch(error){toast(t('clue.failed',{message:error.message}));}
+}
+// Note details: what was found in it (clues) with the usual adopt / view actions, and a button to look again.
+const noteBaseDetail=detailDrawer;
+detailDrawer=function(record){
+  noteBaseDetail(record);
+  const source=record?.source||{};
+  if(!(record?.category==='observations'&&source.kind==='manual'&&source.note===true))return;
+  const list=(activity.clues||[]).filter(c=>c.file_id===record.id);
+  const button=activity.ai_enabled&&record.review_status==='confirmed'?`<button type="button" class="btn small" data-note-clues="${record.id}">${list.length?t('clue.re_extract'):t('clue.extract')}</button>`:'';
+  let html=list.length?clueSection({id:record.id}):`<section class="drawer-section clue-section"><div class="section-head"><h3>${t('clue.title')}</h3></div><p class="helper">${t('clue.help')}</p><p class="muted">${t('clue.none')}</p></section>`;
+  const doc=Array.isArray(source.doc)?source.doc:null;
+  const written=doc?`<section class="drawer-section"><h3>${t('note.content')}</h3><div class="note-view">${doc.map(b=>b.photo?(activity.files.some(f=>f.id===b.photo)?`<figure class="note-photo"><img src="/api/files/${b.photo}/content" alt="" loading="lazy"><figcaption>${esc(activity.files.find(f=>f.id===b.photo).name)}</figcaption></figure>`:''):`<p>${esc(b.text).replace(/\n/g,'<br>')}</p>`).join('')}</div></section>`:'';
+  const original=source.original_text?`<section class="drawer-section"><details class="photo-raw"><summary>${t('note.original')}</summary><pre>${esc(source.original_text)}</pre></details></section>`:'';
+  const firstSection=modal.querySelector('.drawer-section');
+  if(written)firstSection?firstSection.insertAdjacentHTML('beforebegin',written):modal.querySelector('.modal-head').insertAdjacentHTML('afterend',written);
+  modal.querySelector('.modal-head').parentElement.insertAdjacentHTML('beforeend',original+html);
+  const head=modal.querySelector('.clue-section:last-of-type .section-head');if(head&&button&&!head.querySelector('[data-clue="extract"]'))head.insertAdjacentHTML('beforeend',button);
+};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-note-clues]');if(!b||b.disabled)return;e.preventDefault();e.stopImmediatePropagation();setButtonBusy(b,true);extractNoteClues(b.dataset.noteClues);},true);
 function findReplace(){
   openModal(t('replace.title'),`<form id="replace-form" class="replace-form"><div class="replace-inputs"><div class="form-field"><label for="replace-find">${t('replace.find')}</label><input id="replace-find" name="find" maxlength="200" required value="${esc(dataQuery)}"></div><div class="form-field"><label for="replace-with">${t('replace.with')}</label><input id="replace-with" name="replace" maxlength="500"></div></div><label class="replace-case"><input type="checkbox" name="match_case"> ${t('replace.match_case')}</label><div class="modal-actions"><button type="submit" class="btn">${icon('search')} ${t('replace.search')}</button></div><div id="replace-results" aria-live="polite"></div><p id="form-error" class="form-error" role="alert"></p></form>`);
   modal.classList.add('replace-dialog');
@@ -1120,6 +1299,7 @@ document.addEventListener('click',async event=>{
     if(action==='columns')columnPicker();
     if(action==='batch-edit')batchEdit();
     if(action==='find-replace')findReplace();
+    if(action==='quick-note')quickNote();
     if(action==='exclude'){const ids=categoryRecords().filter(r=>selectedRecordIds.has(r.id)).map(r=>r.id);setButtonBusy(button,true);activity=await api(`/activities/${activity.id}/exclude`,'POST',{record_ids:ids});selectedRecordIds.clear();renderWorkspace();toast(t('ws.records_excluded'));}
     if(action==='new-category')recordForm(null,$('#new-category').value);
     if(action==='link-evidence')linkEvidence(activity.records.find(r=>r.id===id));

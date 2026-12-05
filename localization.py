@@ -169,6 +169,10 @@ MESSAGES = {
     # --- request / generic errors (server.application)
     "err.local_only": _m("Only local connections are accepted.", "僅接受本機連線。"),
     "err.cross_origin": _m("Cross-origin requests are not allowed.", "不允許跨來源請求。"),
+    "photo.err.context": _m("The note text around the photo is too long.", "照片前後的筆記文字太長。"),
+    "note.err.text": _m("Write the note first (up to 10,000 characters).", "請先寫筆記（最多 10,000 字）。"),
+    "note.err.no_ai": _m("AI is not configured.", "尚未設定 AI。"),
+    "note.err.response": _m("The AI response could not be used. Try again.", "AI 回覆無法使用，請再試一次。"),
     "replace.err.find": _m("Enter the text to find (up to 200 characters).", "請輸入要尋找的文字（最多 200 字）。"),
     "replace.err.replace": _m("The replacement can be up to 500 characters.", "取代文字最多 500 字。"),
     "replace.err.fields": _m("Choose valid fields to search.", "請選擇有效的搜尋欄位。"),

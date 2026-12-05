@@ -139,7 +139,7 @@ async function confirmFileDeletion(id){
 
 function sourcePreview(file){
   const ext=file.name.split('.').pop().toLowerCase(),url=`/api/files/${file.id}/content`;
-  if(['png','jpg','jpeg','webp'].includes(ext))return `<img class="evidence-preview" src="${url}" alt="${esc(file.name)}">`;
+  if(['png','jpg','jpeg','webp'].includes(ext))return `<div class="preview-frame" data-loading="${esc(t('imp.prep.preview_loading'))}"><img class="evidence-preview" src="${url}" alt="${esc(file.name)}"></div>`;
   if(['mp3','wav','m4a'].includes(ext))return `<audio controls src="${url}" aria-label="${esc(file.name)}"></audio>`;
   return `<p class="helper">${t('imp.prep.open_original_hint')}</p>`;
 }
@@ -933,6 +933,7 @@ document.addEventListener('click',async e=>{
 });
 
 function showClueSource(source){
+  if(String(source.file_id||'').startsWith('rec_')){const note=activity.records.find(r=>r.id===source.file_id);if(note){detailDrawer(note);return;}}
   const file=activity.files.find(f=>f.id===source.file_id),stale=!file||file.preparation?.revision!==source.revision||file.preparation?.review_status!=='confirmed';
   const audio=file&&/\.(mp3|wav|m4a)$/i.test(file.name)?`<audio controls preload="metadata" src="/api/files/${file.id}/content${Number.isFinite(source.start)?`#t=${source.start}${Number.isFinite(source.end)?','+source.end:''}`:''}"></audio>`:'';
   openModal(t('clue.view_source'),`${sourceBar({file,name:file?.name||source.location,meta:esc(source.location||'')})}${audio}<blockquote class="source-quote">${esc(source.quote)}</blockquote>${stale?`<p class="audio-next-note">${t('proposal.source_changed')}</p>`:''}${file?`<button type="button" class="btn" id="clue-open-preparation">${t('clue.open_preparation')}</button>`:''}`);
