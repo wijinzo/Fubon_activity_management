@@ -427,7 +427,11 @@ Existing photos have a manual Generate / Regenerate button. The editor shows pro
 and saving during generation; failures preserve the uploaded photo and previous saved preparation and allow manual text.
 
 The backend accepts JPG/PNG/WebP photo preparations, uses `OPENAI_PHOTO_MODEL` (default `gpt-4.1-mini`) and
-`OPENAI_API_KEY`, and validates a strict description / visible_text / limitations response before writing. No person
+`OPENAI_API_KEY`, and validates a strict description / visible_text / readable_text / limitations response before writing.
+`visible_text` is the raw transcription; `readable_text` is the same text with obvious recognition errors, layout line
+breaks and punctuation corrected, without adding, removing or rewording content, numbers, dates or names, and with
+`〔?〕` after uncertain words (2026-12-05). The draft uses `readable_text` (falling back to `visible_text`); the raw text
+is kept as `photo_extraction.raw_visible_text` and shown collapsed in the editor for comparison. No person
 identification, full-attendance count, satisfaction, learning gains, Impact conclusions or SROI are inferred. The caption,
 legible relevant text and limitations become editable preparation text with server-owned `photo_extraction` model/time
 metadata. It always starts pending; a human can save a draft or confirm it as source evidence for Impact writing.
@@ -1034,3 +1038,15 @@ unchanged. The screens group them by source file and sheet (`source.file_id` + `
   The filter ends on Show all, choosing a category from Overview, or leaving the SROI data page.
 - SROI data and review lists put pending-review records first, then confirmed, then excluded; the chosen sort order
   applies within each group. Questionnaire cards with pending records come first.
+
+## Find and replace (2026-12-05)
+
+SROI data and Review have a **Find & replace / 尋找與取代** button (`find_replace.py`).
+`POST /api/activities/{id}/replace` with `find` (1–200 chars), `replace` (≤500) and optional `match_case` (default
+false) returns every match as `{key: "<record_id>:<field>", record_id, title, category, status, field, before, after}`
+(≤2,000). Only record titles and string fields are searched; numbers, `activity_date` and stored codes
+(`data_nature`, `personnel_type`, `contribution_stage`, `currency`, `attendance_status`) are not. Excluded and
+integrated records are skipped. Adding `keys` (the ticked matches) and `confirmed: true` replaces only those, in one
+transaction; a key that no longer matches (text changed since the preview) rejects the whole request with 409.
+Changed records return to pending review and each gets a `replaced` change-history event with before/after values.
+The dialog prefills the current search text, highlights matches, shows the result per match and lets the person untick any.

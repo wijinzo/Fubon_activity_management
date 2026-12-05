@@ -176,3 +176,23 @@ dialog.survey-dialog #modal-content>.survey-form{flex:1 1 auto;min-height:0;disp
 .focus-banner{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:8px 0;padding:8px 12px;border-radius:8px;background:var(--accent-light)}
 tr.focus-target>td{background:var(--accent-light)}
 tr.focus-target>td:first-child{box-shadow:inset 4px 0 0 var(--accent)}
+
+/* Photo editor: raw recognized text for comparison */
+.photo-raw{margin:8px 0;font-size:14px}
+.photo-raw summary{cursor:pointer;color:var(--accent)}
+.photo-raw pre{white-space:pre-wrap;margin:6px 0 0;padding:8px 10px;border:1px solid var(--line);border-radius:6px;font:inherit;max-height:220px;overflow:auto}
+
+/* Find and replace */
+.replace-dialog .replace-inputs{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:640px){.replace-dialog .replace-inputs{grid-template-columns:1fr}}
+.replace-case{display:flex;gap:6px;align-items:center;font-size:14px;margin:4px 0}
+.replace-summary{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:12px 0 6px}
+.replace-list{list-style:none;margin:0;padding:0;max-height:45vh;overflow:auto;border:1px solid var(--line);border-radius:8px}
+.replace-list li{border-bottom:1px solid var(--line)}
+.replace-list li:last-child{border-bottom:0}
+.replace-list label{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;cursor:pointer}
+.replace-list label>span{display:flex;flex-direction:column;gap:2px;min-width:0}
+.replace-list small{color:var(--muted)}
+.replace-before,.replace-after{font-size:14px;overflow-wrap:anywhere}
+.replace-before mark{background:#ffe58a;color:inherit;border-radius:2px}
+.replace-after{color:var(--accent)}

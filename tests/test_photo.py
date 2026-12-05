@@ -15,7 +15,7 @@ class PhotoTests(unittest.TestCase):
         response=self.call(f'/api/activities/{self.aid}/files','POST',{'name':'activity.png','purpose':'photo',
             'content':base64.b64encode(b'synthetic image').decode()})
         self.file=response['json']['files'][0];self.url=f"/api/files/{self.file['id']}"
-        self.content={'description':'講者正在使用投影片介紹運動文化。','visible_text':'亞洲運動文化的多樣性','limitations':'照片無法確認完整出席人數。'}
+        self.content={'description':'講者正在使用投影片介紹運動文化。','visible_text':'亞洲運動文化的多樣\n姓','readable_text':'亞洲運動文化的多樣性','limitations':'照片無法確認完整出席人數。'}
 
     def tearDown(self):self.fixture.tearDown()
 
@@ -30,7 +30,9 @@ class PhotoTests(unittest.TestCase):
         self.assertEqual(prep['review_status'],'pending_review')
         self.assertEqual(prep['revision'],2)
         self.assertIn(self.content['description'],prep['payload']['text'])
-        self.assertIn(self.content['visible_text'],prep['payload']['text'])
+        self.assertIn(self.content['readable_text'],prep['payload']['text'])
+        self.assertNotIn(self.content['visible_text'],prep['payload']['text'])
+        self.assertEqual(prep['payload']['photo_extraction']['raw_visible_text'],self.content['visible_text'])
         self.assertEqual(activity['records'],[])
         self.assertIn('data:image/png;base64,',str(model.call_args))
         self.assertEqual(prep['processing_status'],'photo_described')
@@ -46,7 +48,7 @@ class PhotoTests(unittest.TestCase):
             self.assertTrue(self.process(revision=2,overwrite=True)['status'].startswith('200'))
 
     def test_invalid_model_or_network_failure_does_not_replace_source(self):
-        for content in ({}, {'description':'','visible_text':'','limitations':''}, {'description':'x'*8001,'visible_text':'','limitations':''}):
+        for content in ({}, {'description':'','visible_text':'','readable_text':'','limitations':''}, {'description':'x'*8001,'visible_text':'','readable_text':'','limitations':''}):
             with mock.patch('env_config.enabled',return_value=True),mock.patch.object(impact_ai,'call_model',return_value=(content,{},'model')):
                 self.assertTrue(self.process()['status'].startswith('502'))
         with mock.patch('env_config.enabled',return_value=True),mock.patch.object(impact_ai,'call_model',side_effect=impact_ai.AIError('ai.err.unreadable',502)):

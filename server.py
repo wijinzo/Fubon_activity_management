@@ -29,6 +29,7 @@ import clues
 import sheet_review
 import sheet_mapping
 import workbook_entries
+import find_replace
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("FIELDNOTE_DATA_DIR", ROOT / "data"))
@@ -406,7 +407,7 @@ def record_event(db, activity_id, record_id, action, details=None, entity="recor
     """Change history (shown in the drawers and in Review › Change history). details: what changed — usually
     {"changes": [{field, before, after}]} or a snapshot of something created / deleted. label: the name at the
     time, so deleted things stay readable. The server has one shared login, so who made a change is not known."""
-    if entity == "record" and action in ("edited", "batch-edit", "evidence_updated"):
+    if entity == "record" and action in ("edited", "batch-edit", "replaced", "evidence_updated"):
         db.execute("UPDATE impact_drafts SET version=version+1 WHERE record_id=?", (record_id,))
     if entity == "record" and not label:
         row = db.execute("SELECT title FROM records WHERE id=?", (record_id,)).fetchone()
@@ -733,6 +734,10 @@ def dispatch(method, path, body, query=None):
                 return (json.dumps(project, ensure_ascii=False, indent=2).encode(), "application/json", [("Content-Disposition", 'attachment; filename="project.json"')])
         if path == "/api/demo" and method == "POST":
             return demo_activity(db)
+        match = re.fullmatch(r"/api/activities/(act_[a-f0-9]+)/replace", path)
+        if match and method == "POST":
+            get_activity(db, match[1])
+            return find_replace.run(db, match[1], body, sys.modules[__name__])
         match = re.fullmatch(r"/api/activities/(act_[a-f0-9]+)/(confirm|reopen|delete-records|exclude|batch-edit)", path)
         if match and method == "POST":
             aid, action = match.groups()
