@@ -43,14 +43,21 @@ class SlideSummaryRuleTests(unittest.TestCase):
         activity["records"][1]["source"]["people_keys"] = ["same_person"]
         self.assertIn("內部人力1人，", slide_report.inputs(activity))
 
-    def test_output_hours_are_not_double_counted_and_record_count_is_not_sessions(self):
+    def test_outputs_leave_out_hours_and_record_count_is_not_sessions(self):
         rows = [sample("outputs", {"participant_count": n, "activity_duration_hours": 2}, activity_name="工作坊", activity_date="2026-11-18") for n in (20, 5)]
         text = slide_report.outputs({"records": rows})
-        self.assertIn("共25人次參與，共計2小時", text)
+        self.assertIn("工作坊\n- 共25人次參與。", text)
+        self.assertNotIn("小時", text)
         self.assertNotIn("辦理2場", text)
-        self.assertNotIn("4小時", text)
-        rows[1]["fields"]["activity_duration_hours"] = 3
-        self.assertIn("共計＿小時", slide_report.outputs({"records": rows}))
+
+    def test_outputs_list_sessions_and_deliverables_in_one_sentence(self):
+        rows = [sample("outputs", {"session_count": 4, "participant_count": 112}, activity_name="影像營隊"),
+                sample("outputs", {"output_item": "影像成果", "output_quantity": 36, "output_unit": "件"}, activity_name="影像營隊"),
+                sample("outputs", {"output_item": "新世代青春觀點獎", "output_quantity": None, "output_unit": ""}, activity_name="影展")]
+        text = slide_report.outputs({"records": rows})
+        self.assertIn("1.影像營隊\n- 辦理4場，共112人次參與，產出36件影像成果。", text)
+        self.assertIn("2.影展\n- 產出新世代青春觀點獎。", text)
+        self.assertNotIn("＿", text)
 
     def test_survey_placeholder_is_not_an_achievement_and_custom_metrics_are_not_summed(self):
         activity = {"records": [sample("outputs", {"participant_count": None, "activity_duration_hours": None}, title="SURVEY_PLACEHOLDER", survey={"responses": 30})]}
@@ -95,7 +102,7 @@ class SlideReportTests(unittest.TestCase):
         self.assertIn("講師\n王小明", cells["stakeholders"]["text"])
         self.assertIn("合作單位\n合成大學", cells["stakeholders"]["text"])
         self.assertIn("外部講師1人次，共計3人時", cells["inputs"]["text"])
-        self.assertIn("共40人次參與，共計3小時", cells["outputs"]["text"])
+        self.assertIn("共40人次參與。", cells["outputs"]["text"])
         self.assertNotIn("999", cells["outputs"]["text"])
         self.assertTrue(cells["inputs"]["missing"])  # no non-financial resources → ＿
         self.assertTrue(cells["impact"]["missing"])  # no confirmed impact yet

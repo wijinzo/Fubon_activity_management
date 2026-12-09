@@ -138,8 +138,34 @@ def inputs(activity):
     return text
 
 
+def _output_sentence(group):
+    """One plain sentence per activity: sessions, attendances and deliverables (works, awards).
+    Hours are not reported in Outputs (client request, 2026-12-04)."""
+    def total(values):
+        return _num(_sum(values)) if values and all(type(v) in (int, float) for v in values) else None
+    pieces = []
+    sessions = [r["fields"].get("session_count") for r in group if r["fields"].get("session_count") is not None]
+    if sessions:
+        pieces.append(f"辦理{total(sessions) or BLANK}場")
+    # Deliverable rows and session-only rows are not attendance rows; every other row needs a count.
+    attendance = [r["fields"].get("participant_count") for r in group
+                  if not _text(r["fields"].get("output_item"))
+                  and not (r["fields"].get("session_count") is not None and r["fields"].get("participant_count") is None)]
+    if attendance:
+        pieces.append(f"共{total(attendance) or BLANK}人次參與")
+    deliverables = []
+    for record in group:
+        item = _text(record["fields"].get("output_item"))
+        if item:
+            quantity = _num(record["fields"].get("output_quantity"))
+            deliverables.append((quantity or "") + _text(record["fields"].get("output_unit")) + item)
+    if deliverables:
+        pieces.append("產出" + "、".join(dict.fromkeys(deliverables)))
+    # A record, question column or distinct date is not proof of a session count.
+    return "，".join(pieces or [f"共{BLANK}人次參與"]) + "。"
+
+
 def outputs(activity):
-    from adapters.a_excel_report import _session_hours
     records = _confirmed(activity, "outputs")
     series = {}
     for record in records:
@@ -157,13 +183,7 @@ def outputs(activity):
             from workspace import count_report_line
             parts.append(count_report_line(group[0], 'zh'))
             continue
-        counts = [r["fields"].get("participant_count") for r in group]
-        attendances = (_num(_sum(counts)) if all(type(v) in (int, float) for v in counts) else None) or BLANK
-        hours, notes = _session_hours(group)
-        uncertain = any(str(note).startswith("⚠") for note in notes) or any(r["fields"].get("activity_duration_hours") is None for r in group)
-        hours = BLANK if uncertain else _num(hours)
-        # A record, question column or distinct date is not proof of a session count.
-        text = f"{name}\n- 共{attendances}人次參與" + (f"，共計{hours}小時" if hours is not None else "") + "。"
+        text = f"{name}\n- {_output_sentence(group)}"
         for field in activity.get("custom_fields") or []:
             if field.get("category") == "outputs" and field.get("field_type") == "number":
                 values = list(dict.fromkeys(_num(r["fields"].get(field["key"])) for r in group

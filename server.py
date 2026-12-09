@@ -30,6 +30,8 @@ import clues
 import sheet_review
 import sheet_mapping
 import workbook_entries
+import find_replace
+import notes
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("FIELDNOTE_DATA_DIR", ROOT / "data"))
@@ -407,7 +409,7 @@ def record_event(db, activity_id, record_id, action, details=None, entity="recor
     """Change history (shown in the drawers and in Review › Change history). details: what changed — usually
     {"changes": [{field, before, after}]} or a snapshot of something created / deleted. label: the name at the
     time, so deleted things stay readable. The server has one shared login, so who made a change is not known."""
-    if entity == "record" and action in ("edited", "batch-edit", "evidence_updated"):
+    if entity == "record" and action in ("edited", "batch-edit", "replaced", "evidence_updated"):
         db.execute("UPDATE impact_drafts SET version=version+1 WHERE record_id=?", (record_id,))
     if entity == "record" and not label:
         row = db.execute("SELECT title FROM records WHERE id=?", (record_id,)).fetchone()
@@ -658,6 +660,9 @@ def dispatch(method, path, body, query=None):
     ai_result = impact_ai.dispatch(method, path, body, sys.modules[__name__])
     if ai_result is not None:
         return ai_result
+    note_result = notes.dispatch(method, path, body, sys.modules[__name__])
+    if note_result is not None:
+        return note_result
     clue_result = clues.dispatch(method, path, body, sys.modules[__name__])
     if clue_result is not None:
         return clue_result
@@ -734,6 +739,10 @@ def dispatch(method, path, body, query=None):
                 return (json.dumps(project, ensure_ascii=False, indent=2).encode(), "application/json", [("Content-Disposition", 'attachment; filename="project.json"')])
         if path == "/api/demo" and method == "POST":
             return demo_activity(db)
+        match = re.fullmatch(r"/api/activities/(act_[a-f0-9]+)/replace", path)
+        if match and method == "POST":
+            get_activity(db, match[1])
+            return find_replace.run(db, match[1], body, sys.modules[__name__])
         match = re.fullmatch(r"/api/activities/(act_[a-f0-9]+)/(confirm|reopen|delete-records|exclude|batch-edit)", path)
         if match and method == "POST":
             aid, action = match.groups()
@@ -1232,7 +1241,11 @@ def _application(environ, start_response):
         import traceback
         traceback.print_exc()
         status, content, mime = "500 Internal Server Error", json.dumps({"error": str(t("err.server")), "code": "err.server"}, ensure_ascii=False).encode(), "application/json; charset=utf-8"
-    headers = [("Content-Type", mime), ("Content-Length", str(len(content))), ("Cache-Control", "no-store"), ("Vary", "X-Lang"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "SAMEORIGIN"), ("Referrer-Policy", "no-referrer"), ("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'")]
+    # Uploaded photos are large and never change under the same file id: let the browser keep them for a while so the
+    # preview does not download several MB again on every dialog. Everything else stays uncached.
+    cache = ("private, max-age=600" if status == "200 OK" and method == "GET" and mime.startswith("image/")
+             and re.fullmatch(r"/api/files/file_[a-f0-9]+/content", path) else "no-store")
+    headers = [("Content-Type", mime), ("Content-Length", str(len(content))), ("Cache-Control", cache), ("Vary", "X-Lang"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "SAMEORIGIN"), ("Referrer-Policy", "no-referrer"), ("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'")]
     start_response(status, headers + extra)
     return [content]
 

@@ -5,9 +5,51 @@ prepareFile=function(file){
   if(filePurpose(file)==='photo')return preparePhotoFile(file);
   return photoBasePrepare(file);
 };
+// People visible in the photo come back as structured data (photo_extraction.people) and are shown as a system hint,
+// never written into the description. Keys are written out for the catalog check.
+const PHOTO_PEOPLE_REASONS={cut_off:'photo.people.reason.cut_off',occluded:'photo.people.reason.occluded',crowd:'photo.people.reason.crowd',
+  staff_included:'photo.people.reason.staff_included',unclear:'photo.people.reason.unclear'};
+// Whether the note text around the photo was used. Keys are written out for the catalog check.
+const PHOTO_CONTEXT={matches:'photo.context.matches',partly:'photo.context.partly',unrelated:'photo.context.unrelated'};
+function photoContextNote(file){
+  const info=file?.preparation?.payload?.photo_extraction;const key=PHOTO_CONTEXT[info?.context_match];if(!key)return '';
+  return `<details class="photo-context ${info.context_match}"><summary>${t(key)}</summary><pre>${esc(info.context||'')}</pre></details>`;
+}
+function photoPeopleAdopted(file){return activity.records.find(r=>r.source?.kind==='photo_count'&&r.source.file_id===file.id&&r.review_status!=='excluded');}
+// A labelled field: 照片人數 [18]. Clicking the number adopts it as a pending Outputs record; the hint below says how far to trust it.
+function photoPeopleHint(file){
+  const people=file?.preparation?.payload?.photo_extraction?.people;if(!people)return '';
+  const reasons=people.reasons.map(r=>t(PHOTO_PEOPLE_REASONS[r])).filter(Boolean);
+  const partial=!people.whole_group_visible||reasons.length,known=people.visible_count!==null,adopted=photoPeopleAdopted(file);
+  // Older results have no `missing`; they count as a small gap.
+  const large=people.missing==='many';
+  const value=known?`${people.reasons.includes('crowd')?t('photo.people.about'):''}${people.visible_count}`:'—';
+  const box=known&&!adopted?`<button type="button" class="photo-people-value" data-photo-adopt="${file.id}" title="${esc(t('photo.people.adopt_title'))}">${esc(value)}</button>`:`<span class="photo-people-value static">${esc(value)}</span>`;
+  const hint=!known?t('photo.people.none'):adopted?`${t('photo.people.adopted')} <button type="button" class="text-link" data-work="detail" data-id="${adopted.id}">${t('photo.people.view_record')}</button>`
+    :partial?t(large?'photo.people.partial_large':'photo.people.partial',{reasons:reasons.join('、')||t('photo.people.reason.cut_off')}):t('photo.people.click_to_adopt');
+  const state=!known?'unknown':adopted?'adopted':partial?(large?'partial large':'partial'):'complete';
+  return `${photoContextNote(file)}<div class="photo-people ${state}"><div class="photo-people-field"><span class="photo-people-label">${t('photo.people.label')}</span>${box}<span class="photo-people-unit">${t('photo.people.unit')}</span></div><p class="photo-people-hint">${hint}</p></div>`;
+}
+document.addEventListener('click',async e=>{
+  const button=e.target.closest('[data-photo-adopt]');if(!button||button.disabled)return;
+  e.preventDefault();e.stopImmediatePropagation();
+  const file=activity.files.find(f=>f.id===button.dataset.photoAdopt),people=file?.preparation?.payload?.photo_extraction?.people;
+  if(!people||people.visible_count===null||photoPeopleAdopted(file))return;
+  const partial=!people.whole_group_visible||people.reasons.length;
+  if(!confirm(t(partial?'photo.people.confirm_partial':'photo.people.confirm',{n:people.visible_count})))return;
+  setButtonBusy(button,true);
+  try{
+    activity=await api(`/activities/${activity.id}/records`,'POST',{category:'outputs',title:t('photo.people.record_title',{name:file.name}).slice(0,180),
+      fields:{participant_count:people.visible_count,notes:t(partial?'photo.people.record_note_partial':'photo.people.record_note')},
+      source:{kind:'photo_count',file_id:file.id,file_name:file.name,label:file.name,approx:!!partial,people}});
+    renderWorkspace();const fresh=activity.files.find(f=>f.id===file.id);
+    if(modal.open&&$('#photo-form'))preparePhotoFile(fresh);else if(modal.open)evidenceDetail(fresh);
+    toast(t('photo.people.adopted_toast',{n:people.visible_count}));
+  }catch(error){toast(error.message);setButtonBusy(button,false);}
+},true);
 function preparePhotoFile(file,automatic=false){
   const p=file.preparation,data=p?.payload||{};
-  openModal(t('photo.title'),`<div class="preparation-grid"><aside><h3>${esc(file.name)}</h3>${sourcePreview(file)}${originalFileAction(file)}<p class="helper">${t('photo.notice')}</p><button type="button" class="btn" id="photo-process">${t(data.text?'photo.regenerate':'photo.generate')}</button></aside><form id="photo-form"><div id="photo-status" role="status" aria-live="polite"></div><label for="photo-text">${t('photo.description')}</label><textarea id="photo-text" maxlength="50000" rows="12">${esc(data.text||'')}</textarea><p class="helper">${t('photo.review_help')}</p><label for="photo-location">${t('imp.prep.source_location')}</label><input id="photo-location" maxlength="300" value="${esc(data.location||'')}"><p id="form-error" class="form-error" role="alert"></p><div class="modal-actions"><button type="button" class="btn" data-impact="prep-close">${t('common.cancel')}</button><button class="btn" type="submit">${t('photo.save')}</button><button class="btn primary" type="submit" data-photo-confirm>${t('photo.confirm')}</button></div></form></div>`);
+  openModal(t('photo.title'),`<div class="preparation-grid"><aside><h3>${esc(file.name)}</h3>${sourcePreview(file)}${originalFileAction(file)}<p class="helper">${t('photo.notice')}</p>${photoPeopleHint(file)}<button type="button" class="btn" id="photo-process">${t(data.text?'photo.regenerate':'photo.generate')}</button></aside><form id="photo-form"><div id="photo-status" role="status" aria-live="polite"></div><label for="photo-text">${t('photo.description')}</label><textarea id="photo-text" maxlength="50000" rows="12">${esc(data.text||'')}</textarea><p class="helper">${t('photo.review_help')}</p>${data.photo_extraction?.raw_visible_text?`<details class="photo-raw"><summary>${t('photo.raw_text')}</summary><p class="helper">${t('photo.raw_text_help')}</p><pre>${esc(data.photo_extraction.raw_visible_text)}</pre></details>`:''}<label for="photo-location">${t('imp.prep.source_location')}</label><input id="photo-location" maxlength="300" value="${esc(data.location||'')}"><p id="form-error" class="form-error" role="alert"></p><div class="modal-actions"><button type="button" class="btn" data-impact="prep-close">${t('common.cancel')}</button><button class="btn" type="submit">${t('photo.save')}</button><button class="btn primary" type="submit" data-photo-confirm>${t('photo.confirm')}</button></div></form></div>`);
   modal.classList.add('preparation-dialog');preparationDirty=false;
   const form=$('#photo-form'),button=$('#photo-process'),status=$('#photo-status');
   form.oninput=()=>preparationDirty=true;
@@ -37,3 +79,9 @@ function preparePhotoFile(file,automatic=false){
   mountFilePurpose(file,'photo');
   if(automatic)run();
 }
+const photoBaseDetail=evidenceDetail;
+evidenceDetail=function(file){
+  photoBaseDetail(file);
+  const hint=filePurpose(file)==='photo'?photoPeopleHint(file):'';
+  if(hint)modal.querySelector('.drawer-actions')?.insertAdjacentHTML('afterend',`<section class="drawer-section">${hint}</section>`);
+};

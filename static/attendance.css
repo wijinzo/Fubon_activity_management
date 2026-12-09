@@ -16,3 +16,18 @@
 .attendance-grid input{min-width:110px}.attendance-grid select{min-width:110px}.attendance-grid tr.selected{background:var(--accent-light)}
 .attendance-grid [hidden]{display:none}.attendance-workspace .btn,.attendance-workspace select{min-height:44px}
 @media(max-width:900px){.attendance-workspace{grid-template-columns:1fr}.attendance-image-scroll{max-height:35vh}.attendance-session{flex-wrap:wrap}}
+.attendance-local{display:flex;flex-direction:column;gap:8px;margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:8px}
+.attendance-local[hidden],.att-overlay[hidden]{display:none}
+.att-header-rows{display:flex;align-items:center;gap:8px}.att-header-rows input{width:72px}
+.att-overlay{position:absolute;inset:0}
+.att-hline{position:absolute;height:0;border-top:2px solid rgba(0,149,184,.7);pointer-events:none}
+.att-head{position:absolute;background:rgba(87,108,120,.28);pointer-events:none}
+.att-col{position:absolute;padding:0;margin:0;min-height:0;border:2px solid rgba(0,149,184,.55);background:transparent;cursor:pointer}
+.att-col:hover{background:rgba(0,149,184,.12)}
+.att-col.on{border-color:var(--teal);background:rgba(0,162,157,.25)}
+.att-col:focus-visible{outline:3px solid var(--accent);outline-offset:-3px}
+.att-result{margin:12px 0;padding:14px 16px;border-radius:8px;background:var(--accent-light);line-height:1.5}
+.att-result[hidden]{display:none}
+.att-big{font-size:18px}.att-big strong{font-size:34px;color:var(--accent);margin-right:4px}
+.att-result ul{margin:6px 0 0;padding-left:18px}.att-result .warning-text{margin:6px 0 0}
+.att-pages{margin:6px 0 0;color:var(--muted)}

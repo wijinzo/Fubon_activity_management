@@ -3,6 +3,8 @@
 const workspaceTabs = ['overview','data','evidence','impact','review','report'];
 let workspacePage = 'overview', workspaceActivityId = null;
 let dataQuery = '', dataStatus = 'active', dataSort = 'source', dataView = 'table', dataGroup = 'default', dataPage = 0;
+// Set when SROI data is opened from an uploaded file: {ids, name, target}. Shows only that file's records and marks the clicked one.
+let dataFocus = null;
 const collapsedWorkbooks=new Set();
 let reviewQueue = 'pending', evidenceQuery = '', listStatus = 'all', listProject = 'all', currentProject = null;
 let overviewScope = 'all', lastRoutedHash = '';
@@ -123,6 +125,7 @@ function activityTable(rows) {
 }
 function empty(title,text='') { return `<div class="empty-state"><div class="empty-symbol">${icon('folder')}</div><h3>${esc(title)}</h3>${text?`<p>${esc(text)}</p>`:''}</div>`; }
 function metricCard(name,value,note='') {return `<div class="metric-card"><span>${esc(name)}</span><strong>${fmt(value)}</strong>${note?`<small>${esc(note)}</small>`:''}</div>`;}
+const DATA_TABS=['all','stakeholders','inputs','outputs','observations','survey'];
 function scopeRecords() {return activity.records.filter(r=>r.review_status!=='excluded');}
 function queueMatches(record) {
   if(record.review_status==='excluded')return false;
@@ -131,15 +134,47 @@ function queueMatches(record) {
   return record.issues?.some(issue=>issue.kind===reviewQueue);
 }
 function filteredRecords() {
-  let records=activity.records.filter(r=>workspacePage==='review'?queueMatches(r):(currentCategory==='all'?r.category!=='impact':r.category===currentCategory));
-  if(workspacePage!=='review')records=records.filter(r=>dataStatus==='all'||(dataStatus==='active'?r.review_status!=='excluded':r.review_status===dataStatus));
+  let records=activity.records.filter(r=>workspacePage==='review'?queueMatches(r):inDataTab(r,currentCategory));
+  if(workspacePage!=='review'&&dataFocus)records=records.filter(r=>dataFocus.ids.has(r.id));
+  else if(workspacePage!=='review')records=records.filter(r=>dataStatus==='all'||(dataStatus==='active'?r.review_status!=='excluded':r.review_status===dataStatus));
   records=records.filter(r=>[r.title,r.category,...Object.values(r.fields),...Object.values(r.source)].join(' ').toLowerCase().includes(dataQuery.toLowerCase()));
   if(dataSort==='title')records.sort((a,b)=>a.title.localeCompare(b.title));
   if(dataSort==='organization')records.sort((a,b)=>String(a.fields.organization_name||'').localeCompare(String(b.fields.organization_name||'')));
   if(dataSort==='updated')records.sort((a,b)=>b.updated_at.localeCompare(a.updated_at));
+  // Pending review first, then confirmed, then excluded; the chosen order applies within each (stable sort).
+  const rank={pending_review:0,confirmed:1,excluded:2};
+  records.sort((a,b)=>(rank[a.review_status]??1)-(rank[b.review_status]??1));
   return records;
 }
-categoryRecords = () => filteredRecords().slice(dataPage*pageSize,(dataPage+1)*pageSize);
+categoryRecords = () => {
+  const {survey,rest}=splitSurvey(filteredRecords());
+  return [...survey,...rest.slice(dataPage*pageSize,(dataPage+1)*pageSize)];
+};
+// A questionnaire is stored one question per record in several categories (ratings → impact, choice and open
+// questions → observations, respondents/speakers → stakeholders/inputs/outputs). Screens show it as one unit.
+const SURVEY_PARTS=[['rating','ws.survey_part.rating'],['choice','ws.survey_part.choice'],['text','ws.survey_part.text'],['derived','ws.survey_part.derived']];
+function surveyKey(r){const s=r.source||{};return s.survey?`${s.file_id||''}::${s.sheet_name||''}`:'';}
+function surveyPart(r){const rule=r.source.survey.rule||'';return rule==='rating_distribution'?'rating':rule==='open_text'?'text':/_counts$/.test(rule)?'choice':'derived';}
+function inDataTab(r,tab){
+  if(tab==='survey')return !!surveyKey(r);
+  if(tab==='observations')return r.category==='observations'&&!surveyKey(r);
+  return tab==='all'?r.category!=='impact':r.category===tab;
+}
+function splitSurvey(records){
+  if(workspacePage!=='review'&&currentCategory!=='survey')return {survey:[],rest:records};
+  return {survey:records.filter(surveyKey),rest:records.filter(r=>!surveyKey(r))};
+}
+function surveyCards(records){
+  const groups=new Map();
+  for(const r of records){const k=surveyKey(r);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(r);}
+  return [...groups].sort((a,b)=>Number(!a[1].some(r=>r.review_status==='pending_review'))-Number(!b[1].some(r=>r.review_status==='pending_review'))).map(([key,rows])=>{
+    const src=rows[0].source, pending=rows.filter(r=>r.review_status==='pending_review').length;
+    const parts=SURVEY_PARTS.map(([part,title])=>[part,title,rows.filter(r=>surveyPart(r)===part)]).filter(([,,list])=>list.length);
+    const groupKey=[activity.id,'survey',key].join(':::');
+    if(groupsToOpen.delete(groupKey))expandedGroupKeys.add(groupKey);
+    return `<details class="record-group survey-card" data-group-key="${esc(groupKey)}" ${expandedGroupKeys.has(groupKey)?'open':''}><summary><span><strong>${t('ws.survey_card_title',{name:esc(src.file_name||src.label||''),sheet:esc(src.sheet_name||'')})}</strong><small>${parts.map(([,title,list])=>t(title)+' '+list.length).join(' · ')}</small></span><span class="group-meta">${pending?t('ws.n_pending',{n:pending}):t('label.confirmed')}</span></summary>${pending?`<div class="survey-card-actions"><span class="muted">${t('ws.survey_card_hint')}</span><button type="button" class="btn small soft" data-work="survey-confirm" data-value="${esc(key)}">${icon('check')} ${t('ws.survey_confirm_all',{n:pending})}</button></div>`:''}${parts.map(([part,title,list])=>`<h4 class="survey-part">${t(title)}${part==='derived'?` <small>${t('ws.survey_part.derived_note')}</small>`:''}</h4>${recordsTable(list,part==='rating'?['quantitative_results']:[])}`).join('')}</details>`;
+  }).join('');
+}
 function tableColumns() {
   if(customColumns[currentCategory])return customColumns[currentCategory];
   const shared=(activity.custom_fields||[]).filter(f=>f.category===currentCategory).map(f=>f.key);
@@ -147,10 +182,10 @@ function tableColumns() {
 }
 function recordRow(record,columns) {
   const problems=record.issues?.length||0;
-  return `<tr data-detail-record="${record.id}" tabindex="0" aria-label="${t('ws.open_details_for',{name:esc(record.title)})}"><td class="select-cell"><input type="checkbox" data-select-record data-id="${record.id}" aria-label="${t('ws.select_name',{name:esc(record.title)})}" ${selectedRecordIds.has(record.id)?'checked':''}></td><td class="record-name"><button class="cell-link" data-work="detail" data-id="${record.id}">${esc(record.title)}</button><span class="subtext">${esc(record.source.activity_name||label(record.category))}${problems?` · <button class="issue-link" data-work="detail" data-id="${record.id}">${t('ws.n_review_hints',{n:problems})}</button>`:''}</span></td>${columns.map(key=>`<td><button class="cell-edit" data-work="inline" data-id="${record.id}" data-field="${key}" aria-label="${t('ws.edit_field_for',{field:esc(label(key)),name:esc(record.title)})}">${fmt(displayValue(key,record.fields[key]))}</button></td>`).join('')}<td>${badge(record.review_status)}</td><td class="source-cell"><button class="source-link" data-work="detail" data-id="${record.id}">${esc(record.source_label||record.source.label||t('label.manual'))}</button><small>${t('ws.n_linked_evidence',{n:record.evidence_ids.length})}</small></td><td><button class="btn icon-btn" data-work="detail" data-id="${record.id}" aria-label="${t('ws.open_name',{name:esc(record.title)})}">${icon('arrow')}</button></td></tr>`;
+  const focused=dataFocus?.target===record.id&&workspacePage!=='review';
+  return `<tr data-detail-record="${record.id}" class="${focused?'focus-target':''}" tabindex="0" aria-label="${t('ws.open_details_for',{name:esc(record.title)})}"><td class="select-cell"><input type="checkbox" data-select-record data-id="${record.id}" aria-label="${t('ws.select_name',{name:esc(record.title)})}" ${selectedRecordIds.has(record.id)?'checked':''}></td><td class="record-name"><button class="cell-link" data-work="detail" data-id="${record.id}">${esc(record.title)}</button><span class="subtext">${esc(record.source.activity_name||label(record.category))}${problems?` · <button class="issue-link" data-work="detail" data-id="${record.id}">${t('ws.n_review_hints',{n:problems})}</button>`:''}</span></td>${columns.map(key=>`<td><button class="cell-edit" data-work="inline" data-id="${record.id}" data-field="${key}" aria-label="${t('ws.edit_field_for',{field:esc(label(key)),name:esc(record.title)})}">${fmt(displayValue(key,record.fields[key]))}</button></td>`).join('')}<td>${badge(record.review_status)}</td><td class="source-cell"><button class="source-link" data-work="detail" data-id="${record.id}">${esc(record.source_label||record.source.label||t('label.manual'))}</button><small>${t('ws.n_linked_evidence',{n:record.evidence_ids.length})}</small></td><td><button class="btn icon-btn" data-work="detail" data-id="${record.id}" aria-label="${t('ws.open_name',{name:esc(record.title)})}">${icon('arrow')}</button></td></tr>`;
 }
-function recordsTable(records) {
-  const columns=tableColumns();
+function recordsTable(records,columns=tableColumns()) {
   return `<div class="table-scroll"><table class="dense-table data-table"><thead><tr><th class="select-cell">${t('common.select')}</th><th>${t('ws.record')}</th>${columns.map(key=>`<th>${esc(label(key))}</th>`).join('')}<th>${t('common.status')}</th><th>${t('ws.source_evidence')}</th><th><span class="sr-only">${t('common.details')}</span></th></tr></thead><tbody>${records.map(r=>recordRow(r,columns)).join('')}</tbody></table></div>`;
 }
 function groupedRecords(records) {
@@ -172,10 +207,10 @@ function bulkToolbar() {
   return `<div class="batch-toolbar"><label class="select-all"><input type="checkbox" data-select-all aria-label="${t('ws.select_all_visible')}"> ${t('ws.select_page')}</label><span class="selection-count" aria-live="polite">${t('ws.n_selected',{n:0})}</span><button class="btn small soft" data-action="confirm-selected" disabled>${icon('check')} ${t('common.confirm')}</button><button class="btn small" data-action="reopen-selected" disabled>${icon('review')} ${t('common.return_to_review')}</button><button class="btn small" data-work="batch-edit" disabled>${t('ws.edit_selected')}</button><button class="btn small" data-work="exclude" disabled>${t('ws.exclude')}</button><button class="btn small danger-text" data-action="delete-selected" disabled>${icon('trash')} ${t('common.delete')}</button></div>`;
 }
 function dataBody() {
-  const all=filteredRecords();
+  const {survey,rest:all}=splitSurvey(filteredRecords());
   dataPage=Math.min(dataPage,Math.max(0,Math.ceil(all.length/pageSize)-1));
-  const page=categoryRecords();
-  return `<div class="data-toolbar"><div class="search">${icon('search')}<input id="record-query" type="search" aria-label="${t('ws.search_records')}" placeholder="${t('ws.search_records_placeholder')}" value="${esc(dataQuery)}"></div>${workspacePage!=='review'?`<select id="data-status" aria-label="${t('ws.review_status')}">${[['active','ws.active_records'],['all','ws.all_statuses'],['pending_review','label.pending_review'],['confirmed','label.confirmed'],['excluded','label.excluded']].map(([value,key])=>`<option value="${value}" ${dataStatus===value?'selected':''}>${t(key)}</option>`).join('')}</select>`:''}<select id="data-sort" aria-label="${t('ws.sort_records')}">${[['source','ws.sort_source'],['title','ws.sort_title'],['organization','ws.organization'],['updated','ws.sort_updated']].map(([value,key])=>`<option value="${value}" ${dataSort===value?'selected':''}>${t(key)}</option>`).join('')}</select><button class="btn small" data-work="columns">${t('ws.columns')}</button><div class="view-switch" aria-label="${t('ws.data_view')}"><button class="${dataView==='table'?'active':''}" data-work="view" data-value="table" aria-pressed="${dataView==='table'}">${t('ws.view_table')}</button><button class="${dataView==='grouped'?'active':''}" data-work="view" data-value="grouped" aria-pressed="${dataView==='grouped'}">${t('ws.view_grouped')}</button></div></div>${dataView==='grouped'?`<div class="group-controls"><label for="data-group">${t('ws.group_by')}</label><select id="data-group"><option value="default">${t('ws.group_default')}</option><option value="organization">${t('label.organization_name')}</option><option value="activity">${t('ws.group_activity')}</option></select></div>`:''}${bulkToolbar()}<div class="table-content">${page.length?(dataView==='table'?recordsTable(page):groupedRecords(page)):empty(t('ws.no_matching_records'),workspacePage==='review'?t('ws.empty_review_queue'):t('ws.empty_data_text'))}</div><div class="pagination"><span>${t('ws.page_range',{start:all.length?dataPage*pageSize+1:0,end:Math.min((dataPage+1)*pageSize,all.length),total:all.length})}</span><div class="actions"><button class="btn small" data-work="page" data-value="-1" ${dataPage?'':'disabled'}>${t('common.previous')}</button><span>${t('ws.page_of',{page:dataPage+1,pages:Math.max(1,Math.ceil(all.length/pageSize))})}</span><button class="btn small" data-work="page" data-value="1" ${(dataPage+1)*pageSize<all.length?'':'disabled'}>${t('common.next')}</button></div></div>`;
+  const page=all.slice(dataPage*pageSize,(dataPage+1)*pageSize);
+  return `<div class="data-toolbar"><div class="search">${icon('search')}<input id="record-query" type="search" aria-label="${t('ws.search_records')}" placeholder="${t('ws.search_records_placeholder')}" value="${esc(dataQuery)}"></div>${workspacePage!=='review'?`<select id="data-status" aria-label="${t('ws.review_status')}">${[['active','ws.active_records'],['all','ws.all_statuses'],['pending_review','label.pending_review'],['confirmed','label.confirmed'],['excluded','label.excluded']].map(([value,key])=>`<option value="${value}" ${dataStatus===value?'selected':''}>${t(key)}</option>`).join('')}</select>`:''}<select id="data-sort" aria-label="${t('ws.sort_records')}">${[['source','ws.sort_source'],['title','ws.sort_title'],['organization','ws.organization'],['updated','ws.sort_updated']].map(([value,key])=>`<option value="${value}" ${dataSort===value?'selected':''}>${t(key)}</option>`).join('')}</select><button class="btn small" data-work="columns">${t('ws.columns')}</button><button class="btn small" data-work="find-replace">${icon('search')} ${t('replace.open')}</button><div class="view-switch" aria-label="${t('ws.data_view')}"><button class="${dataView==='table'?'active':''}" data-work="view" data-value="table" aria-pressed="${dataView==='table'}">${t('ws.view_table')}</button><button class="${dataView==='grouped'?'active':''}" data-work="view" data-value="grouped" aria-pressed="${dataView==='grouped'}">${t('ws.view_grouped')}</button></div></div>${dataView==='grouped'?`<div class="group-controls"><label for="data-group">${t('ws.group_by')}</label><select id="data-group"><option value="default">${t('ws.group_default')}</option><option value="organization">${t('label.organization_name')}</option><option value="activity">${t('ws.group_activity')}</option></select></div>`:''}${workspacePage!=='review'&&dataFocus?`<div class="focus-banner" role="status"><span>${t('ws.focus_file',{name:esc(dataFocus.name),n:dataFocus.ids.size})}</span><button type="button" class="btn small" data-work="focus-clear">${t('ws.focus_clear')}</button></div>`:''}${bulkToolbar()}<div class="table-content">${survey.length?`<div class="survey-cards">${surveyCards(survey)}</div>`:''}${page.length?(dataView==='table'?recordsTable(page):groupedRecords(page)):survey.length?'':empty(t('ws.no_matching_records'),workspacePage==='review'?t('ws.empty_review_queue'):t('ws.empty_data_text'))}</div><div class="pagination"><span>${t('ws.page_range',{start:all.length?dataPage*pageSize+1:0,end:Math.min((dataPage+1)*pageSize,all.length),total:all.length})}</span><div class="actions"><button class="btn small" data-work="page" data-value="-1" ${dataPage?'':'disabled'}>${t('common.previous')}</button><span>${t('ws.page_of',{page:dataPage+1,pages:Math.max(1,Math.ceil(all.length/pageSize))})}</span><button class="btn small" data-work="page" data-value="1" ${(dataPage+1)*pageSize<all.length?'':'disabled'}>${t('common.next')}</button></div></div>`;
 }
 function overviewPanel() {
   const s=activity.summary, active=scopeRecords(), confirmed=active.filter(r=>r.review_status==='confirmed');
@@ -219,7 +254,7 @@ function barChart(records,groupKey,valueKey) {
 const conflictKinds={value:'conflict.kind.value',logic:'conflict.kind.logic',name:'conflict.kind.name',approx:'conflict.kind.approx',row:'conflict.kind.row'};
 function conflictItem(c,item,i){
   const record=item.ref.record_id?activity.records.find(r=>r.id===item.ref.record_id):null,adopted=c.decision?.decision==='adopt'&&(c.decision.choices||[c.decision.choice]).includes(i),dropped=['reject','manual'].includes(c.decision?.decision)||c.decision?.decision==='adopt'&&!adopted;
-  const view=record?`<button type="button" class="btn small" data-work="detail" data-id="${record.id}">${t('conflict.view_source')}</button>`:item.file_id?`<button type="button" class="btn small" data-work="evidence-detail" data-id="${item.file_id}">${t('conflict.view_source')}</button>`:'';
+  const view=record?`<button type="button" class="btn small" data-work="detail" data-id="${record.id}">${t('conflict.view_source')}</button>`:item.file_id?.startsWith('rec_')?`<button type="button" class="btn small" data-work="detail" data-id="${item.file_id}">${t('conflict.view_source')}</button>`:item.file_id?`<button type="button" class="btn small" data-work="evidence-detail" data-id="${item.file_id}">${t('conflict.view_source')}</button>`:'';
   return `<div class="conflict-item ${adopted?'adopted':''} ${dropped?'dropped':''}"><div class="conflict-value">${esc(item.value||'—')}${item.approx?`<span class="badge outline">${t('conflict.approximate')}</span>`:''}${adopted?`<span class="badge green">${t('conflict.adopted')}</span>`:''}${dropped?`<span class="badge">${t('conflict.not_adopted')}</span>`:''}</div><div class="conflict-src"><strong>${esc(item.ref.clue_id?t('conflict.from_clue'):item.title)}</strong>${item.location?`<span>${esc(item.location)}</span>`:''}${item.quote?`<q>${esc(item.quote)}</q>`:''}</div><div class="actions">${view}${c.open?`<button type="button" class="btn small" data-conflict-adopt="${c.key}" data-choice="${i}">${t('conflict.adopt')}</button>`:''}${record&&c.kind!=='approx'?`<button type="button" class="btn small" data-action="edit-record" data-id="${record.id}">${t('conflict.edit_data')}</button>`:''}</div></div>`;
 }
 // Count-correction questions: [option label, help shown after choosing]. Keys are written out for the catalog check.
@@ -301,12 +336,29 @@ function reviewPanel() {
   const queues=[['pending','label.pending_review'],['missing','ws.queue_missing'],['duplicate','ws.queue_duplicate'],['conflict','ws.queue_conflict'],['ai','ws.queue_ai'],['inferred','ws.queue_inferred'],['suggestion','ws.queue_suggestion'],['evidence','ws.queue_evidence'],['changes','ws.queue_changes']];
   return `<div class="review-layout"><aside class="panel queue-list"><h2>${t('ws.review_queues')}</h2>${queues.map(([key,title])=>{const count=key==='changes'?(activity.change_log||[]).length:key==='conflict'?(activity.summary.open_conflicts||0):scopeRecords().filter(r=>key==='pending'?r.review_status==='pending_review':r.issues?.some(i=>i.kind===key)).length;return `<button class="queue ${reviewQueue===key?'active':''}" data-work="queue" data-value="${key}" aria-pressed="${reviewQueue===key}"><span>${t(title)}</span><span>${count}</span></button>`;}).join('')}<div class="queue-divider"></div><a class="queue" href="#activity/${activity.id}/evidence"><span>${t('ws.import_issues')}</span><span>${activity.files.filter(f=>['error','no_records','awaiting_adapter','needs_setup'].includes(f.status)||f.warning).length}</span></a></aside><section class="panel"><div class="section-head review-title"><h2>${t(queues.find(([key])=>key===reviewQueue)?.[1]||'label.review')}</h2><span class="muted">${t('ws.hints_human')}</span></div>${reviewQueue==='conflict'?conflictsPanel():reviewQueue==='changes'?changeLogPanel():dataBody()}</section></div>`;
 }
+// Open SROI data with only the records of one uploaded file (or worksheet); the clicked record is marked and scrolled to.
+function openRelatedRecords(fileId,sheet,target){
+  const file=activity.files.find(f=>f.id===fileId);if(!file)return;
+  const ids=new Set(uploadedFileUsage(sheet?worksheetFile(file,sheet):file).records.map(r=>r.id));
+  const record=activity.records.find(r=>r.id===target);
+  // Impact written elsewhere (not questionnaire ratings) lives on the Impact page, not in SROI data: open its details.
+  if(record&&record.category==='impact'&&!surveyKey(record)){detailDrawer(record);return;}
+  modal.close();
+  dataFocus={scroll:!!record,ids,name:sheet&&(file.worksheets||[]).filter(s=>!s.deleted_at).length>1?`${file.name} › ${sheet}`:file.name,target:record?.id||''};
+  currentCategory=record?(surveyKey(record)?'survey':record.category):'all';
+  dataQuery='';dataPage=0;selectedRecordIds.clear();
+  workspacePage='data';
+  if(record&&!surveyKey(record)){dataView='table';const idx=filteredRecords().filter(r=>!surveyKey(r)||currentCategory!=='survey').findIndex(r=>r.id===record.id);dataPage=Math.max(0,Math.floor(idx/pageSize));}
+  if(record&&surveyKey(record))groupsToOpen.add([activity.id,'survey',surveyKey(record)].join(':::'));
+  if(location.hash!==`#activity/${activity.id}/data`)location.hash=`activity/${activity.id}/data`;
+  renderWorkspace();
+}
 function worksheetFile(file,name){
   const entry=file.worksheets?.find(s=>s.sheet_name===name);
   return entry?{...file,sheet_name:name,worksheet_entry:entry,survey_stats:(file.survey_stats||[]).filter(s=>s.sheet_name===name)}:file;
 }
-function relatedRecordsHeading(actions=''){
-  return `<div class="section-head related-records-head"><div class="related-records-title"><h3>${t('imp.detail.related_records')}</h3><a class="text-link" href="#activity/${activity.id}/data" data-work="related-records" aria-label="${t('ws.open_data')}">${t('label.data')} ${icon('arrow')}</a></div>${actions}</div>`;
+function relatedRecordsHeading(actions='',file=null,sheet=''){
+  return `<div class="section-head related-records-head"><div class="related-records-title"><h3>${t('imp.detail.related_records')}</h3><a class="text-link" href="#activity/${activity.id}/data" data-work="related-records" ${file?`data-file="${file.id}" data-sheet="${esc(sheet)}"`:''} aria-label="${t('ws.open_data')}">${t('label.data')} ${icon('arrow')}</a></div>${actions}</div>`;
 }
 function worksheetDetail(file,name){
   if(!file)return;
@@ -327,8 +379,8 @@ function worksheetDetail(file,name){
     <button class="btn small danger-text" data-work="worksheet-remove" ${attrs}>${t('common.delete')}</button></div>
     <section class="drawer-section"><h3>${t('worksheet.details')}</h3><dl class="info-grid">${info.map(([k,v])=>`<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></section>
     ${single&&file.warning?`<section class="drawer-section"><h3>${t('imp.detail.processing_details')}</h3><p class="helper">${esc(file.warning)}</p></section>`:''}
-    ${entry.kind==='survey'||scoped.survey_stats.length?statisticsSection(scoped):''}<section class="drawer-section">${relatedRecordsHeading()}
-    ${records.map(r=>`<div class="evidence-record"><button class="cell-link" data-work="detail" data-id="${r.id}">${esc(r.title)}</button>${badge(r.review_status)}<small>${esc(label(r.category))} · ${t(imported.includes(r)?'imp.detail.imported_here':'imp.detail.linked_evidence')}</small></div>`).join('')||`<p class="muted">${t('imp.detail.no_related')}</p>`}</section>`);
+    ${entry.kind==='survey'||scoped.survey_stats.length?statisticsSection(scoped):''}<section class="drawer-section">${relatedRecordsHeading('',file,name)}
+    ${records.map(r=>`<div class="evidence-record"><button class="cell-link" data-work="related-records" data-target="${r.id}" data-file="${file.id}" data-sheet="${esc(name)}">${esc(r.title)}</button>${badge(r.review_status)}<small>${esc(label(r.category))} · ${t(imported.includes(r)?'imp.detail.imported_here':'imp.detail.linked_evidence')}</small></div>`).join('')||`<p class="muted">${t('imp.detail.no_related')}</p>`}</section>`);
   modal.classList.add('detail-drawer');
 }
 function toggleWorkbook(id){
@@ -502,6 +554,7 @@ renderWorkspace = function() {
   if(currentCategory==='impact')currentCategory='all';
   const requested=location.hash.split('/')[2];
   workspacePage=workspaceTabs.includes(requested)?requested:'overview';
+  if(workspacePage!=='data')dataFocus=null;
   // #activity/<id>/data/<category> selects the Data category when the URL changes (reload, Back, links).
   const hashCategory=location.hash.split('/')[3];
   if(workspacePage==='data'&&location.hash!==lastRoutedHash&&hashCategory!=='impact'&&(hashCategory==='all'||definitions[hashCategory]))currentCategory=hashCategory;
@@ -509,8 +562,9 @@ renderWorkspace = function() {
   const valid=new Set(activity.records.map(r=>r.id));for(const id of selectedRecordIds)if(!valid.has(id))selectedRecordIds.delete(id);
   const s=activity.summary;
   $('#breadcrumb').textContent=`${t('shell.activities')} / ${activity.activity_name} / ${label(workspacePage)}`;
-  main.innerHTML=`<a class="back-link" href="#activities">${icon('back')} ${t('shell.activities')}</a><div class="page-heading workspace-heading"><div><div class="title-line"><h1>${esc(activity.activity_name)}</h1>${activity.is_demo?`<span class="badge outline">${t('common.sample_data')}</span>`:''}<span class="badge ${s.pending_count?'amber':'green'}">${!s.record_count?t('common.draft'):s.pending_count?t('common.in_review'):t('common.reviewed')}</span></div><p>${activity.project?`<a class="text-link" href="#project/${activity.project.id}">${esc(activity.project.name)}</a>`:esc(activity.project_name||t('ws.project_not_provided'))} · ${esc(activity.reporting_period||activity.activity_date||t('ws.period_not_provided'))}</p></div><div class="actions"><button class="btn" data-activity-trash>${icon('archive')} ${t('trash.move')}</button><button class="btn" data-action="edit-activity">${icon('edit')} ${t('common.edit')}</button><button class="btn primary" data-action="upload-data">${icon('upload')} ${t('ws.import_data')}</button></div></div><nav class="workspace-nav" aria-label="${t('ws.activity_workspace')}">${workspaceTabs.map(tab=>`<a class="${workspacePage===tab?'selected':''}" href="#activity/${activity.id}/${tab}" ${workspacePage===tab?'aria-current="page"':''}>${label(tab)}${tab==='review'&&s.pending_count?`<span class="count">${s.pending_count}</span>`:''}</a>`).join('')}</nav>${activity.deleted_at?`<div class="trash-banner" role="status"><strong>${t('trash.banner',{time:esc(fmtDateTime(activity.deleted_at))})}</strong><button type="button" class="btn small primary" data-activity-restore="${activity.id}">${t('trash.restore')}</button></div>`:''}<div id="workspace-content">${workspacePage==='overview'?overviewPanel():workspacePage==='evidence'?evidencePanel():workspacePage==='review'?reviewPanel():workspacePage==='report'?reportPanel():workspacePage==='impact'?`<section class="impact-page">${impactPanel()}</section>`:`<section class="panel"><div class="category-tabs" role="tablist" aria-label="${t('ws.data_categories')}">${['all','stakeholders','inputs','outputs','observations'].map(c=>`<button id="tab-${c}" role="tab" aria-selected="${currentCategory===c}" class="${currentCategory===c?'selected':''}" data-work="category" data-value="${c}">${c==='all'?t('label.all'):label(c)} <span class="count">${activity.records.filter(r=>(c==='all'?r.category!=='impact':r.category===c)&&r.review_status!=='excluded').length}</span></button>`).join('')}<button class="btn small" data-action="add-record">${icon('plus')} ${t('ws.add_record')}</button></div>${dataBody()}</section>`}</div>`;
+  main.innerHTML=`<a class="back-link" href="#activities">${icon('back')} ${t('shell.activities')}</a><div class="page-heading workspace-heading"><div><div class="title-line"><h1>${esc(activity.activity_name)}</h1>${activity.is_demo?`<span class="badge outline">${t('common.sample_data')}</span>`:''}<span class="badge ${s.pending_count?'amber':'green'}">${!s.record_count?t('common.draft'):s.pending_count?t('common.in_review'):t('common.reviewed')}</span></div><p>${activity.project?`<a class="text-link" href="#project/${activity.project.id}">${esc(activity.project.name)}</a>`:esc(activity.project_name||t('ws.project_not_provided'))} · ${esc(activity.reporting_period||activity.activity_date||t('ws.period_not_provided'))}</p></div><div class="actions"><button class="btn" data-activity-trash>${icon('archive')} ${t('trash.move')}</button><button class="btn" data-action="edit-activity">${icon('edit')} ${t('common.edit')}</button><button class="btn" data-work="quick-note">${icon('edit')} ${t('note.open')}</button><button class="btn primary" data-action="upload-data">${icon('upload')} ${t('ws.import_data')}</button></div></div><nav class="workspace-nav" aria-label="${t('ws.activity_workspace')}">${workspaceTabs.map(tab=>`<a class="${workspacePage===tab?'selected':''}" href="#activity/${activity.id}/${tab}" ${workspacePage===tab?'aria-current="page"':''}>${label(tab)}${tab==='review'&&s.pending_count?`<span class="count">${s.pending_count}</span>`:''}</a>`).join('')}</nav>${activity.deleted_at?`<div class="trash-banner" role="status"><strong>${t('trash.banner',{time:esc(fmtDateTime(activity.deleted_at))})}</strong><button type="button" class="btn small primary" data-activity-restore="${activity.id}">${t('trash.restore')}</button></div>`:''}<div id="workspace-content">${workspacePage==='overview'?overviewPanel():workspacePage==='evidence'?evidencePanel():workspacePage==='review'?reviewPanel():workspacePage==='report'?reportPanel():workspacePage==='impact'?`<section class="impact-page">${impactPanel()}</section>`:`<section class="panel"><div class="category-tabs" role="tablist" aria-label="${t('ws.data_categories')}">${DATA_TABS.map(c=>`<button id="tab-${c}" role="tab" aria-selected="${currentCategory===c}" class="${currentCategory===c?'selected':''}" data-work="category" data-value="${c}">${c==='all'?t('label.all'):c==='survey'?t('ws.survey_tab'):label(c)} <span class="count">${c==='survey'?new Set(activity.records.filter(r=>surveyKey(r)&&r.review_status!=='excluded').map(surveyKey)).size:activity.records.filter(r=>inDataTab(r,c)&&r.review_status!=='excluded').length}</span></button>`).join('')}<button class="btn small" data-action="add-record">${icon('plus')} ${t('ws.add_record')}</button></div>${dataBody()}</section>`}</div>`;
   bindWorkspaceControls();syncSelectionControls();markViewedRecord();window.scrollTo(0,scroll);
+  const focusRow=dataFocus?.scroll&&main.querySelector('tr.focus-target');if(focusRow){dataFocus.scroll=false;focusRow.scrollIntoView({block:'center'});}
 };
 renderReport = function() {location.hash=`activity/${activity.id}/report`;};
 const nativeSyncSelection = syncSelectionControls;
@@ -536,7 +590,7 @@ function bindWorkspaceControls() {
   if($('#data-group'))$('#data-group').value=dataGroup;
   bindSearchInput($('#evidence-query'),value=>{evidenceQuery=value;collapsedWorkbooks.clear();refreshData();});
   main.querySelectorAll('details.record-group').forEach(group=>group.addEventListener('toggle',()=>{group.open?expandedGroupKeys.add(group.dataset.groupKey):expandedGroupKeys.delete(group.dataset.groupKey);}));
-  const tabs=main.querySelector('.category-tabs');if(tabs)tabs.onkeydown=event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;const categories=['all',...Object.keys(definitions).filter(c=>c!=='impact')];let index=categories.indexOf(currentCategory);index=event.key==='Home'?0:event.key==='End'?categories.length-1:(index+(event.key==='ArrowRight'?1:categories.length-1))%categories.length;event.preventDefault();currentCategory=categories[index];selectedRecordIds.clear();dataPage=0;renderWorkspace();$('#tab-'+currentCategory).focus();};
+  const tabs=main.querySelector('.category-tabs');if(tabs)tabs.onkeydown=event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;const categories=DATA_TABS;let index=categories.indexOf(currentCategory);index=event.key==='Home'?0:event.key==='End'?categories.length-1:(index+(event.key==='ArrowRight'?1:categories.length-1))%categories.length;event.preventDefault();currentCategory=categories[index];selectedRecordIds.clear();dataPage=0;renderWorkspace();$('#tab-'+currentCategory).focus();};
 }
 
 // Shared "where this came from" bar, shown at the top of the Data record and Evidence file drawers
@@ -623,6 +677,379 @@ function columnPicker() {
   const selected=tableColumns();
   openModal(t('ws.visible_columns'),`<form id="columns-form"><div class="checkbox-list">${unique([...selected,...keys]).map(key=>`<label><input type="checkbox" name="columns" value="${esc(key)}" ${selected.includes(key)?'checked':''}> ${esc(label(key))}</label>`).join('')}</div>${actionsFooter(t('common.apply'))}</form>`);
   $('#columns-form').onsubmit=e=>{e.preventDefault();customColumns[currentCategory]=new FormData(e.target).getAll('columns');modal.close();renderWorkspace();};
+}
+// Find and replace across this activity's records (server: find_replace.py). Search → preview every match → replace the ticked ones.
+function replaceMark(text,find,matchCase){
+  const re=new RegExp(find.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),matchCase?'g':'gi');
+  let out='',last=0;for(const m of String(text).matchAll(re)){out+=esc(text.slice(last,m.index))+`<mark>${esc(m[0])}</mark>`;last=m.index+m[0].length;}
+  return out+esc(String(text).slice(last));
+}
+function replaceSnippet(text,find,matchCase){
+  // Long texts: show the area around the first match only.
+  const i=matchCase?text.indexOf(find):text.toLowerCase().indexOf(find.toLowerCase());
+  if(text.length<=160||i<0)return text;
+  const start=Math.max(0,i-60);return (start?'…':'')+text.slice(start,i+find.length+90)+(i+find.length+90<text.length?'…':'');
+}
+// A blank note for what no file records (what staff saw or heard), optionally with photos (server: notes.py).
+// Optional AI tidy-up first: the result is shown as 「我這樣理解有對嗎？」 and saved only after the person agrees.
+// Saved straight away as a confirmed observation; then clues are extracted from it for review.
+const NOTE_IMAGE=/\.(png|jpe?g|webp)$/i;
+// The editor holds text and photo figures. New photos stay in the browser (object URLs) until Save.
+function noteFigure(photo){
+  const src=photo.fileId?`/api/files/${photo.fileId}/content`:photo.url;
+  return `<figure class="note-photo" contenteditable="false" data-photo="${photo.key}"><img src="${src}" alt=""><figcaption>${esc(photo.name)}</figcaption><button type="button" class="note-photo-remove" data-note-photo-remove aria-label="${esc(t('common.delete'))}">×</button></figure>`;
+}
+// Editor → blocks [{text}|{photo:key}]; text keeps line breaks.
+function noteBlocks(editor){
+  const blocks=[];let text='';
+  const flush=()=>{if(text.replace(/\n+$/,'').trim())blocks.push({text:text.replace(/^\n+|\n+$/g,'')});text='';};
+  const walk=node=>{
+    for(const child of node.childNodes){
+      if(child.nodeType===3){text+=child.nodeValue.replace(/ /g,' ');continue;}
+      if(child.nodeType!==1)continue;
+      if(child.matches('figure[data-photo]')){flush();blocks.push({photo:child.dataset.photo});continue;}
+      if(child.tagName==='BR'){if(!(child===child.parentNode.lastChild&&child.parentNode!==editor&&text&&!text.endsWith('\n')))text+='\n';continue;}
+      const block=/^(DIV|P|LI|H\d|UL|OL)$/.test(child.tagName);
+      if(block&&text&&!text.endsWith('\n'))text+='\n';
+      if(child.tagName==='LI'){
+        const list=child.parentNode,items=[...list.children].filter(n=>n.tagName==='LI');
+        text+=list.tagName==='OL'?`${(Number(list.getAttribute('start'))||1)+items.indexOf(child)}. `:'• ';
+      }
+      walk(child);
+      if(block&&!text.endsWith('\n'))text+='\n';
+    }
+  };
+  walk(editor);flush();return blocks;
+}
+// Plain-text note lines as HTML: 「• 」 lines become a bulleted list, 「1. 」 lines a numbered list, others one <div> each.
+function noteLinesHtml(text,line=esc){
+  const out=[];let list=null;
+  const close=()=>{if(list){out.push(`</${list}>`);list=null;}};
+  for(const raw of String(text||'').split('\n')){
+    const bullet=raw.match(/^• ?(.*)$/),number=raw.match(/^(\d+)\. (.*)$/);
+    const kind=bullet?'ul':number?'ol':null;
+    if(kind!==list){close();if(kind){out.push(kind==='ol'&&number[1]!=='1'?`<ol start="${Number(number[1])}">`:`<${kind}>`);list=kind;}}
+    if(kind)out.push(`<li>${line(bullet?bullet[1]:number[2])||'<br>'}</li>`);
+    else out.push(`<div>${line(raw)||'<br>'}</div>`);
+  }
+  close();return out.join('');
+}
+function noteBlocksHtml(blocks,photos){
+  return blocks.map(b=>b.photo?(photos.get(b.photo)?noteFigure(photos.get(b.photo)):''):noteLinesHtml(b.text)).join('')||'';
+}
+// Note text for display: lines starting with 【重點】 are highlighted; bullets stay as typed.
+const NOTE_KEY='【重點】';
+function noteTextHtml(text){
+  return `<div class="note-text">${noteLinesHtml(text,line=>line.startsWith(NOTE_KEY)?`<mark class="note-key">${esc(line)}</mark>`:esc(line))}</div>`;
+}
+// Unsaved note drafts stay in this browser (IndexedDB, one per activity) until the note is saved or discarded,
+// including pasted photos. Nothing is sent anywhere.
+const noteDraftStore=(()=>{
+  let db=null;
+  const open=()=>db||(db=new Promise((resolve,reject)=>{
+    if(!window.indexedDB)return reject(new Error('no indexedDB'));
+    const req=indexedDB.open('fieldnote-notes',1);
+    req.onupgradeneeded=()=>req.result.createObjectStore('drafts');
+    req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+  }));
+  const run=(mode,fn)=>open().then(d=>new Promise((resolve,reject)=>{const tx=d.transaction('drafts',mode),req=fn(tx.objectStore('drafts'));tx.oncomplete=()=>resolve(req?.result);tx.onerror=()=>reject(tx.error);}));
+  return {get:id=>run('readonly',st=>st.get(id)).catch(()=>null),put:(id,value)=>run('readwrite',st=>st.put(value,id)).catch(()=>{}),
+          remove:id=>run('readwrite',st=>st.delete(id)).catch(()=>{})};
+})();
+function quickNote(){
+  const existing=activity.files.filter(f=>NOTE_IMAGE.test(f.name));
+  const photos=new Map();let seq=0;  // key → {key,name,fileId?,file?,url?}
+  openModal(t('note.title'),`<form id="note-form" class="note-form" data-no-draft><div id="note-check" class="note-check" hidden><strong>${t('note.check_title')}</strong><p class="helper">${t('note.check_help')}</p><ul id="note-gaps" class="note-gaps"></ul></div>
+    <div id="note-draft" class="note-draft" role="status" hidden></div><div class="note-toolbar" role="toolbar" aria-label="${esc(t('note.title'))}"><label class="btn small" for="note-upload">${icon('upload')} ${t('note.insert_photo')}</label><input id="note-upload" type="file" accept=".png,.jpg,.jpeg,.webp" multiple hidden><button type="button" class="btn small" id="note-bullet" title="${esc(t('note.bullet_tip'))}">• ${t('note.bullet')}</button><button type="button" class="btn small" id="note-number" title="${esc(t('note.number_tip'))}">1. ${t('note.number')}</button><button type="button" class="btn small" id="note-key" title="${esc(t('note.key_tip'))}">⭐ ${t('note.key')}</button>${existing.length?`<button type="button" class="btn small" id="note-pick">${t('note.pick_existing',{n:existing.length})}</button>`:''}<span class="muted note-tip">${t('note.paste_tip')}</span></div>
+    <div id="note-picker" class="note-picker" hidden><div class="note-grid">${existing.map(f=>`<button type="button" class="note-thumb" data-note-existing="${f.id}"><img src="/api/files/${f.id}/content" alt="" loading="lazy"><span>${esc(f.name)}</span></button>`).join('')}</div></div>
+    <div id="note-editor" class="note-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="${esc(t('note.title'))}" data-placeholder="${esc(t('note.placeholder'))}"></div>
+    <div id="note-review" class="note-review" hidden></div>
+    <p class="helper">${t('note.helper')}</p><p id="form-error" class="form-error" role="alert"></p><div class="modal-actions" id="note-actions"></div></form>`);
+  modal.classList.add('note-dialog');
+  const editor=$('#note-editor');let range=null,original=null;  // original: {blocks, text} while an AI version is shown
+  const keep=()=>{const sel=getSelection();if(sel.rangeCount&&editor.contains(sel.anchorNode))range=sel.getRangeAt(0).cloneRange();};
+  document.addEventListener('selectionchange',keep);modal.addEventListener('close',()=>document.removeEventListener('selectionchange',keep),{once:true});
+  const insertHtml=html=>{
+    editor.focus();const sel=getSelection();
+    if(range){sel.removeAllRanges();sel.addRange(range);}else{const r=document.createRange();r.selectNodeContents(editor);r.collapse(false);sel.removeAllRanges();sel.addRange(r);}
+    document.execCommand('insertHTML',false,html+'<div><br></div>');keep();saveDraft();
+  };
+  const addFiles=files=>{let html='';for(const file of files){
+    if(!NOTE_IMAGE.test(file.name||'')&&!/^image\/(png|jpeg|webp)$/.test(file.type)){continue;}
+    if(file.size>12*1024*1024){toast(t('note.too_large',{name:file.name||'image'}));continue;}
+    const ext=(file.type.split('/')[1]||'png').replace('jpeg','jpg'),name=NOTE_IMAGE.test(file.name||'')&&file.name!=='image.png'?file.name:`${t('note.pasted_name')}-${new Date().toISOString().slice(0,19).replace(/[-:T]/g,'')}-${seq+1}.${ext}`;
+    const photo={key:'p'+(++seq),name,file,url:URL.createObjectURL(file)};photos.set(photo.key,photo);html+=noteFigure(photo);}
+    if(html)insertHtml(html);};
+  editor.addEventListener('paste',e=>{
+    const files=[...(e.clipboardData?.files||[])].filter(f=>f.type.startsWith('image/'));
+    e.preventDefault();
+    if(files.length){addFiles(files);return;}
+    document.execCommand('insertText',false,e.clipboardData.getData('text/plain'));
+  });
+  editor.addEventListener('drop',e=>{const files=[...(e.dataTransfer?.files||[])];if(!files.length)return;e.preventDefault();
+    const r=document.caretRangeFromPoint?.(e.clientX,e.clientY);if(r)range=r;addFiles(files);});
+  editor.addEventListener('click',e=>{const b=e.target.closest('[data-note-photo-remove]');if(b){b.closest('figure').remove();keep();}});
+  $('#note-upload').onchange=e=>{addFiles([...e.target.files]);e.target.value='';};
+  $('#note-pick')?.addEventListener('click',()=>{$('#note-picker').hidden=!$('#note-picker').hidden;});
+  $('#note-picker').onclick=e=>{const b=e.target.closest('[data-note-existing]');if(!b)return;const f=existing.find(x=>x.id===b.dataset.noteExisting);
+    const photo={key:'p'+(++seq),name:f.name,fileId:f.id};photos.set(photo.key,photo);insertHtml(noteFigure(photo));$('#note-picker').hidden=true;};
+  // Lists are the browser's own (Enter adds an item, Enter on an empty item ends the list, like a word processor).
+  // Typing 「- 」/「* 」 or 「1. 」 at the start of a line starts one. Saved as plain-text 「• 」/「1. 」 lines.
+  const BLOCK=/^(DIV|P|FIGURE|UL|OL)$/;
+  const normalize=()=>{
+    if(![...editor.childNodes].some(n=>!(n.nodeType===1&&BLOCK.test(n.tagName))))return;
+    const sel=getSelection(),r=sel.rangeCount?sel.getRangeAt(0):null,at=r&&editor.contains(r.startContainer)&&r.startContainer!==editor?[r.startContainer,r.startOffset]:null;
+    let run=[];
+    const flush=before=>{if(!run.length)return;const div=document.createElement('div');editor.insertBefore(div,before);run.forEach(n=>div.appendChild(n));if(!div.firstChild)div.appendChild(document.createElement('br'));run=[];};
+    for(const n of [...editor.childNodes]){
+      if(n.nodeType===1&&BLOCK.test(n.tagName)){flush(n);continue;}
+      if(n.nodeName==='BR'){flush(n);n.remove();continue;}
+      if(n.nodeType===3&&!n.data&&!run.length)continue;
+      run.push(n);
+    }
+    flush(null);
+    if(at){const c=document.createRange();c.setStart(at[0],Math.min(at[1],at[0].nodeType===3?at[0].length:at[0].childNodes.length));c.collapse(true);sel.removeAllRanges();sel.addRange(c);}
+  };
+  // The line holding the caret (a list item, or a direct <div> of the editor) and the text before the caret on it.
+  const lineStart=()=>{
+    normalize();
+    const sel=getSelection();if(!sel.rangeCount)return null;
+    const r=sel.getRangeAt(0);if(!editor.contains(r.startContainer)||r.startContainer===editor)return null;
+    let line=r.startContainer.nodeType===1?r.startContainer:r.startContainer.parentNode;
+    while(line&&line!==editor&&!(line.tagName==='LI'||(line.parentNode===editor&&/^(DIV|P)$/.test(line.tagName))))line=line.parentNode;
+    if(!line||line===editor)return null;
+    const before=document.createRange();before.setStart(line,0);before.setEnd(r.startContainer,r.startOffset);
+    return {before,text:before.toString(),line};
+  };
+  editor.addEventListener('input',e=>{
+    if(e.inputType!=='insertText'||e.data!==' ')return;
+    const info=lineStart();if(!info||info.line.tagName==='LI')return;
+    const kind=/^[-*•] $/.test(info.text)?'insertUnorderedList':/^1[.)] $/.test(info.text)?'insertOrderedList':null;
+    if(!kind)return;
+    const sel=getSelection();sel.removeAllRanges();sel.addRange(info.before);document.execCommand('delete');
+    document.execCommand(kind);saveDraft();
+  });
+  editor.addEventListener('keydown',e=>{if(e.key==='s'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('#note-form').requestSubmit();}});
+  const listCommand=kind=>{editor.focus();if(range&&editor.contains(range.startContainer)){const sel=getSelection();sel.removeAllRanges();sel.addRange(range);}normalize();document.execCommand(kind);keep();saveDraft();};
+  $('#note-bullet').onclick=()=>listCommand('insertUnorderedList');
+  $('#note-number').onclick=()=>listCommand('insertOrderedList');
+  // Toolbar: put 【重點】 at the start of the current line, or take it away when it is already there.
+  const toggleStart=mark=>{
+    editor.focus();const sel=getSelection();
+    if(range&&editor.contains(range.startContainer)){sel.removeAllRanges();sel.addRange(range);}
+    if(!editor.textContent.trim()&&!editor.querySelector('figure')){document.execCommand('insertText',false,mark);keep();saveDraft();return;}
+    const info=lineStart();if(!info)return;
+    const first=document.createTreeWalker(info.line,NodeFilter.SHOW_TEXT).nextNode(),r=document.createRange();
+    if(first&&info.line.textContent.startsWith(mark)&&first.data.startsWith(mark)){r.setStart(first,0);r.setEnd(first,mark.length);sel.removeAllRanges();sel.addRange(r);document.execCommand('delete');}
+    else{if(first)r.setStart(first,0);else r.setStart(info.line,0);r.collapse(true);sel.removeAllRanges();sel.addRange(r);document.execCommand('insertText',false,mark);}
+    keep();saveDraft();
+  };
+  $('#note-key').onclick=()=>toggleStart(NOTE_KEY);
+  // Draft: saved a moment after each change, restored when the editor opens again, removed on save or discard.
+  let draftTimer=null;
+  let noteSaved=false;
+  const writeDraft=()=>{
+    draftTimer=null;if(noteSaved)return;
+    const blocks=noteBlocks(editor);
+    if(!blocks.length){noteDraftStore.remove(activity.id);return;}
+    const used=[...new Set(blocks.filter(b=>b.photo).map(b=>b.photo))].map(k=>photos.get(k)).filter(Boolean);
+    // An open AI review is kept too (suggestions, edits to them, rejections, 待補 questions), so leaving never loses it.
+    if(review)keepEdits();
+    noteDraftStore.put(activity.id,{saved_at:new Date().toISOString(),blocks,photos:used.map(p=>({key:p.key,name:p.name,fileId:p.fileId||null,file:p.fileId?null:p.file})),
+      original:original?{blocks:original.blocks,text:original.text}:null,
+      review:review?{seq:review.seq,rewrites:[...review.rewrites],rejected:[...review.rejected],gaps:review.gaps||[]}:null});
+  };
+  const saveDraft=()=>{clearTimeout(draftTimer);draftTimer=setTimeout(writeDraft,600);};
+  // Closing the editor (or leaving the page) writes a pending change at once.
+  modal.addEventListener('close',()=>{if(draftTimer){clearTimeout(draftTimer);writeDraft();}},{once:true});
+  const flushOnLeave=()=>{if(draftTimer){clearTimeout(draftTimer);writeDraft();}};
+  window.addEventListener('pagehide',flushOnLeave);modal.addEventListener('close',()=>window.removeEventListener('pagehide',flushOnLeave),{once:true});
+  editor.addEventListener('input',saveDraft);
+  editor.addEventListener('click',e=>{if(e.target.closest('[data-note-photo-remove]'))saveDraft();});
+  noteDraftStore.get(activity.id).then(draft=>{
+    if(!draft||!modal.contains(editor)||noteBlocks(editor).length||!Array.isArray(draft.blocks)||!draft.blocks.length)return;
+    for(const p of draft.photos||[]){
+      if(p.fileId&&!activity.files.some(f=>f.id===p.fileId))continue;
+      if(!p.fileId&&!(p.file instanceof Blob))continue;
+      photos.set(p.key,{key:p.key,name:p.name,...(p.fileId?{fileId:p.fileId}:{file:p.file,url:URL.createObjectURL(p.file)})});
+      seq=Math.max(seq,Number(String(p.key).slice(1))||0);
+    }
+    editor.innerHTML=noteBlocksHtml(draft.blocks.filter(b=>!b.photo||photos.has(b.photo)),photos);
+    if(draft.original&&Array.isArray(draft.original.blocks))original={blocks:draft.original.blocks.filter(b=>!b.photo||photos.has(b.photo)),text:String(draft.original.text||'')};
+    if(draft.review&&original&&Array.isArray(draft.review.seq)){
+      review={seq:draft.review.seq.filter(x=>!x.photo||photos.has(x.photo)),rewrites:new Map(draft.review.rewrites||[]),rejected:new Set(draft.review.rejected||[]),gaps:draft.review.gaps||[]};
+      actions();showReview(review.gaps);
+    }
+    const bar=$('#note-draft');
+    bar.innerHTML=`<span>${t(review?'note.draft_restored_review':'note.draft_restored',{time:new Date(draft.saved_at).toLocaleString()})}</span><button type="button" class="btn small" id="note-draft-discard">${t('note.draft_discard')}</button>`;
+    bar.hidden=false;
+    $('#note-draft-discard').onclick=()=>{if(!confirm(t('note.draft_discard_confirm')))return;review=null;original=null;actions();showReview([]);editor.innerHTML='';photos.clear();noteDraftStore.remove(activity.id);bar.hidden=true;editor.focus();};
+  });
+  // AI 整理, paragraph by paragraph: paragraphs are what the person separated with blank lines (a photo also ends one).
+  // The review shows each rewrite right under its original; the person keeps the rewrite or the original.
+  let review=null;  // {seq:[{para:i,text}|{photo:key}], rewrites:Map(index→text), rejected:Set(index)}
+  const actions=()=>{
+    const bar=$('#note-actions');bar.classList.toggle('note-ai-bar',!!review);
+    bar.innerHTML=!review
+      ?`<button type="button" class="btn" data-action="close-modal">${t('common.cancel')}</button>${activity.ai_enabled?`<button type="button" class="btn" id="note-polish">✨ ${t('note.polish')}</button>`:''}<button type="submit" class="btn primary">${t('note.save')}</button>`
+      :`<span class="note-ai-label">✦ ${t('note.ai_suggestions',{n:review.rewrites.size-review.rejected.size})}</span><button type="button" class="btn note-pill" id="note-reject">${t('note.reject_all')}</button><button type="button" class="btn note-pill accept" id="note-accept">✓ ${t('note.accept')}</button>`;
+    $('#note-polish')&&($('#note-polish').onclick=polish);
+    $('#note-reject')&&($('#note-reject').onclick=restore);
+    $('#note-accept')&&($('#note-accept').onclick=accept);
+  };
+  // Suggestion view: the note as a document; rewritten paragraphs sit in place with a light highlight and can be edited.
+  const paragraphHtml=item=>{
+    const n=item.para,rewrite=review.rewrites.get(n);
+    if(rewrite===undefined)return `<div class="note-para">${noteTextHtml(item.text)}</div>`;
+    const rejected=review.rejected.has(n);
+    return `<div class="note-para note-sugg${rejected?' rejected':''}" data-sugg="${n}">
+      <div class="note-sugg-tools"><button type="button" class="note-chip" data-sugg-original="${n}">${t('note.show_original')}</button><button type="button" class="note-chip" data-sugg-toggle="${n}">${rejected?t('note.use_suggestion'):t('note.reject')}</button></div>
+      <div class="note-sugg-original" hidden>${noteTextHtml(item.text)}</div>
+      ${rejected?`<div class="note-sugg-kept">${noteTextHtml(item.text)}</div>`:`<div class="note-sugg-text" contenteditable="true" spellcheck="false" data-sugg-text="${n}">${noteLinesHtml(rewrite)}</div>`}
+    </div>`;
+  };
+  const showReview=gaps=>{
+    const on=!!review;$('#note-check').hidden=!on;$('#note-review').hidden=!on;editor.hidden=on;$('.note-toolbar').hidden=on;$('#note-picker').hidden=true;
+    $('#note-gaps').innerHTML=(gaps||[]).map(g=>`<li>${esc(g)}</li>`).join('');
+    if(!on){$('#note-review').innerHTML='';return;}
+    $('#note-review').innerHTML=(review.rewrites.size?'':`<p class="helper">${t('note.nothing_to_change')}</p>`)+review.seq.map(item=>{
+      if(item.photo){const photo=photos.get(item.photo);return photo?`<div class="note-review-photo">${noteFigure(photo).replace(/<button[^>]*data-note-photo-remove[^>]*>×<\/button>/,'')}</div>`:'';}
+      return paragraphHtml(item);
+    }).join('');
+  };
+  // Keep edits typed into a suggestion when the view is redrawn.
+  const reviewEl=$('#note-review');
+  const keepEdits=()=>reviewEl.querySelectorAll('[data-sugg-text]').forEach(el=>{const text=noteBlocks(el).map(b=>b.text).join('\n').trim();if(text)review.rewrites.set(Number(el.dataset.suggText),text);});
+  $('#note-review').addEventListener('click',e=>{
+    const show=e.target.closest('[data-sugg-original]');
+    if(show){const box=show.closest('.note-sugg').querySelector('.note-sugg-original');box.hidden=!box.hidden;show.classList.toggle('on',!box.hidden);return;}
+    const toggle=e.target.closest('[data-sugg-toggle]');if(!toggle)return;
+    keepEdits();const n=Number(toggle.dataset.suggToggle);
+    review.rejected.has(n)?review.rejected.delete(n):review.rejected.add(n);saveDraft();
+    const item=review.seq.find(x=>x.para===n);toggle.closest('.note-sugg').outerHTML=paragraphHtml(item);actions();
+  });
+  // Blocks from the suggestion view: accepted (possibly edited) rewrites, rejected ones as written.
+  const reviewBlocks=()=>{
+    keepEdits();
+    const out=[];let text=[];const flush=()=>{if(text.length)out.push({text:text.join('\n\n')});text=[];};
+    for(const item of review.seq){
+      if(item.photo){flush();out.push({photo:item.photo});continue;}
+      const value=review.rewrites.has(item.para)&&!review.rejected.has(item.para)?review.rewrites.get(item.para):item.text;
+      if(value)text.push(value);
+    }
+    flush();return out;
+  };
+  // 接受: the chosen versions go back into the editor to keep writing; the note remembers it was tidied.
+  function accept(){
+    const blocks=reviewBlocks(),count=review.rewrites.size-review.rejected.size;
+    editor.innerHTML=noteBlocksHtml(blocks,photos);review=null;actions();showReview([]);editor.focus();saveDraft();
+    if(!count)original=null;
+    toast(t('note.accepted',{n:count}));
+  }
+  async function polish(){
+    const blocks=noteBlocks(editor);if(!blocks.some(b=>b.text)){$('#form-error').textContent=t('note.empty');return;}
+    const seq=[],paragraphs=[];
+    for(const b of blocks){
+      if(b.photo){seq.push({photo:b.photo});continue;}
+      for(const para of b.text.split(/\n\s*\n/).map(p=>p.trim()).filter(Boolean)){seq.push({para:paragraphs.length,text:para});paragraphs.push(para);}
+    }
+    const button=$('#note-polish');setButtonBusy(button,true);$('#form-error').textContent='';
+    try{
+      const result=await api(`/activities/${activity.id}/note-polish`,'POST',{paragraphs});
+      original={blocks,text:blocks.map(b=>b.photo?`〔${photos.get(b.photo)?.name}〕`:b.text).join('\n')};
+      review={seq,rewrites:new Map(result.rewrites.map(r=>[r.index,r.text])),rejected:new Set(),gaps:result.gaps};actions();showReview(result.gaps);saveDraft();
+    }catch(error){$('#form-error').textContent=error.message;setButtonBusy(button,false);}
+  }
+  function restore(){editor.innerHTML=noteBlocksHtml(original.blocks,photos);original=null;review=null;actions();showReview([]);editor.focus();saveDraft();}
+  $('#note-review').addEventListener('input',saveDraft);
+  actions();editor.focus();
+  $('#note-form').onsubmit=e=>{e.preventDefault();formSubmit(e.target,async()=>{
+    const blocks=review?reviewBlocks():noteBlocks(editor);if(!blocks.some(b=>b.text))throw new Error(t('note.empty'));
+    const plain=blocks.filter(b=>b.text).map(b=>b.text).join('\n');
+    if(/〔待補[:：]/.test(plain)&&!confirm(t('note.gaps_left')))return;
+    // Upload new photos now (in document order), then store the note with photo positions.
+    for(const block of blocks){const photo=block.photo&&photos.get(block.photo);if(!photo||photo.fileId)continue;
+      const content=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=()=>reject(new Error(t('ws.cannot_read_file')));reader.readAsDataURL(photo.file);});
+      activity=await api(`/activities/${activity.id}/files`,'POST',{name:photo.name,content,purpose:'photo'});photo.fileId=activity.files[0].id;}
+    const doc=blocks.map(b=>b.photo?{photo:photos.get(b.photo).fileId}:{text:b.text}).filter(b=>b.text||b.photo);
+    const text=doc.map(b=>b.photo?`〔照片：${activity.files.find(f=>f.id===b.photo)?.name||''}〕`:b.text).join('\n');
+    const fileIds=[...new Set(doc.filter(b=>b.photo).map(b=>b.photo))];
+    const first=plain.split('\n').find(l=>l.trim())||plain;
+    activity=await api(`/activities/${activity.id}/records`,'POST',{category:'observations',title:t('note.record_title',{text:first.trim().slice(0,40)+(first.trim().length>40?'…':'')}).slice(0,180),
+      fields:{content_description:text},source:{kind:'manual',note:true,label:t('note.source'),doc,...(original?{original_text:original.text,ai_polished:true}:{})}});
+    const record=activity.records[activity.records.length-1];
+    if(fileIds.length)activity=await api(`/records/${record.id}/evidence`,'POST',{file_ids:fileIds});
+    // Written by a person on purpose: no review step.
+    activity=await api(`/activities/${activity.id}/confirm`,'POST',{record_ids:[record.id]});
+    photos.forEach(p=>p.url&&URL.revokeObjectURL(p.url));
+    noteSaved=true;clearTimeout(draftTimer);draftTimer=null;noteDraftStore.remove(activity.id);
+    modal.close();renderWorkspace();toast(t(fileIds.length?'note.saved_photos':'note.saved',{n:fileIds.length}));
+    if(activity.ai_enabled)extractNoteClues(record.id,true);
+    describeNotePhotos(doc);
+  });};
+}
+// Photos in a note are described with the text right before and after them (the model ignores it when it does
+// not fit the photo). Photos that already have a description are left as they are.
+async function describeNotePhotos(doc){
+  const jobs=doc.map((b,i)=>b.photo?{id:b.photo,context:[doc.slice(0,i).reverse().find(x=>x.text)?.text.slice(-700),doc.slice(i+1).find(x=>x.text)?.text.slice(0,700)].filter(Boolean).join('\n…\n')}:null).filter(Boolean);
+  let done=0;
+  for(const job of jobs){
+    const file=activity.files.find(f=>f.id===job.id),p=file?.preparation;
+    if(!file||p?.payload?.text||filePurpose(file)!=='photo')continue;
+    try{const result=await api(`/files/${file.id}/process`,'POST',{revision:p?.revision||0,consent:true,context:job.context.slice(0,1500)});if(result.available){activity=result.activity;done++;}}
+    catch(error){toast(t('note.photo_failed',{name:file.name,message:error.message}));}
+  }
+  if(done){renderWorkspace();toast(t('note.photos_described',{n:done}));}
+}
+async function extractNoteClues(id,open=false){
+  try{
+    const result=await api(`/records/${id}/clues`,'POST',{});activity=result.activity;renderWorkspace();
+    const record=activity.records.find(r=>r.id===id);
+    if(open&&result.kept)detailDrawer(record);
+    else if(modal.open&&modal.classList.contains('detail-drawer')&&modal.querySelector(`[data-note-clues="${id}"]`))detailDrawer(record);
+    toast(result.kept?t('note.clues_found',{n:result.kept}):t('note.clues_none'));
+  }catch(error){toast(t('clue.failed',{message:error.message}));}
+}
+// Note details: what was found in it (clues) with the usual adopt / view actions, and a button to look again.
+const noteBaseDetail=detailDrawer;
+detailDrawer=function(record){
+  noteBaseDetail(record);
+  const source=record?.source||{};
+  if(!(record?.category==='observations'&&source.kind==='manual'&&source.note===true))return;
+  const list=(activity.clues||[]).filter(c=>c.file_id===record.id);
+  const button=activity.ai_enabled&&record.review_status==='confirmed'?`<button type="button" class="btn small" data-note-clues="${record.id}">${list.length?t('clue.re_extract'):t('clue.extract')}</button>`:'';
+  let html=list.length?clueSection({id:record.id}):`<section class="drawer-section clue-section"><div class="section-head"><h3>${t('clue.title')}</h3></div><p class="helper">${t('clue.help')}</p><p class="muted">${t('clue.none')}</p></section>`;
+  const doc=Array.isArray(source.doc)?source.doc:null;
+  const written=doc?`<section class="drawer-section"><h3>${t('note.content')}</h3><div class="note-view">${doc.map(b=>b.photo?(activity.files.some(f=>f.id===b.photo)?`<figure class="note-photo"><img src="/api/files/${b.photo}/content" alt="" loading="lazy"><figcaption>${esc(activity.files.find(f=>f.id===b.photo).name)}</figcaption></figure>`:''):noteTextHtml(b.text)).join('')}</div></section>`:'';
+  const original=source.original_text?`<section class="drawer-section"><details class="photo-raw"><summary>${t('note.original')}</summary><pre>${esc(source.original_text)}</pre></details></section>`:'';
+  const firstSection=modal.querySelector('.drawer-section');
+  if(written)firstSection?firstSection.insertAdjacentHTML('beforebegin',written):modal.querySelector('.modal-head').insertAdjacentHTML('afterend',written);
+  modal.querySelector('.modal-head').parentElement.insertAdjacentHTML('beforeend',original+html);
+  const head=modal.querySelector('.clue-section:last-of-type .section-head');if(head&&button&&!head.querySelector('[data-clue="extract"]'))head.insertAdjacentHTML('beforeend',button);
+};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-note-clues]');if(!b||b.disabled)return;e.preventDefault();e.stopImmediatePropagation();setButtonBusy(b,true);extractNoteClues(b.dataset.noteClues);},true);
+function findReplace(){
+  openModal(t('replace.title'),`<form id="replace-form" class="replace-form"><div class="replace-inputs"><div class="form-field"><label for="replace-find">${t('replace.find')}</label><input id="replace-find" name="find" maxlength="200" required value="${esc(dataQuery)}"></div><div class="form-field"><label for="replace-with">${t('replace.with')}</label><input id="replace-with" name="replace" maxlength="500"></div></div><label class="replace-case"><input type="checkbox" name="match_case"> ${t('replace.match_case')}</label><div class="modal-actions"><button type="submit" class="btn">${icon('search')} ${t('replace.search')}</button></div><div id="replace-results" aria-live="polite"></div><p id="form-error" class="form-error" role="alert"></p></form>`);
+  modal.classList.add('replace-dialog');
+  const form=$('#replace-form'),results=$('#replace-results');let query=null,matches=[];
+  const body=()=>({find:form.find.value,replace:form.replace.value,match_case:form.match_case.checked});
+  const count=()=>{const n=results.querySelectorAll('[data-replace-key]:checked').length;const go=$('#replace-apply');if(go){go.disabled=!n;go.textContent=t('replace.apply',{n});}};
+  form.oninput=e=>{if(e.target.matches('[data-replace-key],[data-replace-all]'))return;if(query){query=null;results.innerHTML=`<p class="helper">${t('replace.search_again')}</p>`;}};
+  form.onsubmit=e=>{e.preventDefault();formSubmit(form,async()=>{
+    query=body();matches=(await api(`/activities/${activity.id}/replace`,'POST',query)).matches;
+    if(!matches.length){results.innerHTML=`<p class="helper">${t('replace.none')}</p>`;return;}
+    const records=new Set(matches.map(m=>m.record_id)).size;
+    results.innerHTML=`<div class="replace-summary"><strong>${t('replace.found',{n:matches.length,records})}</strong><label><input type="checkbox" data-replace-all checked> ${t('replace.select_all')}</label></div><ul class="replace-list">${matches.map(m=>`<li><label><input type="checkbox" data-replace-key value="${esc(m.key)}" checked><span><strong>${esc(m.title)}</strong> <small>${esc(label(m.category))} · ${esc(m.field==='title'?t('replace.field_title'):label(m.field))}${m.status==='confirmed'?` · ${t('label.confirmed')}`:''}</small><span class="replace-before">${replaceMark(replaceSnippet(m.before,query.find,query.match_case),query.find,query.match_case)}</span><span class="replace-after">→ ${esc(replaceSnippet(m.after,query.replace||' ',true))}</span></span></label></li>`).join('')}</ul><p class="helper">${t('replace.helper')}</p><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">${t('common.cancel')}</button><button type="button" class="btn primary" id="replace-apply"></button></div>`;
+    results.querySelector('[data-replace-all]').onchange=e=>{results.querySelectorAll('[data-replace-key]').forEach(c=>c.checked=e.target.checked);count();};
+    results.querySelectorAll('[data-replace-key]').forEach(c=>c.onchange=count);count();
+    $('#replace-apply').onclick=async()=>{
+      const keys=[...results.querySelectorAll('[data-replace-key]:checked')].map(c=>c.value);if(!keys.length)return;
+      const button=$('#replace-apply');setButtonBusy(button,true);
+      try{const result=await api(`/activities/${activity.id}/replace`,'POST',{...query,keys,confirmed:true});activity=result.activity;modal.close();renderWorkspace();toast(t('replace.done',{n:result.replaced,records:result.records}));}
+      catch(error){$('#form-error').textContent=error.message;setButtonBusy(button,false);}
+    };
+  });};
+  $('#replace-find').focus();
 }
 function batchEdit() {
   const records=categoryRecords().filter(r=>selectedRecordIds.has(r.id));
@@ -1016,8 +1443,11 @@ document.addEventListener('click',async event=>{
       if(!confirm)for(const r of records){const title=dataGroup==='organization'?r.fields.organization_name||t('ws.organization_not_provided'):dataGroup==='activity'?recordActivity(r):currentCategory==='all'?label(r.category):groupTitle(r);expandedGroupKeys.add([activity.id,currentCategory,title].join(':::'));}
       selectedRecordIds.clear();renderWorkspace();toast(confirm?t('ws.n_records_confirmed',{n:records.length}):t('ws.n_records_returned',{n:records.length}));
     }
-    if(action==='category'||action==='category-link'){currentCategory=value;dataPage=0;selectedRecordIds.clear();if(action==='category-link')location.hash=`activity/${activity.id}/data`;else renderWorkspace();}
-    if(action==='review-import'||action==='related-records'){modal.close();currentCategory='all';dataQuery='';dataStatus='active';dataPage=0;selectedRecordIds.clear();location.hash=`activity/${activity.id}/data`;renderWorkspace();}
+    if(action==='survey-confirm'){const ids=activity.records.filter(r=>surveyKey(r)===value&&r.review_status==='pending_review').map(r=>r.id);if(!ids.length)return;setButtonBusy(button,true);activity=await api(`/activities/${activity.id}/confirm`,'POST',{record_ids:ids});ids.forEach(id=>selectedRecordIds.delete(id));rememberExpandedGroups();renderWorkspace();toast(t('ws.survey_confirmed',{n:ids.length}));return;}
+    if(action==='category'||action==='category-link'){if(action==='category-link')dataFocus=null;currentCategory=value;dataPage=0;selectedRecordIds.clear();if(action==='category-link')location.hash=`activity/${activity.id}/data`;else renderWorkspace();}
+    if(action==='related-records'&&button.dataset.file){openRelatedRecords(button.dataset.file,button.dataset.sheet||'',button.dataset.target||'');return;}
+    if(action==='focus-clear'){dataFocus=null;dataPage=0;renderWorkspace();return;}
+    if(action==='review-import'||action==='related-records'){modal.close();dataFocus=null;currentCategory='all';dataQuery='';dataStatus='active';dataPage=0;selectedRecordIds.clear();location.hash=`activity/${activity.id}/data`;renderWorkspace();}
     if(action==='view'){dataView=value;renderWorkspace();}
     if(action==='page'){dataPage+=Number(value);selectedRecordIds.clear();renderWorkspace();}
     if(action==='queue'){reviewQueue=value;currentCategory='all';dataPage=0;dataQuery='';selectedRecordIds.clear();renderWorkspace();}
@@ -1027,6 +1457,8 @@ document.addEventListener('click',async event=>{
     if(action==='inline')inlineEdit(activity.records.find(r=>r.id===id),button.dataset.field);
     if(action==='columns')columnPicker();
     if(action==='batch-edit')batchEdit();
+    if(action==='find-replace')findReplace();
+    if(action==='quick-note')quickNote();
     if(action==='exclude'){const ids=categoryRecords().filter(r=>selectedRecordIds.has(r.id)).map(r=>r.id);setButtonBusy(button,true);activity=await api(`/activities/${activity.id}/exclude`,'POST',{record_ids:ids});selectedRecordIds.clear();renderWorkspace();toast(t('ws.records_excluded'));}
     if(action==='new-category')recordForm(null,$('#new-category').value);
     if(action==='link-evidence')linkEvidence(activity.records.find(r=>r.id===id));

@@ -179,3 +179,8 @@
 .clue-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.clue-list q{font-size:13px;color:var(--ink)}.clue-list small{color:var(--muted)}
 .clue-list .btn{align-self:flex-start}
 .desk-ai-conflicts{margin-top:8px;padding:10px 12px;border:1px solid #f3b9a8;background:#fff3ef;border-radius:8px;font-size:13px}.desk-ai-conflicts ul{margin:6px 0;padding-left:18px}
+
+/* Large photos take a while: the text shows until the image (opaque background) covers it */
+.preview-frame{position:relative;min-height:120px;margin:18px 0}
+.preview-frame::before{content:attr(data-loading);position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);font-size:13px;background:var(--paper);border-radius:6px}
+.preview-frame .evidence-preview{position:relative;margin:0}

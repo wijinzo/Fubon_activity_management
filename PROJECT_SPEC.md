@@ -1,5 +1,16 @@
 # Activity Manager Specification
 
+## Branch integration (2026-12-10)
+
+Conflicting behavior follows `wijinzo`: attendance cells are judged locally in the browser, and photos use
+the readable-text, structured people and note-context response contract described below. Main's JPEG,
+PPTX and HEIC/HEIF support remains: PPTX preview and extraction follow presentation slide order (1–10
+slides), preserve blank-slide page positions and validate quotations per slide; layouts, pictures and
+speaker notes are not analyzed. HEIC/HEIF originals stay unchanged and `file_formats.py` converts their
+declared primary image locally to PNG for preview, document/photo processing and browser attendance
+judgment. Attendance images are never sent to AI. HEIC conversion uses `FIELDNOTE_HEIF_CONVERT`, PATH
+or ignored `data/tool_paths.json`; missing tools produce an actionable error.
+
 > 整合工作區改版已撤回（2026-12-03），目前恢復改版前介面。保留 [整合需求 SPEC](SROI_WORKSPACE_SPEC.md) 供重新討論；不代表已完成。SROI 資料與投入統計表命名保留。
 
 
@@ -385,7 +396,7 @@ Hints are provisional presentation rules, not client requirements. They are comp
 
 | Kind | Rule |
 |---|---|
-| `missing` | Suggested field empty. Suggested fields: stakeholders `participant_group, organization_name`; inputs `resource_item, resource_quantity, resource_unit` when `resource_item` is set, otherwise `personnel_type, personnel_count, working_hours`; outputs all four fields; impact `evaluation_method, quantitative_results`; observations `content_description` |
+| `missing` | Suggested field empty. Suggested fields: stakeholders `participant_group, organization_name`; inputs `resource_item, resource_quantity, resource_unit` when `resource_item` is set, otherwise `personnel_type, personnel_count, working_hours`; outputs `participant_group, organization_name, participant_count` (hours are not asked for; client 2026-12-04); impact `evaluation_method, quantitative_results`; observations `content_description` |
 | `duplicate` | Same category, identical fields, same source activity name and date. Never merged automatically. "Keep separate" dismisses it until the record is edited |
 | `evidence` | Impact record without evidence link or `evidence_reference` |
 | `ai` | Source kind is `image`, `audio` or `video` |
@@ -427,7 +438,20 @@ Existing photos have a manual Generate / Regenerate button. The editor shows pro
 and saving during generation; failures preserve the uploaded photo and previous saved preparation and allow manual text.
 
 The backend accepts JPG/PNG/WebP photo preparations, uses `OPENAI_PHOTO_MODEL` (default `gpt-4.1-mini`) and
-`OPENAI_API_KEY`, and validates a strict description / visible_text / limitations response before writing. No person
+`OPENAI_API_KEY`, and validates a strict description / visible_text / readable_text / limitations response before writing.
+`visible_text` is the raw transcription; `readable_text` is the same text with obvious recognition errors, layout line
+breaks and punctuation corrected, without adding, removing or rewording content, numbers, dates or names, and with
+`〔?〕` after uncertain words (2026-12-05). The draft uses `readable_text` (falling back to `visible_text`); the raw text
+is kept as `photo_extraction.raw_visible_text` and shown collapsed in the editor for comparison.
+People visible in the photo come back only as structured `people` (`visible_count` integer 0–1000 or null,
+`whole_group_visible`, `missing` ∈ `none, few, many`, `reasons` ⊂ `cut_off, occluded, crowd, staff_included, unclear`), stored in
+`photo_extraction.people` and never written into the text. The photo editor and file details show it as a labelled field 照片人數 [N] with a hint line: an incomplete
+count (not the whole group, or any reason) is amber with 「這張照片人數不完整（…），建議不要當作實際出席人數」, or red with
+「這張照片只拍到部分的人（…），人數差距大，不建議當作實際出席人數」 when `missing` is `many` (older results without `missing`
+count as a small gap); complete is green, adopted blue, unknown grey; a complete one says the
+number can be adopted. Clicking the number (after a confirmation that repeats the warning when incomplete) creates one
+pending Outputs record: `participant_count` = the count, `notes`, source `{kind: "photo_count", file_id, file_name, label,
+approx, people}`. A photo with an active adopted record shows 已採用 with a link instead of the button. No person
 identification, full-attendance count, satisfaction, learning gains, Impact conclusions or SROI are inferred. The caption,
 legible relevant text and limitations become editable preparation text with server-owned `photo_extraction` model/time
 metadata. It always starts pending; a human can save a draft or confirm it as source evidence for Impact writing.
@@ -438,39 +462,57 @@ the image/request body is not written into AI-run logs. UI closure during proces
 
 Attendance evidence has a flexible `payload.attendance_table` in the existing preparation row; no new database is required.
 It contains `sessions` (1–20 `{label,date}` objects, full date optional), `rows` (up to 500 participants with source-only
-`name`, `name_unclear`, optional `person_ref`, `participant_group`, `organization`, and aligned `cells`),
+`name`, `name_unclear` (kept for compatibility; local judging always leaves them empty), optional `person_ref`,
+`participant_group`, `organization`, and aligned `cells`),
 `columns_verified` and `identities_verified`. Each cell contains `state` (`present`, `blank`, `unclear`, or
 `not_applicable` when this session is absent from its source page), normalized image coordinates
 `bbox: [left,top,right,bottom]` (or `[]`), and a 1-based `page` (defaults to 1). Legacy `attendance_rows` remain supported;
 the new editor converts them to one unverified session when opened. New tables and legacy rows cannot be mixed.
 
-`POST /files/{id}/process` for purpose `attendance` recognizes JPG/PNG/WebP via OpenAI image input and strict JSON output.
-It requires `OPENAI_API_KEY`, explicit `consent:true` (the original includes names/signatures), current integer `revision`,
-and `overwrite:true` for existing attendance data. `OPENAI_ATTENDANCE_MODEL` defaults to `gpt-4.1-mini`.
-PDF is converted page by page using Poppler `pdfinfo` and `pdftoppm` (PATH or `FIELDNOTE_PDFINFO` /
-`FIELDNOTE_PDFTOPPM` executable paths). Up to 10 pages per file, 1800px maximum rendered side and 40s conversion
-timeout; damaged/password-protected PDFs are rejected. Each distinct rendered page makes a separate vision call.
-Local desktop installs can additionally resolve executables from ignored `data/tool_paths.json` (in the active data
-directory), containing `pdfinfo` / `pdftoppm` absolute paths, when PATH is not inherited. This file contains no keys.
-The editor displays a loading panel while a PDF preview renders and an indeterminate progress indicator with elapsed
-seconds during recognition. It never displays a fabricated completion percentage. Editing/saving is disabled during the
-recognition request; preview failures hide the broken image and show an explicit failure message.
-Exact SHA-256 image duplicates are skipped; no-table pages are explicitly listed, and all-blank/no-table PDFs fail
-without overwriting the prior source. Any page/API/validation failure leaves prior preparation intact. Equal normalized
-session labels AND dates are merged across pages; people are never merged by name. Unrepresented session cells use
-`not_applicable` rather than absent. Combined tables keep the existing 20-session/500-row/500k-character limits.
-`attendance_extraction` retains page count, skipped pages, duplicate-to-original page mapping and model metadata.
-CSV/XLSX stay manual. No Python OCR packages are installed.
-The application does not execute image instructions, authenticate signatures, guess years or accept model-provided totals.
-The response is validated before it replaces any source. Failures preserve the previous preparation; successful extraction
-is always pending, with column/identity verification reset. Model/date provenance is server-owned, and image request bodies,
-names and signatures are not written to AI-run logs. Do not treat model bounding boxes or confidence as proof of accuracy.
+**Sign-in sheets are never sent to an AI service** (signatures are handwritten names). `POST /files/{id}/process` for
+purpose `attendance` only answers `available: false` (「簽到表在瀏覽器中判斷簽到格」). Instead the editor judges sign-in
+cells locally in the browser (`static/attendance.js`, no libraries, no network, nothing read as text):
+It runs by itself when the editor opens with no rows: **every page** (an image, or each PDF page rendered by the
+server, one after another with 「正在判斷第 n / N 頁」) is judged; **重新自動判斷** judges all pages again (asking first
+when saved or hand-edited results would be replaced). Per page:
+1. The shown image (JPG/PNG/WebP, or the current PDF page rendered by the server) is drawn on a canvas at ≤1,600px,
+   a dark mask is made (Otsu threshold capped at 170), tilt is estimated (−4°…4°, step 0.25°, sharpest row
+   projection) and the page straightened, then ruled lines are found: dark runs (gaps ≤2px) at least 20% of the page
+   long and thin enough to be a line, not text. Horizontal lines must cover ≥60% of the table width. No ruled grid →
+   a message to use a straighter image or manual entry.
+2. Sign-in columns are picked without reading text, below the header rows (default 1): a column is a candidate when
+   ≥5% of used rows have ink and either the ink's vertical extent varies between rows (handwriting; printed text
+   repeats it) or it is under 90% filled. Of the candidates, the contiguous run ending at the rightmost one is kept;
+   leading columns more than 35% wider/narrower than the last one, and a leading column filled on every row while the
+   others have gaps (a handwritten name column), are dropped. No candidate → the rightmost non-empty column.
+3. Each chosen cell's ink share (margins trimmed so ruled lines don't count) gives <0.6% `blank`, ≥2% `present`,
+   in between `unclear` (待確認). Rows with no ink in any column are unused form lines and are skipped. Each row gets
+   empty name fields, the cell `bbox` (normalised, in straightened-page coordinates) and `page`.
+The grid is drawn over the straightened image with the chosen columns in green and header rows in grey. Clicking a
+column selects only that column; Ctrl/⌘/Shift-click adds or removes one (several dates). Any change of columns or
+header rows re-judges the page at once. The result is shown right beside the image: 「N 人簽到」 (all pages) for one session, or
+total attendances with a count per session, plus how many cells are still 待確認 (not counted). It follows hand edits
+of cells. After judging, the row list collapses. Re-judging asks first only when that page holds saved results not
+judged in this editor or cells changed by hand since.
+All pages add up: each page's rows are kept side by side (people are never merged across pages); sessions are matched
+by column order, and a page with fewer sign-in columns gets `not_applicable` cells for the rest. The result beside the
+image shows the total of all pages and, for a PDF, the count per page (「第1頁 12 人・第2頁 9 人」). Pages where no table
+or sign-in column is found are listed; there the person clicks the sign-in column or enters rows by hand. Clicking
+columns re-judges only the page shown. Judging resets column verification; sessions get default labels to rename.
+The table is saved through the normal preparation PATCH, so all existing validation, review and export rules
+apply. Works best on straight scans or photos of ruled tables; skewed photos beyond ±4°, unruled sheets and very faint
+ticks give more 待確認 cells or no grid. Group/school columns are filled by hand.
+PDF pages are rendered with Poppler `pdfinfo` and `pdftoppm` (PATH or `FIELDNOTE_PDFINFO` / `FIELDNOTE_PDFTOPPM`
+executable paths, or ignored `data/tool_paths.json` with absolute paths). Up to 10 pages per file, 1800px maximum
+rendered side and 40s conversion timeout; damaged/password-protected PDFs are rejected. CSV/XLSX stay manual.
+Older tables saved from the former AI recognition keep their `attendance_extraction` metadata and remain editable.
 
 The editor leads with program-computed per-session counts, accumulated attendances and unresolved-cell counts.
 PDF originals can be previewed by page via `GET /files/{id}/attendance-pages` (page count) and
 `GET /files/{id}/attendance-pages/{page}` (PNG); selecting a recognized cell switches to its original PDF page.
 It supports adding/removing sessions and participants, adjusting dates/groups/organizations, filtering unresolved rows,
-and highlighting the model-provided source cell. Names are not required for counting a manually reviewed marked row.
+and highlighting the judged source cell. Names are never read or shown: the editor lists rows by number (plus PDF
+page) instead of a name column.
 Unique people remain unknown unless the person explicitly verifies distinct nonblank row identifiers; duplicate/missing
 identifiers and unresolved cells prevent a definitive unique count. This is within one file, with no cross-file deduplication.
 An empty sign-in cell means no mark recorded, not independently verified absence. No attendance rate or Impact is inferred.
@@ -774,8 +816,10 @@ Each cell is generated from confirmed records only. The 2026-11-18 reconciliatio
 - Inputs: personnel totals across stages; internal, external, lecturers/teams and unclassified kept separate.
   Counts are person-times unless every record carries identity keys for distinct people. Totals use person-hours;
   incomplete count/hour totals remain `＿`. Resources with the same item and unit are summed; unlike units stay separate.
-- Outputs: participation totals by source activity. Shared-session hours use the detailed report's safeguards;
-  incomplete or ambiguous totals stay `＿`. Records, question columns and dates do not establish session counts.
+- Outputs: one sentence per source activity, without hours or dates (client request 2026-12-04): `辦理N場` (sum of
+  explicit `session_count` only), `共N人次參與` (attendance rows; a missing count stays `＿`), and `產出…` listing each
+  result (`output_quantity` + `output_unit` + `output_item`, e.g. 36件影像成果, or an award name without a quantity).
+  Result-only and session-only rows are not attendance rows. Records, question columns and dates do not establish session counts.
   Empty survey-generated output placeholders are omitted. Confirmed questionnaire positive rates and n are retained.
   Numeric custom Outputs metrics are listed by their configured labels, never blindly summed.
 - Impact: confirmed final impacts, or confirmed narrative records when no final exists; retain limitations,
@@ -862,6 +906,23 @@ There are no routes for deleting workspaces, reprocessing a file, or background 
 
 Bilingual UI (Traditional Chinese for Taiwan by default, English), single page, hash navigation.
 
+### Unsaved work (drafts in the browser)
+
+Leaving in the middle of work never needs a restart. Drafts stay in the user's browser only (never sent to the server):
+- **Any dialog** (`static/app.js`): typed fields (text, number, date and similar inputs, text areas, editable text) are
+  kept in `localStorage` (`fieldnote-form:<activity>:<key>`) half a second after typing and at once when the dialog
+  closes or the page is left. The key is a hash of the dialog title, the text it shows (file/record names) and its
+  starting values, taken shortly after it opens, so a draft only comes back in the same dialog for the same item and
+  starting content. Reopening it shows 「這個視窗有 … 未儲存的修改」 with **還原** / **捨棄**; restoring fills the
+  fields and sends `input` events so each editor takes them up. Selects, checkboxes and radios are not kept, because
+  changing them can trigger actions (switching purpose, loading a sheet). A successful submit removes the draft;
+  drafts older than 14 days are dropped. Dialogs marked `data-no-draft` keep their own drafts (記錄觀察).
+- **記錄觀察**: its own IndexedDB draft including photos and an open AI review (see Observation notes).
+- **撰寫衝擊** (writing desk): an edited or new Impact is kept (`fieldnote-desk:<activity>:<id|new>`: title, fields,
+  chosen citations, version) after every change and when leaving the desk or the page; leaving no longer asks to
+  discard. Opening the same Impact again asks to restore it; a draft made on an older saved version is dropped.
+  Saving removes it.
+
 ### Interface language
 
 - A switch at the bottom of the sidebar (中文 / English) changes the language immediately. The choice is kept in `localStorage` (`activity-manager-lang`; unreadable storage falls back to 中文). Switching re-renders the current page from the server and keeps unsaved text: the Impact writing desk keeps its in-memory draft, and other page inputs (by id) and unsaved project shared-field rows are restored. Dialogs make the sidebar inert, so the switch is not reachable while one is open.
@@ -913,7 +974,7 @@ These need agreement before implementation:
 - Deduplication and file reprocessing; workspace deletion (file deletion is implemented as a hard delete).
 - Authentication, per-reviewer history, hosting.
 - Whether Excel layouts beyond the three above and the feedback survey must be supported automatically or through manual mapping.
-- Outputs not in the Excel (e.g. number of works produced, 36件影像成果) need a new outputs field agreed with B; participant group and partner organization are entered manually today.
+- Outputs results (works, awards: `output_item`/`output_quantity`/`output_unit`, labelled 成果項目（作品、獎項等）) are entered manually or adopted from documents; the Excel import does not map them yet. Participant group and partner organization are entered manually today.
 - Survey keyword suggestions (intention, discovery) are tuned on one form; they stay suggestions until the client agrees on impact indicators.
 - Questionnaire configurations are not saved for reuse; each import is configured again. CSV questionnaires are not parsed.
 
@@ -1007,11 +1068,93 @@ cannot replace another. Saving uses preparation revision checking, retains quota
 source pending review; citing confirmed records are reopened by the existing source lifecycle. Cancelling writes
 nothing. Legacy planning-derived report drafts can be edited in the same place before adoption.
 
-## JPEG、PPTX 與 HEIC／HEIF 支援（2026-12-03）
+## One questionnaire, one place (2026-12-04)
 
-- JPEG 已有上傳、預覽與辨識支援，本次確認整條流程，不重複宣稱新增。
-- PPTX 可上傳、依 `presentation.xml` 的投影片順序預覽文字，逐張擷取活動資訊與 SROI 候選；保留原始投影片編號，空白頁不會令後續引用編號前移。每份 1～10 張，文字總長上限 50,000 字。引用須能在該張投影片文字中找到。
-- PPTX 本次處理文字，不包含原版面、圖像、講者備註或純圖片投影片 OCR。原始檔下載保持完整。
-- HEIC／HEIF 可選照片、文件、簽到表或其他佐證；本機轉 PNG 後供預覽及既有辨識流程使用，不改寫上傳原檔。多圖容器透過 libheif 的 primary image ID 對應轉圖結果，不任選第一張。
-- `file_formats.py` 集中處理 PPTX 文字與 HEIC 轉圖。HEIC 工具以 `FIELDNOTE_HEIF_CONVERT`、PATH 或 `data/tool_paths.json` 設定；本機工具保存在被 Git 忽略的 `data/tools/heif/`，避免 Codex 執行環境更新造成路徑失效。
-- `tests/test_extended_formats.py` 覆蓋格式、頁序、引用跨頁誤用、原檔保留、轉圖缺失、主圖選取及模擬 AI 呼叫。`tests/browser_extended_formats.cjs` 使用 `.test-runs/synthetic-slides.pptx` 和 `.test-runs/libheif-example.heic` 測試預設用途與原文預覽；HEIC 公開範例來源為 libheif 專案，不使用使用者文件。
+Questionnaire records stay stored per question in their categories (ratings `impact`; choice and open questions
+`observations`; respondents/speakers/session `stakeholders`/`inputs`/`outputs`), so reports and impact writing are
+unchanged. The screens group them by source file and sheet (`source.file_id` + `source.sheet_name` of records with
+`source.survey`):
+
+- Review: every queue shows matching questionnaire records as one card per questionnaire above the other records,
+  in sections Rating questions (`rating_distribution`), Choice questions (`*_counts`), Open questions (`open_text`) and
+  Inferred from the questionnaire (records without a rule). **Confirm this questionnaire** confirms all its pending
+  records in one request (`POST /activities/{id}/confirm`); single questions can still be opened, edited or excluded.
+- Data: a **Questionnaires / 問卷** tab (count = questionnaires) shows the same cards. The Observations tab no longer
+  lists questionnaire questions; it keeps field notes, descriptions and transcripts.
+- Pagination counts only the records outside the cards.
+
+## From an uploaded file to its SROI data (2026-12-04)
+
+- In uploaded-file and worksheet details, the **SROI data →** link and every related-record title open SROI data
+  showing only that file's (or worksheet's) related records (`uploadedFileUsage`), all statuses included, with a banner
+  “只顯示與「…」相關的 N 筆紀錄” and **Show all records**. A record title also selects its tab (questionnaire records:
+  Questionnaires, with the card opened), switches to the table view on the page holding it, highlights the row
+  and scrolls to it. Non-questionnaire Impact records still open their details.
+  The filter ends on Show all, choosing a category from Overview, or leaving the SROI data page.
+- SROI data and review lists put pending-review records first, then confirmed, then excluded; the chosen sort order
+  applies within each group. Questionnaire cards with pending records come first.
+
+## Find and replace (2026-12-05)
+
+SROI data and Review have a **Find & replace / 尋找與取代** button (`find_replace.py`).
+`POST /api/activities/{id}/replace` with `find` (1–200 chars), `replace` (≤500) and optional `match_case` (default
+false) returns every match as `{key: "<record_id>:<field>", record_id, title, category, status, field, before, after}`
+(≤2,000). Only record titles and string fields are searched; numbers, `activity_date` and stored codes
+(`data_nature`, `personnel_type`, `contribution_stage`, `currency`, `attendance_status`) are not. Excluded and
+integrated records are skipped. Adding `keys` (the ticked matches) and `confirmed: true` replaces only those, in one
+transaction; a key that no longer matches (text changed since the preview) rejects the whole request with 409.
+Changed records return to pending review and each gets a `replaced` change-history event with before/after values.
+The dialog prefills the current search text, highlights matches, shows the result per match and lets the person untick any.
+
+## Observation note (2026-12-05)
+
+The activity header has **Write a note / 記錄觀察**: a small document editor (no other fields) for what no uploaded
+file records. Photos sit in the text where they belong: paste (Ctrl+V), drag, **Insert photo** from the computer, or
+pick an uploaded photo. New images (JPG/PNG/WebP, ≤12 MB) stay in the browser until Save, then upload as purpose
+`photo` without automatic description; cancelling uploads nothing. Pasted text is inserted as plain text.
+There is no rich formatting (no bold, sizes or colours: AI tidy-up, clues and Impact citations read plain text only).
+Lists work like a word processor: **條列** / **編號** (or typing 「- 」/「* 」 or 「1. 」 at a line start) make the
+browser's own bulleted / numbered list, Enter adds an item and Enter on an empty item ends it. They are saved as
+plain-text 「• 」 / 「1. 」 lines and shown as lists again in the editor, drafts, details and review. **重點** puts 【重點】 at the start of the line
+(again to remove it); such lines are highlighted in the note details and the review view, and AI tidy-up keeps
+【重點】 and list markers, tidying each list item on its own. Ctrl/⌘+S saves.
+**Drafts**: the editor content, including not-yet-uploaded photos, is kept in this browser's IndexedDB
+(`fieldnote-notes`, one draft per activity) shortly after every change. Opening the editor again restores it with
+「已還原 … 未存的草稿」 and **捨棄草稿**. An open AI review is part of the draft (suggestions, edits to them,
+rejections, 〔待補〕 questions and the original), so reopening returns to the same review; accepted notes keep their
+`original_text`. A pending change is written at once when the editor closes or the page is left. Saving the note
+removes the draft; cancelling keeps it. Drafts never reach the
+server; on a shared computer they stay in that browser until saved or discarded.
+The record keeps `source.doc` (`[{text}|{photo: file_id}]` in order, shown with photos in place in the note details)
+and `content_description` as plain text with 〔照片：<file name>〕 at each photo position; every photo is linked as evidence.
+For **AI 整理** the note is split into paragraphs at blank lines (a photo also ends a paragraph); only the paragraph
+texts are sent (never the images), and photos stay where they are.
+After saving, every photo in the note that has no description yet is described automatically (`POST /files/{id}/process`
+with `context`: the nearest text block before and after it, ≤1,500 characters, identity names masked). The model uses
+that text only when it fits the image and never takes facts from it that the photo does not show; otherwise it ignores
+it. `photo_extraction.context_match` (`none | matches | partly | unrelated`) and `context` are stored and shown in
+the photo editor (「已參考筆記中照片前後的文字來解讀」 / 「…只有部分符合」 / 「…對不上，已忽略」). Photos that already
+have a description are not changed. Saving creates one `observations` record, confirmed straight away (no review step), (`content_description`
+= the text, title 「觀察：<first line>」, source `{kind: "manual", label: "人工紀錄"}`) and links the photos as evidence
+(`POST /records/{id}/evidence`). It can be cited when writing Impact like any observation; it never enters the report directly.
+
+Note tidy-up and clues (`notes.py`):
+- **AI 整理** (`POST /api/activities/{id}/note-polish {paragraphs}` → `{rewrites: [{index, text}], gaps}`) rewrites
+  each paragraph on its own (no merging or splitting; unchanged, repeated or out-of-range rewrites are dropped) into complete sentences with
+  no facts added (counts, times, names, quotes, reactions, outcomes); activity name/date/location only complete
+  sentences the note already implies. Missing information becomes 〔待補：…〕 in the text and in `gaps` (≤10).
+  Questionnaire identity names and contact details are replaced by numbered placeholders ⟦n⟧ before the call and
+  restored after. Nothing is stored; the run is logged like other AI runs. The dialog then asks 「我這樣理解有對嗎？」
+  and shows the note as a document with suggested edits: each rewritten paragraph sits in place with a light blue
+  highlight and can be edited directly; hovering it offers **看原文** (original shown struck through above) and
+  **拒絕** / **改用建議**. Unchanged paragraphs and photos appear as written. A bottom bar 「✦ AI 整理建議・N 處」 has
+  **拒絕** (back to the original in the editor) and **✓ 接受** (the chosen versions go back into the editor to keep
+  writing; the note keeps `original_text` / `ai_polished`). Saving with 〔待補〕 left asks first.
+  The model may not finish an unfinished sentence with its own ending or inference; it keeps the sentence or adds
+  〔待補：…〕.
+- The note record keeps `source.note: true`, and `original_text` / `ai_polished` when tidied. It is confirmed on save.
+- Then `POST /api/records/{id}/clues` extracts clues from the confirmed note with the same model, rules and
+  verification as files. They are stored with the note's record id in `clues.file_id` (revision 0) and count only
+  while the note is confirmed and unchanged since extraction (`created_at ≥ record.updated_at`). They feed data
+  conflicts and are listed in the note's details (adopt / view / extract again). Adopted records reference the
+  note as `source.note_id` (also inside `clue_links`), never as `file_id`, and get no file evidence link.

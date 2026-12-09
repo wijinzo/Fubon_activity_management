@@ -326,10 +326,26 @@ def verify(items, parts):
 
 
 def current(db, activity_id):
-    """Clues of confirmed preparations at their current revision (the ones that count)."""
+    """Clues of confirmed preparations at their current revision (the ones that count), and clues of confirmed
+    observation notes (file_id holds the note's record id) extracted since the note last changed."""
+    notes = ("OR EXISTS (SELECT 1 FROM records r WHERE r.id=c.file_id AND r.review_status='confirmed' AND c.created_at>=r.updated_at)"
+             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='records'").fetchone() else "")
     return [dict(row) for row in db.execute(
-        "SELECT c.* FROM clues c JOIN file_preparations p ON p.file_id=c.file_id AND p.revision=c.revision "
-        "AND p.review_status='confirmed' WHERE c.activity_id=? ORDER BY c.rowid", (activity_id,))]
+        "SELECT c.* FROM clues c WHERE c.activity_id=? AND ("
+        "EXISTS (SELECT 1 FROM file_preparations p WHERE p.file_id=c.file_id AND p.revision=c.revision AND p.review_status='confirmed') "
+        f"{notes}) ORDER BY c.rowid", (activity_id,))]
+
+
+def is_note_ref(file_id):
+    return str(file_id or "").startswith("rec_")
+
+
+def source_ref(item):
+    """A clue's source for a record: notes are referenced as note_id, never as an uploaded file."""
+    item = dict(item)
+    if is_note_ref(item.get("file_id")):
+        item["note_id"] = item.pop("file_id")
+    return item
 
 
 def with_adoptions(db, items, activity_id):
@@ -397,6 +413,57 @@ def extract(api, file_id):
                          "unverified": sum(not c['verified'] for c in kept),
                          "clues": [f"{c['type']}: {c['value_text'] or c['value']}" for c in kept][:50]}, entity="file", label=file["name"])
         return {"activity": api.get_activity(db, file["activity_id"]), "found": len(content.get("clues") or []), "kept": len(kept)}
+
+
+def extract_note(api, record_id):
+    """Clues from a confirmed manual observation note (notes.py). Same model, rules and verification as files."""
+    import notes
+    with api.connect() as db:
+        row = db.execute("SELECT * FROM records WHERE id=?", (record_id,)).fetchone()
+        if not row:
+            raise AIError("err.record_not_found", 404)
+        record = api.unpack(row)
+        if not notes.is_note(record):
+            raise AIError("clues.err.not_supported")
+        if record["review_status"] != "confirmed":
+            raise AIError("clues.err.not_confirmed")
+        activity = api.get_activity(db, record["activity_id"])
+        names, _ = impact_ai.identity_names(db, api, activity)
+        updated = record["updated_at"]
+        label = "觀察筆記"
+        parts = segments(label, "note", {"text": record["fields"].get("content_description") or ""})
+    if not parts:
+        raise AIError("clues.err.empty")
+    masker = impact_ai.Masker(names)
+    masked = [(masker.mask(text), loc, start, end) for text, loc, start, end in parts]
+    user = "\n".join(f"[{i}] {text}" for i, (text, _, _, _) in enumerate(masked))
+    messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
+    content, usage, model = impact_ai.call_model(messages, SCHEMA, timeout=90)
+    kept = verify(content.get("clues"), masked)
+    with api.connect() as db:
+        now_row = db.execute("SELECT review_status, updated_at FROM records WHERE id=?", (record_id,)).fetchone()
+        if not now_row or now_row["review_status"] != "confirmed" or now_row["updated_at"] != updated:
+            raise api.RequestError("prep.err.changed", 409)
+        previous = {clue_key(dict(r)): dict(r) for r in db.execute("SELECT * FROM clues WHERE file_id=?", (record_id,))}
+        db.execute("DELETE FROM clues WHERE file_id=?", (record_id,))
+        inserted = set()
+        for item in kept:
+            text, location, start, end = parts[item["segment"]]
+            key = clue_key({**item, "quote": str(item["quote"]).strip()[:120], "location": location})
+            if key in inserted:
+                continue
+            inserted.add(key)
+            old = previous.get(key, {})
+            db.execute(f"INSERT INTO clues ({','.join(COLUMNS)}) VALUES ({','.join('?' * len(COLUMNS))})",
+                       (old.get("id") or "clu_" + uuid.uuid4().hex[:12], record["activity_id"], record_id, 0, item["type"], item["measure"],
+                        item["value"], item["value_text"], int(bool(item.get("approx"))), str(item["quote"]).strip()[:120],
+                        str(item.get("note") or "").strip()[:200], location, start, end, old.get("record_id"), api.now(),
+                        item["span"][:60], item["verified"], item["check_reason"]))
+        impact_ai.log_run(db, api, record["activity_id"], "clues", label, model, messages, content, usage, [])
+        api.record_event(db, record["activity_id"], record_id, "clues_extracted", {"found": len(content.get("clues") or []), "kept": len(kept),
+                         "unverified": sum(not c["verified"] for c in kept),
+                         "clues": [f"{c['type']}: {c['value_text'] or c['value']}" for c in kept][:50]}, label=record["title"])
+        return {"activity": api.get_activity(db, record["activity_id"]), "found": len(content.get("clues") or []), "kept": len(kept)}
 
 
 MEASURE_GROUPS = {"attendance": "出席者", "online": "線上參與者", "registration": "報名者"}
@@ -555,17 +622,18 @@ def adopt(api, clue_id, body, preview_only=False):
             fields = {c['field']: c['after'] for c in preview['changes']}
             if preview['target'] == 'new':
                 rid = api.add_record(db, aid, {'category': preview['category'], 'title': preview['title'], 'fields': fields,
-                    'source': {'kind': 'clue', 'file_id': source['file_id'], 'clue_id': clue_id, 'label': source['location'], 'quote': source['quote'], 'clue_links': [source]}})
+                    'source': source_ref({'kind': 'clue', 'file_id': source['file_id'], 'clue_id': clue_id, 'label': source['location'], 'quote': source['quote'], 'clue_links': [source_ref(source)]})})
             else:
                 rid = preview['target_id']
                 row = db.execute('SELECT * FROM records WHERE id=?', (rid,)).fetchone()
                 old = api.unpack(row); linked_source = dict(old['source'])
-                linked_source['clue_links'] = [*linked_source.get('clue_links', []), source]
+                linked_source['clue_links'] = [*linked_source.get('clue_links', []), source_ref(source)]
                 combined = {**old['fields'], **fields}
                 api.validate_record({**old, 'fields': combined, 'source': linked_source}, api.activity_fields(db, aid))
                 db.execute("UPDATE records SET fields_json=?,source_json=?,review_status='pending_review',updated_at=? WHERE id=?", (json.dumps(combined, ensure_ascii=False), json.dumps(linked_source, ensure_ascii=False), api.now(), rid))
                 api.record_event(db, aid, rid, 'edited' if fields else 'evidence_updated', {'changes': preview['changes'], 'source': source}, label=old['title'])
-            db.execute('INSERT OR IGNORE INTO evidence_links VALUES (?,?)', (rid, source['file_id']))
+            if not is_note_ref(source['file_id']):
+                db.execute('INSERT OR IGNORE INTO evidence_links VALUES (?,?)', (rid, source['file_id']))
             db.execute('UPDATE clues SET record_id=? WHERE id=?', (rid, clue_id))
         return api.get_activity(db, aid)
 
@@ -591,11 +659,12 @@ def to_record(api, clue_id):
             "category": "outputs",
             "title": record_title(clue),
             "fields": {"participant_group": MEASURE_GROUPS[clue["measure"]], "participant_count": int(value) if value == int(value) else value,
-                       "notes": f"來自{file['name'] if file else '來源'}：「{clue['quote']}」" + ("（約略人數）" if clue["approx"] else "")},
-            "source": {"kind": "clue", "file_id": clue["file_id"], "file_name": file["name"] if file else "", "label": clue["location"],
-                       "clue_id": clue_id, "quote": clue["quote"], 'clue_links': [{**{k: clue[k] for k in ('file_id', 'revision', 'quote', 'location', 'start', 'end', 'type', 'measure', 'value', 'value_text', 'span', 'verified', 'check_reason')}, 'clue_id': clue_id}]}})
+                       "notes": f"來自{file['name'] if file else '觀察筆記' if is_note_ref(clue['file_id']) else '來源'}：「{clue['quote']}」" + ("（約略人數）" if clue["approx"] else "")},
+            "source": source_ref({"kind": "clue", "file_id": clue["file_id"], "file_name": file["name"] if file else "", "label": clue["location"],
+                       "clue_id": clue_id, "quote": clue["quote"], 'clue_links': [source_ref({**{k: clue[k] for k in ('file_id', 'revision', 'quote', 'location', 'start', 'end', 'type', 'measure', 'value', 'value_text', 'span', 'verified', 'check_reason')}, 'clue_id': clue_id})]})})
         db.execute("UPDATE clues SET record_id=? WHERE id=?", (record_id, clue_id))
-        db.execute("INSERT OR IGNORE INTO evidence_links VALUES (?,?)", (record_id, clue["file_id"]))
+        if not is_note_ref(clue["file_id"]):
+            db.execute("INSERT OR IGNORE INTO evidence_links VALUES (?,?)", (record_id, clue["file_id"]))
         return api.get_activity(db, clue["activity_id"])
 
 

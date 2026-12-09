@@ -90,7 +90,10 @@ class ExtendedFormatTests(unittest.TestCase):
 
     def test_heic_photo_uses_converted_png_for_ai(self):
         file=self.upload('synthetic.heic',b'original','photo')
-        with mock.patch('env_config.enabled',return_value=True),mock.patch.object(file_formats,'image_content',return_value=(b'png','image/png')),mock.patch.object(impact_ai,'call_model',return_value=({'description':'合成照片','visible_text':'','limitations':''},{},'fake')) as model:
+        content={'description':'合成照片','visible_text':'','readable_text':'','limitations':'',
+                 'people':{'visible_count':None,'whole_group_visible':False,'missing':'many','reasons':['unclear']},
+                 'context_match':'none'}
+        with mock.patch('env_config.enabled',return_value=True),mock.patch.object(file_formats,'image_content',return_value=(b'png','image/png')),mock.patch.object(impact_ai,'call_model',return_value=(content,{},'fake')) as model:
             result=self.call(f"/api/files/{file['id']}/process",'POST',{'revision':1,'consent':True})
         self.assertTrue(result['status'].startswith('200'),result)
         self.assertIn('data:image/png;base64,',str(model.call_args))

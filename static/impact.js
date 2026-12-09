@@ -123,7 +123,7 @@ evidenceDetail=function(file){
   const byCategory=Object.keys(definitions).map(c=>[c,imported.filter(r=>r.category===c).length]).filter(([,n])=>n);
   const preview=['png','jpg','jpeg','webp','heic','heif'].includes(ext)?`<img class="evidence-preview" src="${url}" alt="${esc(file.name)}">`:['mp4','mov'].includes(ext)?`<video class="evidence-preview" src="${url}" controls></video>`:['mp3','wav','m4a'].includes(ext)?`<audio src="${url}" controls></audio>`:'';
   const info=[[t('imp.detail.file_type'),label(file.kind)],[t('imp.detail.purpose'),purpose?purposeLabel(purpose):t('imp.detail.purpose_unspecified')],[t('imp.detail.size'),`${(file.size/1024).toFixed(1)} KB`],[t('imp.detail.uploaded'),fmtDateTime(file.created_at)],[t('imp.detail.imported_records'),byCategory.length?byCategory.map(([c,n])=>`${label(c)} ${n}`).join(' · '):t('common.none')],[t('imp.detail.linked_records'),String(records.length-imported.length)]];
-  openModal(file.name,`<div class="drawer-status">${preparationStatus(file)}<span>${esc(purpose?purposeLabel(purpose):label(file.kind))}</span></div>${sourceBar({file,name:file.name,meta:`${esc(purpose?purposeLabel(purpose):label(file.kind))} · ${(file.size/1024).toFixed(1)} KB`,workbook:true})}<div class="drawer-actions">${(file.worksheets||[]).filter(s=>!s.deleted_at).length>1?'':`<button class="btn small" data-impact="prepare" data-id="${file.id}">${p?t('imp.detail.edit_prepared'):t('imp.detail.add_prepared')}</button>`}<button class="btn small danger-text" data-impact="delete-file" data-id="${file.id}">${icon('trash')} ${t('common.delete')}</button></div>${preview?`<section class="drawer-section"><h3>${t('imp.detail.preview')}</h3>${preview}</section>`:''}<section class="drawer-section"><h3>${t((file.worksheets||[]).filter(s=>!s.deleted_at).length>1?'worksheet.source_details':'imp.detail.file_details')}</h3><dl class="info-grid">${info.map(([k,v])=>`<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></section><section class="drawer-section"><h3>${t('imp.detail.preparation')}</h3>${p?`<dl class="info-grid"><div><dt>${t('imp.detail.review_status')}</dt><dd>${badge(p.review_status)}</dd></div><div><dt>${t('imp.detail.processing')}</dt><dd>${esc(processingLabel(p.processing_status))}</dd></div><div><dt>${t('imp.detail.revision')}</dt><dd>${p.revision}</dd></div><div><dt>${t('imp.detail.updated')}</dt><dd>${esc(fmtDateTime(p.updated_at))}</dd></div>${p.attendance_summary&&p.payload.attendance_rows.length?`<div><dt>${t('imp.detail.attendance_rows')}</dt><dd>${t('imp.detail.attendance_summary',{present:p.attendance_summary.present,absent:p.attendance_summary.absent,review:p.attendance_summary.needs_review})}</dd></div>`:''}</dl>`:`<p class="muted">${purpose==='survey'?t('imp.detail.survey_note'):t('imp.detail.no_prepared')}</p>`}<p class="helper" data-note="extraction">${t('imp.detail.extraction_note')}</p></section><section class="drawer-section"><h3>${t('imp.detail.processing_details')}</h3>${file.warning?`<p class="upload-notice">${esc(file.warning)}</p>`:`<p class="muted">${t('imp.detail.no_warnings')}</p>`}</section>${statisticsSection(file)}<section class="drawer-section">${relatedRecordsHeading(`<button class="btn small" data-work="describe" data-id="${file.id}">${t('imp.detail.add_description')}</button>`)}${records.map(r=>`<div class="evidence-record"><button class="cell-link" data-work="detail" data-id="${r.id}">${esc(r.title)}</button>${badge(r.review_status)}<small>${esc(label(r.category))}${r.source.file_id===file.id?` · ${t('imp.detail.imported_here')}`:` · ${t('imp.detail.linked_evidence')}`}</small></div>`).join('')||`<p class="muted">${t('imp.detail.no_related')}</p>`}</section>`);
+  openModal(file.name,`<div class="drawer-status">${preparationStatus(file)}<span>${esc(purpose?purposeLabel(purpose):label(file.kind))}</span></div>${sourceBar({file,name:file.name,meta:`${esc(purpose?purposeLabel(purpose):label(file.kind))} · ${(file.size/1024).toFixed(1)} KB`,workbook:true})}<div class="drawer-actions">${(file.worksheets||[]).filter(s=>!s.deleted_at).length>1?'':`<button class="btn small" data-impact="prepare" data-id="${file.id}">${p?t('imp.detail.edit_prepared'):t('imp.detail.add_prepared')}</button>`}<button class="btn small danger-text" data-impact="delete-file" data-id="${file.id}">${icon('trash')} ${t('common.delete')}</button></div>${preview?`<section class="drawer-section"><h3>${t('imp.detail.preview')}</h3>${preview}</section>`:''}<section class="drawer-section"><h3>${t((file.worksheets||[]).filter(s=>!s.deleted_at).length>1?'worksheet.source_details':'imp.detail.file_details')}</h3><dl class="info-grid">${info.map(([k,v])=>`<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></section><section class="drawer-section"><h3>${t('imp.detail.preparation')}</h3>${p?`<dl class="info-grid"><div><dt>${t('imp.detail.review_status')}</dt><dd>${badge(p.review_status)}</dd></div><div><dt>${t('imp.detail.processing')}</dt><dd>${esc(processingLabel(p.processing_status))}</dd></div><div><dt>${t('imp.detail.revision')}</dt><dd>${p.revision}</dd></div><div><dt>${t('imp.detail.updated')}</dt><dd>${esc(fmtDateTime(p.updated_at))}</dd></div>${p.attendance_summary&&p.payload.attendance_rows.length?`<div><dt>${t('imp.detail.attendance_rows')}</dt><dd>${t('imp.detail.attendance_summary',{present:p.attendance_summary.present,absent:p.attendance_summary.absent,review:p.attendance_summary.needs_review})}</dd></div>`:''}</dl>`:`<p class="muted">${purpose==='survey'?t('imp.detail.survey_note'):t('imp.detail.no_prepared')}</p>`}<p class="helper" data-note="extraction">${t('imp.detail.extraction_note')}</p></section><section class="drawer-section"><h3>${t('imp.detail.processing_details')}</h3>${file.warning?`<p class="upload-notice">${esc(file.warning)}</p>`:`<p class="muted">${t('imp.detail.no_warnings')}</p>`}</section>${statisticsSection(file)}<section class="drawer-section">${relatedRecordsHeading(`<button class="btn small" data-work="describe" data-id="${file.id}">${t('imp.detail.add_description')}</button>`,file)}${records.map(r=>`<div class="evidence-record"><button class="cell-link" data-work="related-records" data-target="${r.id}" data-file="${file.id}">${esc(r.title)}</button>${badge(r.review_status)}<small>${esc(label(r.category))}${r.source.file_id===file.id?` · ${t('imp.detail.imported_here')}`:` · ${t('imp.detail.linked_evidence')}`}</small></div>`).join('')||`<p class="muted">${t('imp.detail.no_related')}</p>`}</section>`);
   const surveyState=questionnaireFileState(file);
   if(surveyState&&surveyState.state!=='setup'){
     const section=`<section class="drawer-section survey-file-issues"><h3>${t(surveyState.issues.length?'survey_status.check_heading':'survey_status.imported')}</h3><p class="helper">${t('survey_status.separate')}</p>${surveyState.issues.map(issue=>`<div class="evidence-record"><p>${esc(issue.message)}</p>${issue.sheet?`<button type="button" class="btn small" data-work="raw-jump" data-id="${file.id}" data-sheet="${esc(issue.sheet)}" data-column="${issue.column}">${t('survey_status.view',{sheet:esc(issue.sheet)})}</button>`:''}</div>`).join('')}</section>`;
@@ -139,7 +139,7 @@ async function confirmFileDeletion(id){
 
 function sourcePreview(file){
   const ext=file.name.split('.').pop().toLowerCase(),url=`/api/files/${file.id}/content`;
-  if(['png','jpg','jpeg','webp','heic','heif'].includes(ext))return `<img class="evidence-preview" src="${url}" alt="${esc(file.name)}">`;
+  if(['png','jpg','jpeg','webp','heic','heif'].includes(ext))return `<div class="preview-frame" data-loading="${esc(t('imp.prep.preview_loading'))}"><img class="evidence-preview" src="${url}" alt="${esc(file.name)}"></div>`;
   if(['mp3','wav','m4a'].includes(ext))return `<audio controls src="${url}" aria-label="${esc(file.name)}"></audio>`;
   return `<p class="helper">${t('imp.prep.open_original_hint')}</p>`;
 }
@@ -384,7 +384,20 @@ function deskRefresh(editor){
   const count=$('#desk-check-count'),n=checks.filter(c=>c.messages.length).length;if(count){count.hidden=!n;count.textContent=t('ai.view.to_check',{n});}
   paintImpactSaveState();deskPaintActions(editor);
 }
-function deskDirty(editor){editor.dirty=true;paintImpactSaveState();deskPaintActions(editor);}
+function deskDirty(editor){editor.dirty=true;paintImpactSaveState();deskPaintActions(editor);deskDraftSchedule(editor);}
+// Writing-desk drafts: an edited Impact (or a new one) is kept in this browser until it is saved, so leaving the desk,
+// reloading or closing the tab never loses it; opening the same Impact again offers it back.
+const DESK_DRAFT='fieldnote-desk:';
+let deskDraftTimer=null;
+const deskDraftKey=(aid,id)=>`${DESK_DRAFT}${aid}:${id||'new'}`;
+function deskDraftWrite(editor){
+  clearTimeout(deskDraftTimer);deskDraftTimer=null;if(!editor?.dirty)return;
+  try{localStorage.setItem(deskDraftKey(editor.activityId,editor.id),JSON.stringify({saved_at:new Date().toISOString(),version:editor.version,
+    title:editor.title,fields:editor.fields,selected:[...editor.selected]}));}catch(_){}
+}
+function deskDraftSchedule(editor){clearTimeout(deskDraftTimer);deskDraftTimer=setTimeout(()=>deskDraftWrite(editor),500);}
+function deskDraftRemove(aid,id){try{localStorage.removeItem(deskDraftKey(aid,id));}catch(_){}}
+window.addEventListener('pagehide',()=>{if(deskDraftTimer)deskDraftWrite(activeImpactEditor());});
 function deskInsertSource(editor,key){
   const source=editor.selected.get(key)||editor.sources.find(s=>s.key===key);if(!source)return;
   if(!editor.selected.has(key))editor.selected.set(key,source);
@@ -435,10 +448,17 @@ function impactEditorPanel(editor){
 }
 async function openImpact(record=null,{push=true}={}){
   const existing=activeImpactEditor();
-  if(existing?.dirty&&!confirm(t('imp.confirm_discard')))return;
+  if(existing?.dirty)deskDraftWrite(existing);
   const result=await api(`/activities/${activity.id}/impact-sources`);
-  const editor={id:record?.id||null,version:record?.draft_version||0,title:record?.title||'',fields:{...record?.fields},sources:result.sources,selected:new Map((record?.citations||[]).map(c=>[c.key,c])),dirty:false,showPending:false,query:'',toggled:new Set(),treeKeys:new Map()};
+  const editor={activityId:activity.id,id:record?.id||null,version:record?.draft_version||0,title:record?.title||'',fields:{...record?.fields},sources:result.sources,selected:new Map((record?.citations||[]).map(c=>[c.key,c])),dirty:false,showPending:false,query:'',toggled:new Set(),treeKeys:new Map()};
   if(editor.id)markImpactSeen(editor.id);
+  let draft=null;try{draft=JSON.parse(localStorage.getItem(deskDraftKey(activity.id,editor.id))||'null');}catch(_){}
+  if(draft){
+    // A draft made on an older version of a saved Impact is out of date: it is dropped rather than overwrite newer text.
+    if(draft.version===editor.version&&confirm(t('desk.draft_restore',{time:new Date(draft.saved_at).toLocaleString()}))){
+      editor.title=String(draft.title||'');editor.fields={...editor.fields,...draft.fields};editor.selected=new Map(draft.selected||[]);editor.dirty=true;
+    }else deskDraftRemove(activity.id,editor.id);
+  }
   impactEditors.set(activity.id,editor);impactPushNext=push;renderWorkspace();impactPushNext=false;$('#impact-title')?.focus();
 }
 function syncImpactSelection(){const editor=activeImpactEditor();if(editor)deskRefresh(editor);}
@@ -448,7 +468,7 @@ async function saveImpact(){
   setButtonBusy(button,true);$('#impact-error').textContent='';
   try{
     const result=await api(editor.id?`/records/${editor.id}/impact-draft`:`/activities/${activity.id}/impact-drafts`,editor.id?'PATCH':'POST',{title:editor.title,fields:editor.fields,version:editor.version,selected_sources:[...editor.selected.values()].map(s=>({key:s.key,fingerprint:s.fingerprint}))});
-    activity=result.activity;const saved=activity.records.find(r=>r.id===result.record_id);editor.id=saved.id;editor.version=saved.draft_version;editor.fields={...saved.fields};editor.selected=new Map(saved.citations.map(c=>[c.key,c]));editor.dirty=false;renderWorkspace();toast(t('imp.toast_saved'));
+    activity=result.activity;const saved=activity.records.find(r=>r.id===result.record_id);deskDraftRemove(activity.id,editor.id);deskDraftRemove(activity.id,saved.id);editor.id=saved.id;editor.version=saved.draft_version;editor.fields={...saved.fields};editor.selected=new Map(saved.citations.map(c=>[c.key,c]));editor.dirty=false;renderWorkspace();toast(t('imp.toast_saved'));
   }catch(error){$('#impact-error').textContent=error.message;}finally{editor.saving=false;if(button.isConnected)setButtonBusy(button,false);}
 }
 const originalRenderWorkspace=renderWorkspace;
@@ -488,7 +508,7 @@ function syncImpactRoute(){
       if(impactOpening)return false;
       const record=target.key==='new'?null:activity.records.find(r=>r.id===target.key&&r.category==='impact');
       if(target.key!=='new'&&!record){history.replaceState(null,'',impactListHash());toast(t('imp.draft_missing'));return true;}
-      if(editor)impactEditors.delete(activity.id);
+      if(editor){if(editor.dirty)deskDraftWrite(editor);impactEditors.delete(activity.id);}
       impactOpening=true;
       openImpact(record,{push:false}).catch(error=>toast(error.message)).finally(()=>{impactOpening=false;});
       return false;
@@ -509,7 +529,7 @@ window.addEventListener('hashchange',()=>{
   if(editor){
     const target=impactHashTarget(),same=target&&target.activityId===activity.id&&target.key===impactEditorKey(editor);
     if(!same){
-      if(editor.dirty&&!confirm(t('imp.confirm_discard'))){history.pushState(null,'',impactDeskHash(editor));return;}
+      if(editor.dirty){deskDraftWrite(editor);toast(t('desk.draft_kept'));}
       impactEditors.delete(activity.id);
     }
   }
@@ -570,7 +590,7 @@ document.addEventListener('click',async e=>{
 const baseOpenModalImpact=openModal;
 openModal=function(title,content){modal.classList.remove('preparation-dialog');preparationDirty=false;baseOpenModalImpact(title,content);};
 modal.addEventListener('cancel',e=>{if(modal.classList.contains('preparation-dialog')&&preparationDirty&&!confirm(t('imp.prep.confirm_discard')))e.preventDefault();else preparationDirty=false;});
-window.addEventListener('beforeunload',e=>{if(preparationDirty||[...impactEditors.values()].some(editor=>editor.dirty)){e.preventDefault();e.returnValue='';}});
+window.addEventListener('beforeunload',e=>{if(preparationDirty){e.preventDefault();e.returnValue='';}});
 // ---- AI-assisted drafting (step 4) and integration into final impacts (step 5). Server side: impact_ai.py.
 // Nothing is sent before a preview is confirmed. The browser only learns activity.ai_enabled (a boolean).
 let aiTopicsCache=null,aiPending=null,aiCancel=false,aiPopoverAnchor=null,aiPreviewResult=null;
@@ -863,7 +883,7 @@ document.addEventListener('click',async e=>{
     if(action==='pick-all'||action==='pick-none'){for(const f of aiFlowFiles())for(const c of f.columns)action==='pick-all'?aiFlow.picked.add(c.id):aiFlow.picked.delete(c.id);renderWorkspace();}
     if(action==='send')await aiRun();
     if(action==='cancel'){aiCancel=true;button.disabled=true;button.textContent=t('ai.progress.stopping');}
-    if(action==='to-list'){modal.close();impactEditors.delete(activity.id);renderWorkspace();}
+    if(action==='to-list'){modal.close();const editor=activeImpactEditor();if(editor?.dirty)deskDraftWrite(editor);impactEditors.delete(activity.id);renderWorkspace();}
     if(action==='open-draft'){modal.close();const editor=activeImpactEditor();if(editor)editor.dirty=false;await openImpact(activity.records.find(r=>r.id===id));}
     if(action==='integrate-pick')aiIntegratePicker();
     if(action==='integrate')await aiIntegrate();
@@ -933,6 +953,7 @@ document.addEventListener('click',async e=>{
 });
 
 function showClueSource(source){
+  if(String(source.file_id||'').startsWith('rec_')){const note=activity.records.find(r=>r.id===source.file_id);if(note){detailDrawer(note);return;}}
   const file=activity.files.find(f=>f.id===source.file_id),stale=!file||file.preparation?.revision!==source.revision||file.preparation?.review_status!=='confirmed';
   const audio=file&&/\.(mp3|wav|m4a)$/i.test(file.name)?`<audio controls preload="metadata" src="/api/files/${file.id}/content${Number.isFinite(source.start)?`#t=${source.start}${Number.isFinite(source.end)?','+source.end:''}`:''}"></audio>`:'';
   openModal(t('clue.view_source'),`${sourceBar({file,name:file?.name||source.location,meta:esc(source.location||'')})}${audio}<blockquote class="source-quote">${esc(source.quote)}</blockquote>${stale?`<p class="audio-next-note">${t('proposal.source_changed')}</p>`:''}${file?`<button type="button" class="btn" id="clue-open-preparation">${t('clue.open_preparation')}</button>`:''}`);

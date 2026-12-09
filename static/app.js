@@ -70,7 +70,79 @@ async function api(path, method='GET', body) {
 }
 function toast(text) { clearTimeout(toastTimer); $('#toast').textContent=text; $('#toast').hidden=false; toastTimer=setTimeout(()=>$('#toast').hidden=true,5500); }
 function badge(status) { const classes={pending_review:'amber',confirmed:'green',awaiting_adapter:'amber',needs_review:'amber',error:'red'};const text=label(status),cls=classes[status]||'';return `<span class="badge ${cls}">${text}</span>`; }
-function openModal(title,content) { $('#modal-content').innerHTML=`<div class="modal-head"><h2 id="modal-title">${esc(title)}</h2><button class="close-btn" data-action="close-modal" aria-label="${esc(t('common.close_dialog'))}">×</button></div>${content}`;if(!modal.open)modal.showModal(); }
+function openModal(title,content) { formDraftClose(); $('#modal-content').innerHTML=`<div class="modal-head"><h2 id="modal-title">${esc(title)}</h2><button class="close-btn" data-action="close-modal" aria-label="${esc(t('common.close_dialog'))}">×</button></div>${content}`;if(!modal.open)modal.showModal(); formDraftOpen(title); }
+// Unsaved typing in any dialog is kept in this browser and offered back when the same dialog opens again
+// (same activity, title and starting values). Only typed fields are kept (text, numbers, dates, text areas,
+// editable text): selects and checkboxes can trigger actions, so they are left alone. Restoring sends `input` events
+// so each editor picks the values up as if typed. Dialogs marked data-no-draft keep their own drafts.
+const FORM_DRAFT='fieldnote-form:',FORM_DRAFT_DAYS=14;
+const formDraft={key:null,base:null,title:'',timer:null,submitted:false,ready:false};
+function formDraftFields(){
+  return [...$('#modal-content').querySelectorAll('input,textarea,[contenteditable="true"]')].filter(el=>!el.closest('[data-no-draft]')&&!el.disabled&&!el.readOnly
+    &&(el.tagName!=='INPUT'||/^(text|number|date|email|url|tel|time|datetime-local|month|search)$/.test(el.type||'text')));
+}
+function formDraftSnapshot(){
+  const seen=new Map(),out={};
+  for(const el of formDraftFields()){
+    const id=`${el.tagName}|${el.id}|${el.name||''}|${Object.entries(el.dataset).map(([k,v])=>k+'='+v).join('&')}`;
+    const n=seen.get(id)||0;seen.set(id,n+1);out[id+'#'+n]=el.isContentEditable?el.innerHTML:el.value;
+  }
+  return out;
+}
+function formDraftHash(text){let h=5381;for(let i=0;i<text.length;i++)h=((h*33)^text.charCodeAt(i))>>>0;return h.toString(36);}
+function formDraftRead(key){try{return JSON.parse(localStorage.getItem(key)||'null');}catch(_){return null;}}
+function formDraftBaseline(){
+  if(formDraft.base||!modal.open)return;
+  const base=formDraftSnapshot();if(!Object.keys(base).length)return;
+  // The key ties a draft to this exact dialog: activity, title, the text it shows (file or record names) and starting values.
+  const shown=($('#modal-content').innerText||'').replace(/\s+/g,' ').slice(0,4000);
+  formDraft.base=base;formDraft.key=FORM_DRAFT+(typeof activity!=='undefined'&&activity?.id||'-')+':'+formDraftHash(formDraft.title+'\n'+shown+'\n'+JSON.stringify(base));
+  const saved=formDraftRead(formDraft.key);if(!saved?.values)return;
+  const bar=document.createElement('div');bar.className='form-draft-bar';bar.dataset.noDraft='';bar.setAttribute('role','status');
+  bar.innerHTML=`<span>${esc(t('draft.found',{time:new Date(saved.saved_at).toLocaleString()}))}</span><button type="button" class="btn small primary" data-draft="restore">${esc(t('draft.restore'))}</button><button type="button" class="btn small" data-draft="discard">${esc(t('draft.discard'))}</button>`;
+  $('#modal-content .modal-head')?.after(bar);
+}
+function formDraftRestore(values){
+  for(const [id,value] of Object.entries(values)){
+    const seen=new Map();
+    for(const el of formDraftFields()){
+      const base=`${el.tagName}|${el.id}|${el.name||''}|${Object.entries(el.dataset).map(([k,v])=>k+'='+v).join('&')}`;
+      const n=seen.get(base)||0;seen.set(base,n+1);
+      if(base+'#'+n!==id)continue;
+      if(el.isContentEditable)el.innerHTML=value;else el.value=value;
+      el.dispatchEvent(new Event('input',{bubbles:true}));break;
+    }
+  }
+}
+function formDraftWrite(){
+  clearTimeout(formDraft.timer);formDraft.timer=null;
+  if(!formDraft.key||!formDraft.base)return;
+  const now=formDraftSnapshot(),values={};
+  for(const [id,value] of Object.entries(now))if(value!==formDraft.base[id])values[id]=value;
+  try{Object.keys(values).length?localStorage.setItem(formDraft.key,JSON.stringify({saved_at:new Date().toISOString(),title:formDraft.title,values})):localStorage.removeItem(formDraft.key);}catch(_){}
+}
+function formDraftOpen(title){formDraft.title=String(title||'');formDraft.base=null;formDraft.key=null;formDraft.submitted=false;formDraft.ready=false;
+  setTimeout(()=>{formDraft.ready=true;formDraftBaseline();},250);}
+function formDraftClose(){
+  if(formDraft.timer)formDraftWrite();
+  // A successful submit closes the dialog without an error showing: its draft is done.
+  if(formDraft.key&&formDraft.submitted&&!$('#modal-content #form-error')?.textContent)try{localStorage.removeItem(formDraft.key);}catch(_){}
+  formDraft.key=null;formDraft.base=null;
+}
+modal.addEventListener('focusin',()=>{if(formDraft.ready)formDraftBaseline();});
+modal.addEventListener('pointerdown',()=>{if(formDraft.ready)formDraftBaseline();},true);
+modal.addEventListener('input',e=>{if(!e.isTrusted||e.target.closest('[data-no-draft]'))return;formDraftBaseline();clearTimeout(formDraft.timer);formDraft.timer=setTimeout(formDraftWrite,500);});
+modal.addEventListener('submit',()=>{formDraft.submitted=true;if(formDraft.timer)formDraftWrite();},true);
+modal.addEventListener('close',formDraftClose);
+modal.addEventListener('click',e=>{
+  const b=e.target.closest('[data-draft]');if(!b)return;
+  const saved=formDraftRead(formDraft.key);b.closest('.form-draft-bar').remove();
+  if(b.dataset.draft==='restore'&&saved?.values){formDraftRestore(saved.values);formDraftWrite();toast(t('draft.restored'));}
+  else{try{localStorage.removeItem(formDraft.key);}catch(_){}}
+});
+window.addEventListener('pagehide',()=>{if(formDraft.timer)formDraftWrite();});
+// Old drafts are dropped after two weeks.
+try{for(let i=localStorage.length-1;i>=0;i--){const key=localStorage.key(i);if(!key?.startsWith(FORM_DRAFT))continue;const d=formDraftRead(key);if(!d||Date.now()-Date.parse(d.saved_at)>FORM_DRAFT_DAYS*864e5)localStorage.removeItem(key);}}catch(_){}
 const actionsFooter = text => `<p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button class="btn" type="button" data-action="close-modal">${t('common.cancel')}</button><button class="btn primary" type="submit">${text}</button></div>`;
 const field = (key,value='',type='text',required=false) => `<div class="form-field"><label for="f-${esc(key)}">${label(key)}${required?' *':''}</label>${key==='data_nature'?`<select id="f-data_nature" name="data_nature">${['actual','planned','unclear'].map(v=>`<option value="${v}" ${v===(value||'actual')?'selected':''}>${t('label.'+v)}</option>`).join('')}</select>`:type==='long'?`<textarea id="f-${key}" name="${key}">${esc(value)}</textarea>`:`<input id="f-${key}" name="${key}" type="${type==='integer'||type==='number'?'number':type}" ${type==='integer'?'step="1" min="0"':type==='number'?'step="any" min="0"':''} ${required?'required':''} value="${esc(value)}" ${type==='text'?'maxlength="500"':''}>`}</div>`;
 function setButtonBusy(button,busy) { button.disabled=busy;button.classList.toggle('is-loading',busy);if(busy)button.setAttribute('aria-busy','true');else button.removeAttribute('aria-busy'); }
