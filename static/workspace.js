@@ -708,23 +708,59 @@ function noteBlocks(editor){
       if(child.nodeType===3){text+=child.nodeValue.replace(/ /g,' ');continue;}
       if(child.nodeType!==1)continue;
       if(child.matches('figure[data-photo]')){flush();blocks.push({photo:child.dataset.photo});continue;}
-      if(child.tagName==='BR'){text+='\n';continue;}
-      const block=/^(DIV|P|LI|H\d)$/.test(child.tagName);
+      if(child.tagName==='BR'){if(!(child===child.parentNode.lastChild&&child.parentNode!==editor&&text&&!text.endsWith('\n')))text+='\n';continue;}
+      const block=/^(DIV|P|LI|H\d|UL|OL)$/.test(child.tagName);
       if(block&&text&&!text.endsWith('\n'))text+='\n';
+      if(child.tagName==='LI'){
+        const list=child.parentNode,items=[...list.children].filter(n=>n.tagName==='LI');
+        text+=list.tagName==='OL'?`${(Number(list.getAttribute('start'))||1)+items.indexOf(child)}. `:'• ';
+      }
       walk(child);
       if(block&&!text.endsWith('\n'))text+='\n';
     }
   };
   walk(editor);flush();return blocks;
 }
-function noteBlocksHtml(blocks,photos){
-  return blocks.map(b=>b.photo?(photos.get(b.photo)?noteFigure(photos.get(b.photo)):''):b.text.split('\n').map(l=>`<div>${esc(l)||'<br>'}</div>`).join('')).join('')||'';
+// Plain-text note lines as HTML: 「• 」 lines become a bulleted list, 「1. 」 lines a numbered list, others one <div> each.
+function noteLinesHtml(text,line=esc){
+  const out=[];let list=null;
+  const close=()=>{if(list){out.push(`</${list}>`);list=null;}};
+  for(const raw of String(text||'').split('\n')){
+    const bullet=raw.match(/^• ?(.*)$/),number=raw.match(/^(\d+)\. (.*)$/);
+    const kind=bullet?'ul':number?'ol':null;
+    if(kind!==list){close();if(kind){out.push(kind==='ol'&&number[1]!=='1'?`<ol start="${Number(number[1])}">`:`<${kind}>`);list=kind;}}
+    if(kind)out.push(`<li>${line(bullet?bullet[1]:number[2])||'<br>'}</li>`);
+    else out.push(`<div>${line(raw)||'<br>'}</div>`);
+  }
+  close();return out.join('');
 }
+function noteBlocksHtml(blocks,photos){
+  return blocks.map(b=>b.photo?(photos.get(b.photo)?noteFigure(photos.get(b.photo)):''):noteLinesHtml(b.text)).join('')||'';
+}
+// Note text for display: lines starting with 【重點】 are highlighted; bullets stay as typed.
+const NOTE_KEY='【重點】';
+function noteTextHtml(text){
+  return `<div class="note-text">${noteLinesHtml(text,line=>line.startsWith(NOTE_KEY)?`<mark class="note-key">${esc(line)}</mark>`:esc(line))}</div>`;
+}
+// Unsaved note drafts stay in this browser (IndexedDB, one per activity) until the note is saved or discarded,
+// including pasted photos. Nothing is sent anywhere.
+const noteDraftStore=(()=>{
+  let db=null;
+  const open=()=>db||(db=new Promise((resolve,reject)=>{
+    if(!window.indexedDB)return reject(new Error('no indexedDB'));
+    const req=indexedDB.open('fieldnote-notes',1);
+    req.onupgradeneeded=()=>req.result.createObjectStore('drafts');
+    req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+  }));
+  const run=(mode,fn)=>open().then(d=>new Promise((resolve,reject)=>{const tx=d.transaction('drafts',mode),req=fn(tx.objectStore('drafts'));tx.oncomplete=()=>resolve(req?.result);tx.onerror=()=>reject(tx.error);}));
+  return {get:id=>run('readonly',st=>st.get(id)).catch(()=>null),put:(id,value)=>run('readwrite',st=>st.put(value,id)).catch(()=>{}),
+          remove:id=>run('readwrite',st=>st.delete(id)).catch(()=>{})};
+})();
 function quickNote(){
   const existing=activity.files.filter(f=>NOTE_IMAGE.test(f.name));
   const photos=new Map();let seq=0;  // key → {key,name,fileId?,file?,url?}
-  openModal(t('note.title'),`<form id="note-form" class="note-form"><div id="note-check" class="note-check" hidden><strong>${t('note.check_title')}</strong><p class="helper">${t('note.check_help')}</p><ul id="note-gaps" class="note-gaps"></ul></div>
-    <div class="note-toolbar" role="toolbar" aria-label="${esc(t('note.title'))}"><label class="btn small" for="note-upload">${icon('upload')} ${t('note.insert_photo')}</label><input id="note-upload" type="file" accept=".png,.jpg,.jpeg,.webp" multiple hidden>${existing.length?`<button type="button" class="btn small" id="note-pick">${t('note.pick_existing',{n:existing.length})}</button>`:''}<span class="muted note-tip">${t('note.paste_tip')}</span></div>
+  openModal(t('note.title'),`<form id="note-form" class="note-form" data-no-draft><div id="note-check" class="note-check" hidden><strong>${t('note.check_title')}</strong><p class="helper">${t('note.check_help')}</p><ul id="note-gaps" class="note-gaps"></ul></div>
+    <div id="note-draft" class="note-draft" role="status" hidden></div><div class="note-toolbar" role="toolbar" aria-label="${esc(t('note.title'))}"><label class="btn small" for="note-upload">${icon('upload')} ${t('note.insert_photo')}</label><input id="note-upload" type="file" accept=".png,.jpg,.jpeg,.webp" multiple hidden><button type="button" class="btn small" id="note-bullet" title="${esc(t('note.bullet_tip'))}">• ${t('note.bullet')}</button><button type="button" class="btn small" id="note-number" title="${esc(t('note.number_tip'))}">1. ${t('note.number')}</button><button type="button" class="btn small" id="note-key" title="${esc(t('note.key_tip'))}">⭐ ${t('note.key')}</button>${existing.length?`<button type="button" class="btn small" id="note-pick">${t('note.pick_existing',{n:existing.length})}</button>`:''}<span class="muted note-tip">${t('note.paste_tip')}</span></div>
     <div id="note-picker" class="note-picker" hidden><div class="note-grid">${existing.map(f=>`<button type="button" class="note-thumb" data-note-existing="${f.id}"><img src="/api/files/${f.id}/content" alt="" loading="lazy"><span>${esc(f.name)}</span></button>`).join('')}</div></div>
     <div id="note-editor" class="note-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="${esc(t('note.title'))}" data-placeholder="${esc(t('note.placeholder'))}"></div>
     <div id="note-review" class="note-review" hidden></div>
@@ -736,7 +772,7 @@ function quickNote(){
   const insertHtml=html=>{
     editor.focus();const sel=getSelection();
     if(range){sel.removeAllRanges();sel.addRange(range);}else{const r=document.createRange();r.selectNodeContents(editor);r.collapse(false);sel.removeAllRanges();sel.addRange(r);}
-    document.execCommand('insertHTML',false,html+'<div><br></div>');keep();
+    document.execCommand('insertHTML',false,html+'<div><br></div>');keep();saveDraft();
   };
   const addFiles=files=>{let html='';for(const file of files){
     if(!NOTE_IMAGE.test(file.name||'')&&!/^image\/(png|jpeg|webp)$/.test(file.type)){continue;}
@@ -757,38 +793,159 @@ function quickNote(){
   $('#note-pick')?.addEventListener('click',()=>{$('#note-picker').hidden=!$('#note-picker').hidden;});
   $('#note-picker').onclick=e=>{const b=e.target.closest('[data-note-existing]');if(!b)return;const f=existing.find(x=>x.id===b.dataset.noteExisting);
     const photo={key:'p'+(++seq),name:f.name,fileId:f.id};photos.set(photo.key,photo);insertHtml(noteFigure(photo));$('#note-picker').hidden=true;};
+  // Lists are the browser's own (Enter adds an item, Enter on an empty item ends the list, like a word processor).
+  // Typing 「- 」/「* 」 or 「1. 」 at the start of a line starts one. Saved as plain-text 「• 」/「1. 」 lines.
+  const BLOCK=/^(DIV|P|FIGURE|UL|OL)$/;
+  const normalize=()=>{
+    if(![...editor.childNodes].some(n=>!(n.nodeType===1&&BLOCK.test(n.tagName))))return;
+    const sel=getSelection(),r=sel.rangeCount?sel.getRangeAt(0):null,at=r&&editor.contains(r.startContainer)&&r.startContainer!==editor?[r.startContainer,r.startOffset]:null;
+    let run=[];
+    const flush=before=>{if(!run.length)return;const div=document.createElement('div');editor.insertBefore(div,before);run.forEach(n=>div.appendChild(n));if(!div.firstChild)div.appendChild(document.createElement('br'));run=[];};
+    for(const n of [...editor.childNodes]){
+      if(n.nodeType===1&&BLOCK.test(n.tagName)){flush(n);continue;}
+      if(n.nodeName==='BR'){flush(n);n.remove();continue;}
+      if(n.nodeType===3&&!n.data&&!run.length)continue;
+      run.push(n);
+    }
+    flush(null);
+    if(at){const c=document.createRange();c.setStart(at[0],Math.min(at[1],at[0].nodeType===3?at[0].length:at[0].childNodes.length));c.collapse(true);sel.removeAllRanges();sel.addRange(c);}
+  };
+  // The line holding the caret (a list item, or a direct <div> of the editor) and the text before the caret on it.
+  const lineStart=()=>{
+    normalize();
+    const sel=getSelection();if(!sel.rangeCount)return null;
+    const r=sel.getRangeAt(0);if(!editor.contains(r.startContainer)||r.startContainer===editor)return null;
+    let line=r.startContainer.nodeType===1?r.startContainer:r.startContainer.parentNode;
+    while(line&&line!==editor&&!(line.tagName==='LI'||(line.parentNode===editor&&/^(DIV|P)$/.test(line.tagName))))line=line.parentNode;
+    if(!line||line===editor)return null;
+    const before=document.createRange();before.setStart(line,0);before.setEnd(r.startContainer,r.startOffset);
+    return {before,text:before.toString(),line};
+  };
+  editor.addEventListener('input',e=>{
+    if(e.inputType!=='insertText'||e.data!==' ')return;
+    const info=lineStart();if(!info||info.line.tagName==='LI')return;
+    const kind=/^[-*•] $/.test(info.text)?'insertUnorderedList':/^1[.)] $/.test(info.text)?'insertOrderedList':null;
+    if(!kind)return;
+    const sel=getSelection();sel.removeAllRanges();sel.addRange(info.before);document.execCommand('delete');
+    document.execCommand(kind);saveDraft();
+  });
+  editor.addEventListener('keydown',e=>{if(e.key==='s'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('#note-form').requestSubmit();}});
+  const listCommand=kind=>{editor.focus();if(range&&editor.contains(range.startContainer)){const sel=getSelection();sel.removeAllRanges();sel.addRange(range);}normalize();document.execCommand(kind);keep();saveDraft();};
+  $('#note-bullet').onclick=()=>listCommand('insertUnorderedList');
+  $('#note-number').onclick=()=>listCommand('insertOrderedList');
+  // Toolbar: put 【重點】 at the start of the current line, or take it away when it is already there.
+  const toggleStart=mark=>{
+    editor.focus();const sel=getSelection();
+    if(range&&editor.contains(range.startContainer)){sel.removeAllRanges();sel.addRange(range);}
+    if(!editor.textContent.trim()&&!editor.querySelector('figure')){document.execCommand('insertText',false,mark);keep();saveDraft();return;}
+    const info=lineStart();if(!info)return;
+    const first=document.createTreeWalker(info.line,NodeFilter.SHOW_TEXT).nextNode(),r=document.createRange();
+    if(first&&info.line.textContent.startsWith(mark)&&first.data.startsWith(mark)){r.setStart(first,0);r.setEnd(first,mark.length);sel.removeAllRanges();sel.addRange(r);document.execCommand('delete');}
+    else{if(first)r.setStart(first,0);else r.setStart(info.line,0);r.collapse(true);sel.removeAllRanges();sel.addRange(r);document.execCommand('insertText',false,mark);}
+    keep();saveDraft();
+  };
+  $('#note-key').onclick=()=>toggleStart(NOTE_KEY);
+  // Draft: saved a moment after each change, restored when the editor opens again, removed on save or discard.
+  let draftTimer=null;
+  let noteSaved=false;
+  const writeDraft=()=>{
+    draftTimer=null;if(noteSaved)return;
+    const blocks=noteBlocks(editor);
+    if(!blocks.length){noteDraftStore.remove(activity.id);return;}
+    const used=[...new Set(blocks.filter(b=>b.photo).map(b=>b.photo))].map(k=>photos.get(k)).filter(Boolean);
+    // An open AI review is kept too (suggestions, edits to them, rejections, 待補 questions), so leaving never loses it.
+    if(review)keepEdits();
+    noteDraftStore.put(activity.id,{saved_at:new Date().toISOString(),blocks,photos:used.map(p=>({key:p.key,name:p.name,fileId:p.fileId||null,file:p.fileId?null:p.file})),
+      original:original?{blocks:original.blocks,text:original.text}:null,
+      review:review?{seq:review.seq,rewrites:[...review.rewrites],rejected:[...review.rejected],gaps:review.gaps||[]}:null});
+  };
+  const saveDraft=()=>{clearTimeout(draftTimer);draftTimer=setTimeout(writeDraft,600);};
+  // Closing the editor (or leaving the page) writes a pending change at once.
+  modal.addEventListener('close',()=>{if(draftTimer){clearTimeout(draftTimer);writeDraft();}},{once:true});
+  const flushOnLeave=()=>{if(draftTimer){clearTimeout(draftTimer);writeDraft();}};
+  window.addEventListener('pagehide',flushOnLeave);modal.addEventListener('close',()=>window.removeEventListener('pagehide',flushOnLeave),{once:true});
+  editor.addEventListener('input',saveDraft);
+  editor.addEventListener('click',e=>{if(e.target.closest('[data-note-photo-remove]'))saveDraft();});
+  noteDraftStore.get(activity.id).then(draft=>{
+    if(!draft||!modal.contains(editor)||noteBlocks(editor).length||!Array.isArray(draft.blocks)||!draft.blocks.length)return;
+    for(const p of draft.photos||[]){
+      if(p.fileId&&!activity.files.some(f=>f.id===p.fileId))continue;
+      if(!p.fileId&&!(p.file instanceof Blob))continue;
+      photos.set(p.key,{key:p.key,name:p.name,...(p.fileId?{fileId:p.fileId}:{file:p.file,url:URL.createObjectURL(p.file)})});
+      seq=Math.max(seq,Number(String(p.key).slice(1))||0);
+    }
+    editor.innerHTML=noteBlocksHtml(draft.blocks.filter(b=>!b.photo||photos.has(b.photo)),photos);
+    if(draft.original&&Array.isArray(draft.original.blocks))original={blocks:draft.original.blocks.filter(b=>!b.photo||photos.has(b.photo)),text:String(draft.original.text||'')};
+    if(draft.review&&original&&Array.isArray(draft.review.seq)){
+      review={seq:draft.review.seq.filter(x=>!x.photo||photos.has(x.photo)),rewrites:new Map(draft.review.rewrites||[]),rejected:new Set(draft.review.rejected||[]),gaps:draft.review.gaps||[]};
+      actions();showReview(review.gaps);
+    }
+    const bar=$('#note-draft');
+    bar.innerHTML=`<span>${t(review?'note.draft_restored_review':'note.draft_restored',{time:new Date(draft.saved_at).toLocaleString()})}</span><button type="button" class="btn small" id="note-draft-discard">${t('note.draft_discard')}</button>`;
+    bar.hidden=false;
+    $('#note-draft-discard').onclick=()=>{if(!confirm(t('note.draft_discard_confirm')))return;review=null;original=null;actions();showReview([]);editor.innerHTML='';photos.clear();noteDraftStore.remove(activity.id);bar.hidden=true;editor.focus();};
+  });
   // AI 整理, paragraph by paragraph: paragraphs are what the person separated with blank lines (a photo also ends one).
   // The review shows each rewrite right under its original; the person keeps the rewrite or the original.
-  let review=null;  // {seq:[{para:i,text}|{photo:key}], rewrites:Map(index→text)}
-  const actions=()=>{$('#note-actions').innerHTML=!review
-    ?`<button type="button" class="btn" data-action="close-modal">${t('common.cancel')}</button>${activity.ai_enabled?`<button type="button" class="btn" id="note-polish">✨ ${t('note.polish')}</button>`:''}<button type="submit" class="btn primary">${t('note.save')}</button>`
-    :`<button type="button" class="btn" id="note-restore">${t('note.back_to_edit')}</button><button type="submit" class="btn primary">${t('note.agree_save')}</button>`;
-    $('#note-polish')&&($('#note-polish').onclick=polish);$('#note-restore')&&($('#note-restore').onclick=restore);};
+  let review=null;  // {seq:[{para:i,text}|{photo:key}], rewrites:Map(index→text), rejected:Set(index)}
+  const actions=()=>{
+    const bar=$('#note-actions');bar.classList.toggle('note-ai-bar',!!review);
+    bar.innerHTML=!review
+      ?`<button type="button" class="btn" data-action="close-modal">${t('common.cancel')}</button>${activity.ai_enabled?`<button type="button" class="btn" id="note-polish">✨ ${t('note.polish')}</button>`:''}<button type="submit" class="btn primary">${t('note.save')}</button>`
+      :`<span class="note-ai-label">✦ ${t('note.ai_suggestions',{n:review.rewrites.size-review.rejected.size})}</span><button type="button" class="btn note-pill" id="note-reject">${t('note.reject_all')}</button><button type="button" class="btn note-pill accept" id="note-accept">✓ ${t('note.accept')}</button>`;
+    $('#note-polish')&&($('#note-polish').onclick=polish);
+    $('#note-reject')&&($('#note-reject').onclick=restore);
+    $('#note-accept')&&($('#note-accept').onclick=accept);
+  };
+  // Suggestion view: the note as a document; rewritten paragraphs sit in place with a light highlight and can be edited.
+  const paragraphHtml=item=>{
+    const n=item.para,rewrite=review.rewrites.get(n);
+    if(rewrite===undefined)return `<div class="note-para">${noteTextHtml(item.text)}</div>`;
+    const rejected=review.rejected.has(n);
+    return `<div class="note-para note-sugg${rejected?' rejected':''}" data-sugg="${n}">
+      <div class="note-sugg-tools"><button type="button" class="note-chip" data-sugg-original="${n}">${t('note.show_original')}</button><button type="button" class="note-chip" data-sugg-toggle="${n}">${rejected?t('note.use_suggestion'):t('note.reject')}</button></div>
+      <div class="note-sugg-original" hidden>${noteTextHtml(item.text)}</div>
+      ${rejected?`<div class="note-sugg-kept">${noteTextHtml(item.text)}</div>`:`<div class="note-sugg-text" contenteditable="true" spellcheck="false" data-sugg-text="${n}">${noteLinesHtml(rewrite)}</div>`}
+    </div>`;
+  };
   const showReview=gaps=>{
     const on=!!review;$('#note-check').hidden=!on;$('#note-review').hidden=!on;editor.hidden=on;$('.note-toolbar').hidden=on;$('#note-picker').hidden=true;
     $('#note-gaps').innerHTML=(gaps||[]).map(g=>`<li>${esc(g)}</li>`).join('');
     if(!on){$('#note-review').innerHTML='';return;}
-    $('#note-review').innerHTML=review.seq.map(item=>{
+    $('#note-review').innerHTML=(review.rewrites.size?'':`<p class="helper">${t('note.nothing_to_change')}</p>`)+review.seq.map(item=>{
       if(item.photo){const photo=photos.get(item.photo);return photo?`<div class="note-review-photo">${noteFigure(photo).replace(/<button[^>]*data-note-photo-remove[^>]*>×<\/button>/,'')}</div>`:'';}
-      const orig=esc(item.text).replace(/\n/g,'<br>'),rewrite=review.rewrites.get(item.para);
-      if(rewrite===undefined)return `<div class="note-pair same"><p class="note-orig">${orig}</p><small class="muted">${t('note.unchanged')}</small></div>`;
-      const n=item.para;
-      return `<div class="note-pair"><p class="note-orig"><span class="note-tag">${t('note.tag_original')}</span>${orig}</p><div class="note-new"><span class="note-tag accent">${t('note.tag_rewrite')}</span><textarea data-rewrite="${n}" rows="${Math.min(8,Math.max(2,Math.ceil(rewrite.length/40)))}">${esc(rewrite)}</textarea></div><div class="note-choose"><label><input type="radio" name="pick-${n}" value="rewrite" checked> ${t('note.use_rewrite')}</label><label><input type="radio" name="pick-${n}" value="original"> ${t('note.keep_original')}</label></div></div>`;
+      return paragraphHtml(item);
     }).join('');
-    if(!review.rewrites.size)$('#note-review').insertAdjacentHTML('afterbegin',`<p class="helper">${t('note.nothing_to_change')}</p>`);
-    $('#note-review').onchange=e=>{if(e.target.type==='radio')e.target.closest('.note-pair').classList.toggle('kept',e.target.value==='original');};
   };
-  // Blocks to save from the review: the chosen version of each paragraph, blank lines between paragraphs kept.
+  // Keep edits typed into a suggestion when the view is redrawn.
+  const reviewEl=$('#note-review');
+  const keepEdits=()=>reviewEl.querySelectorAll('[data-sugg-text]').forEach(el=>{const text=noteBlocks(el).map(b=>b.text).join('\n').trim();if(text)review.rewrites.set(Number(el.dataset.suggText),text);});
+  $('#note-review').addEventListener('click',e=>{
+    const show=e.target.closest('[data-sugg-original]');
+    if(show){const box=show.closest('.note-sugg').querySelector('.note-sugg-original');box.hidden=!box.hidden;show.classList.toggle('on',!box.hidden);return;}
+    const toggle=e.target.closest('[data-sugg-toggle]');if(!toggle)return;
+    keepEdits();const n=Number(toggle.dataset.suggToggle);
+    review.rejected.has(n)?review.rejected.delete(n):review.rejected.add(n);saveDraft();
+    const item=review.seq.find(x=>x.para===n);toggle.closest('.note-sugg').outerHTML=paragraphHtml(item);actions();
+  });
+  // Blocks from the suggestion view: accepted (possibly edited) rewrites, rejected ones as written.
   const reviewBlocks=()=>{
+    keepEdits();
     const out=[];let text=[];const flush=()=>{if(text.length)out.push({text:text.join('\n\n')});text=[];};
     for(const item of review.seq){
       if(item.photo){flush();out.push({photo:item.photo});continue;}
-      const keep=!review.rewrites.has(item.para)||$(`input[name="pick-${item.para}"]:checked`)?.value==='original';
-      const value=keep?item.text:$(`[data-rewrite="${item.para}"]`).value.trim();
+      const value=review.rewrites.has(item.para)&&!review.rejected.has(item.para)?review.rewrites.get(item.para):item.text;
       if(value)text.push(value);
     }
     flush();return out;
   };
+  // 接受: the chosen versions go back into the editor to keep writing; the note remembers it was tidied.
+  function accept(){
+    const blocks=reviewBlocks(),count=review.rewrites.size-review.rejected.size;
+    editor.innerHTML=noteBlocksHtml(blocks,photos);review=null;actions();showReview([]);editor.focus();saveDraft();
+    if(!count)original=null;
+    toast(t('note.accepted',{n:count}));
+  }
   async function polish(){
     const blocks=noteBlocks(editor);if(!blocks.some(b=>b.text)){$('#form-error').textContent=t('note.empty');return;}
     const seq=[],paragraphs=[];
@@ -800,10 +957,11 @@ function quickNote(){
     try{
       const result=await api(`/activities/${activity.id}/note-polish`,'POST',{paragraphs});
       original={blocks,text:blocks.map(b=>b.photo?`〔${photos.get(b.photo)?.name}〕`:b.text).join('\n')};
-      review={seq,rewrites:new Map(result.rewrites.map(r=>[r.index,r.text]))};actions();showReview(result.gaps);
+      review={seq,rewrites:new Map(result.rewrites.map(r=>[r.index,r.text])),rejected:new Set(),gaps:result.gaps};actions();showReview(result.gaps);saveDraft();
     }catch(error){$('#form-error').textContent=error.message;setButtonBusy(button,false);}
   }
-  function restore(){editor.innerHTML=noteBlocksHtml(original.blocks,photos);original=null;review=null;actions();showReview([]);editor.focus();}
+  function restore(){editor.innerHTML=noteBlocksHtml(original.blocks,photos);original=null;review=null;actions();showReview([]);editor.focus();saveDraft();}
+  $('#note-review').addEventListener('input',saveDraft);
   actions();editor.focus();
   $('#note-form').onsubmit=e=>{e.preventDefault();formSubmit(e.target,async()=>{
     const blocks=review?reviewBlocks():noteBlocks(editor);if(!blocks.some(b=>b.text))throw new Error(t('note.empty'));
@@ -824,6 +982,7 @@ function quickNote(){
     // Written by a person on purpose: no review step.
     activity=await api(`/activities/${activity.id}/confirm`,'POST',{record_ids:[record.id]});
     photos.forEach(p=>p.url&&URL.revokeObjectURL(p.url));
+    noteSaved=true;clearTimeout(draftTimer);draftTimer=null;noteDraftStore.remove(activity.id);
     modal.close();renderWorkspace();toast(t(fileIds.length?'note.saved_photos':'note.saved',{n:fileIds.length}));
     if(activity.ai_enabled)extractNoteClues(record.id,true);
     describeNotePhotos(doc);
@@ -861,7 +1020,7 @@ detailDrawer=function(record){
   const button=activity.ai_enabled&&record.review_status==='confirmed'?`<button type="button" class="btn small" data-note-clues="${record.id}">${list.length?t('clue.re_extract'):t('clue.extract')}</button>`:'';
   let html=list.length?clueSection({id:record.id}):`<section class="drawer-section clue-section"><div class="section-head"><h3>${t('clue.title')}</h3></div><p class="helper">${t('clue.help')}</p><p class="muted">${t('clue.none')}</p></section>`;
   const doc=Array.isArray(source.doc)?source.doc:null;
-  const written=doc?`<section class="drawer-section"><h3>${t('note.content')}</h3><div class="note-view">${doc.map(b=>b.photo?(activity.files.some(f=>f.id===b.photo)?`<figure class="note-photo"><img src="/api/files/${b.photo}/content" alt="" loading="lazy"><figcaption>${esc(activity.files.find(f=>f.id===b.photo).name)}</figcaption></figure>`:''):`<p>${esc(b.text).replace(/\n/g,'<br>')}</p>`).join('')}</div></section>`:'';
+  const written=doc?`<section class="drawer-section"><h3>${t('note.content')}</h3><div class="note-view">${doc.map(b=>b.photo?(activity.files.some(f=>f.id===b.photo)?`<figure class="note-photo"><img src="/api/files/${b.photo}/content" alt="" loading="lazy"><figcaption>${esc(activity.files.find(f=>f.id===b.photo).name)}</figcaption></figure>`:''):noteTextHtml(b.text)).join('')}</div></section>`:'';
   const original=source.original_text?`<section class="drawer-section"><details class="photo-raw"><summary>${t('note.original')}</summary><pre>${esc(source.original_text)}</pre></details></section>`:'';
   const firstSection=modal.querySelector('.drawer-section');
   if(written)firstSection?firstSection.insertAdjacentHTML('beforebegin',written):modal.querySelector('.modal-head').insertAdjacentHTML('afterend',written);

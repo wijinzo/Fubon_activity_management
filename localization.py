@@ -160,6 +160,7 @@ MESSAGES = {
     'attendance.err.exported': _m('Outputs already exist for this file. Review or delete those records before creating them again.', '此檔案已建立產出。請先檢查或刪除先前的產出紀錄，再重新建立，避免重複計算。'),
     'attendance.err.stale': _m('Attendance source changed. Delete and recreate the derived outputs from the reviewed source.', '簽到來源已變更。請核對來源後，刪除並重新建立對應產出。'),
     'attendance.image_only': _m('Automatic recognition supports PDF, JPG, PNG and WebP. For spreadsheets, enter results manually or upload page images.', '自動辨識支援 PDF、JPG、PNG、WebP。試算表可手動整理，或改上傳頁面圖片。'),
+    'attendance.local_only': _m('Sign-in sheets are judged in the browser; they are never sent to an AI service.', '簽到表在瀏覽器中判斷簽到格，不會傳送到 AI 服務。'),
     'attendance.no_key': _m('OpenAI is not configured. You can still prepare attendance manually.', '尚未設定 OpenAI，仍可手動整理簽到資料。'),
     'attendance.done': _m('Recognition saved as a draft. Check the session columns and signature states.', '辨識結果已存為草稿，請核對場次欄位與簽到狀態。'),
     'attendance.session': _m('Session 1', '場次 1'),

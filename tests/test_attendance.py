@@ -1,4 +1,4 @@
-"""Synthetic attendance evidence; model is mocked, no real images or network."""
+"""Synthetic attendance evidence; no real images or network. Sign-in cells are judged in the browser."""
 import base64
 import copy
 import json
@@ -87,58 +87,13 @@ class AttendanceTests(unittest.TestCase):
         self.assertTrue(all(x['review_status'] == 'pending_review' for x in result['json']['records']))
         self.assertTrue(self.call(f'/api/activities/{self.aid}/confirm', 'POST', {'record_ids': ids})['status'].startswith('400'))
 
-    def test_model_output_saved_pending_only_and_failed_response_preserves_source(self):
-        content = table();content.pop('columns_verified');content.pop('identities_verified')
-        with mock.patch('env_config.enabled', return_value=True), mock.patch.object(impact_ai, 'call_model', return_value=(content, {}, 'synthetic-model')) as model:
-            r = self.call(self.url + '/process', 'POST', {'revision': 1, 'consent': True})
-            self.assertTrue(r['status'].startswith('200'), r)
-            prep = r['json']['activity']['files'][0]['preparation']
-            self.assertEqual(prep['review_status'], 'pending_review')
-            self.assertFalse(prep['payload']['attendance_table']['columns_verified'])
-            self.assertEqual(r['json']['activity']['records'], [])
-            self.assertIn('data:image/png;base64,', str(model.call_args))
-        with mock.patch('env_config.enabled', return_value=True), mock.patch.object(impact_ai, 'call_model', return_value=({'sessions': [], 'rows': []}, {}, 'synthetic')):
-            result = self.call(self.url + '/process', 'POST', {'revision': 2, 'consent': True, 'overwrite': True})
-            self.assertTrue(result['status'].startswith('422'), result)
-            self.assertEqual(result['json']['code'],'attendance.err.no_table')
-        self.assertEqual(self.call(self.url + '/preparation')['json']['preparation']['revision'], 2)
-
-    def test_invalid_highlight_boxes_do_not_discard_attendance_content(self):
-        source=table();source['rows'][0]['cells'][0]['bbox']=[120,50,200,100]
-        source['rows'][1]['cells'][0]['bbox']=[.8,.4,.2,.6]
-        with mock.patch('env_config.enabled',return_value=True),mock.patch.object(impact_ai,'call_model',return_value=(source,{},'mock')):
-            response=self.call(self.url+'/process','POST',{'revision':1,'consent':True})
-        self.assertEqual(response['status'],'200 OK',response)
-        prep=response['json']['activity']['files'][0]['preparation'];parsed=prep['payload']['attendance_table']
-        self.assertEqual(prep['payload']['attendance_extraction']['omitted_boxes'],2)
-        self.assertEqual(parsed['rows'][0]['cells'][0]['bbox'],[])
-        self.assertEqual(attendance.summary(parsed)['participant_attendances'],attendance.summary(source)['participant_attendances'])
-        self.assertEqual(parsed['rows'][0]['name'],source['rows'][0]['name'])
-        self.assertFalse(parsed['columns_verified']);self.assertEqual(response['json']['activity']['records'],[])
-
-    def test_incomplete_model_cells_and_dates_report_page_and_position(self):
-        for broken in ('cells','date','state'):
-            source=table()
-            if broken=='cells':source['rows'][0]['cells']=source['rows'][0]['cells'][:1]
-            elif broken=='date':source['sessions'][0]['date']='8/4'
-            else:source['rows'][0]['cells'][0]['state']='absent'
-            with self.subTest(broken=broken),mock.patch('env_config.enabled',return_value=True),mock.patch.object(impact_ai,'call_model',return_value=(source,{},'mock')):
-                response=self.call(self.url+'/process','POST',{'revision':1,'consent':True})
-            self.assertTrue(response['status'].startswith('502'),response)
-            self.assertEqual(response['json']['code'],'attendance.err.recognition_page')
-            self.assertIn('第1頁',response['json']['error'])
-            self.assertNotIn('Synthetic Name',response['json']['error'])
-            self.assertEqual(self.call(self.url+'/preparation')['json']['preparation']['revision'],1)
-
-    def test_recognition_requires_key_consent_revision_and_overwrite(self):
-        with mock.patch('env_config.enabled', return_value=False):
-            self.assertFalse(self.call(self.url+'/process', 'POST', {'revision': 1})['json']['available'])
+    def test_sign_in_sheets_are_never_sent_to_ai(self):
         with mock.patch('env_config.enabled', return_value=True), mock.patch.object(impact_ai, 'call_model') as model:
-            self.assertTrue(self.call(self.url+'/process', 'POST', {'revision': 1})['status'].startswith('400'))
-            self.assertTrue(self.call(self.url+'/process', 'POST', {'revision': 0, 'consent': True})['status'].startswith('409'))
-            self.save()
-            self.assertTrue(self.call(self.url+'/process', 'POST', {'revision': 2, 'consent': True})['status'].startswith('409'))
-            model.assert_not_called()
+            result = self.call(self.url + '/process', 'POST', {'revision': 1, 'consent': True, 'overwrite': True})
+        self.assertTrue(result['status'].startswith('200'), result)
+        self.assertFalse(result['json']['available'])
+        model.assert_not_called()
+        self.assertEqual(self.call(self.url + '/preparation')['json']['preparation']['revision'], 1)
 
     def test_confirmed_zero_marks_remains_an_explicit_zero_output(self):
         data = table()

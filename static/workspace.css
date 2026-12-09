@@ -266,3 +266,27 @@ dialog.note-dialog{width:1000px;max-width:95vw}
 .note-pair.kept .note-orig{color:var(--ink)}
 .note-review-photo figure{margin:0}
 .note-review-photo img{max-height:220px}
+.note-draft{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px;padding:8px 12px;border-radius:8px;background:var(--amber-bg);color:var(--amber)}
+.note-draft[hidden]{display:none}
+mark.note-key{background:#fff1b8;color:inherit;padding:0 2px;border-radius:3px;font-weight:600}
+.note-editor ul,.note-editor ol,.note-text ul,.note-text ol{margin:0;padding-left:1.6em}
+.note-editor li,.note-text li{padding-left:2px}
+.note-text>div{min-height:1em}
+/* AI suggestions, shown in place like a document's suggested edits */
+.note-review{display:block;max-height:62vh;overflow:auto;padding:24px 32px;border:1px solid var(--line);border-radius:8px;background:var(--surface,#fff);font-size:16px;line-height:1.85}
+.note-para{position:relative;margin:0 0 10px;padding:2px 6px;border-radius:6px}
+.note-sugg{background:#e3f1fb}
+.note-sugg-text{outline:none;border-radius:4px}
+.note-sugg-text:focus{box-shadow:0 0 0 2px #9fd0f0}
+.note-sugg.rejected{background:transparent;outline:1px dashed var(--line)}
+.note-sugg-original{margin:2px 0 6px;padding:4px 8px;border-left:3px solid var(--line);color:var(--muted);text-decoration:line-through;font-size:14px}
+.note-sugg-tools{position:absolute;top:-14px;right:8px;display:none;gap:6px;z-index:2}
+.note-sugg:hover .note-sugg-tools,.note-sugg:focus-within .note-sugg-tools{display:flex}
+.note-chip{border:1px solid var(--line);background:#fff;border-radius:999px;padding:2px 10px;font-size:12px;line-height:1.6;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.note-chip:hover,.note-chip.on{border-color:var(--accent);color:var(--accent)}
+.note-ai-bar{align-items:center}
+.note-ai-label{margin-right:auto;color:var(--accent);font-weight:600}
+.note-pill{border-radius:999px;padding:0 20px}
+.note-pill.accept{background:#d3e9fb;border-color:#d3e9fb;color:#0b4f7c;font-weight:600}
+.note-pill.accept:hover{background:#c0def8}
+.note-check{background:transparent;border:1px solid var(--line)}

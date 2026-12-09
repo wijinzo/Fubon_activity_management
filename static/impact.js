@@ -384,7 +384,20 @@ function deskRefresh(editor){
   const count=$('#desk-check-count'),n=checks.filter(c=>c.messages.length).length;if(count){count.hidden=!n;count.textContent=t('ai.view.to_check',{n});}
   paintImpactSaveState();deskPaintActions(editor);
 }
-function deskDirty(editor){editor.dirty=true;paintImpactSaveState();deskPaintActions(editor);}
+function deskDirty(editor){editor.dirty=true;paintImpactSaveState();deskPaintActions(editor);deskDraftSchedule(editor);}
+// Writing-desk drafts: an edited Impact (or a new one) is kept in this browser until it is saved, so leaving the desk,
+// reloading or closing the tab never loses it; opening the same Impact again offers it back.
+const DESK_DRAFT='fieldnote-desk:';
+let deskDraftTimer=null;
+const deskDraftKey=(aid,id)=>`${DESK_DRAFT}${aid}:${id||'new'}`;
+function deskDraftWrite(editor){
+  clearTimeout(deskDraftTimer);deskDraftTimer=null;if(!editor?.dirty)return;
+  try{localStorage.setItem(deskDraftKey(editor.activityId,editor.id),JSON.stringify({saved_at:new Date().toISOString(),version:editor.version,
+    title:editor.title,fields:editor.fields,selected:[...editor.selected]}));}catch(_){}
+}
+function deskDraftSchedule(editor){clearTimeout(deskDraftTimer);deskDraftTimer=setTimeout(()=>deskDraftWrite(editor),500);}
+function deskDraftRemove(aid,id){try{localStorage.removeItem(deskDraftKey(aid,id));}catch(_){}}
+window.addEventListener('pagehide',()=>{if(deskDraftTimer)deskDraftWrite(activeImpactEditor());});
 function deskInsertSource(editor,key){
   const source=editor.selected.get(key)||editor.sources.find(s=>s.key===key);if(!source)return;
   if(!editor.selected.has(key))editor.selected.set(key,source);
@@ -435,10 +448,17 @@ function impactEditorPanel(editor){
 }
 async function openImpact(record=null,{push=true}={}){
   const existing=activeImpactEditor();
-  if(existing?.dirty&&!confirm(t('imp.confirm_discard')))return;
+  if(existing?.dirty)deskDraftWrite(existing);
   const result=await api(`/activities/${activity.id}/impact-sources`);
-  const editor={id:record?.id||null,version:record?.draft_version||0,title:record?.title||'',fields:{...record?.fields},sources:result.sources,selected:new Map((record?.citations||[]).map(c=>[c.key,c])),dirty:false,showPending:false,query:'',toggled:new Set(),treeKeys:new Map()};
+  const editor={activityId:activity.id,id:record?.id||null,version:record?.draft_version||0,title:record?.title||'',fields:{...record?.fields},sources:result.sources,selected:new Map((record?.citations||[]).map(c=>[c.key,c])),dirty:false,showPending:false,query:'',toggled:new Set(),treeKeys:new Map()};
   if(editor.id)markImpactSeen(editor.id);
+  let draft=null;try{draft=JSON.parse(localStorage.getItem(deskDraftKey(activity.id,editor.id))||'null');}catch(_){}
+  if(draft){
+    // A draft made on an older version of a saved Impact is out of date: it is dropped rather than overwrite newer text.
+    if(draft.version===editor.version&&confirm(t('desk.draft_restore',{time:new Date(draft.saved_at).toLocaleString()}))){
+      editor.title=String(draft.title||'');editor.fields={...editor.fields,...draft.fields};editor.selected=new Map(draft.selected||[]);editor.dirty=true;
+    }else deskDraftRemove(activity.id,editor.id);
+  }
   impactEditors.set(activity.id,editor);impactPushNext=push;renderWorkspace();impactPushNext=false;$('#impact-title')?.focus();
 }
 function syncImpactSelection(){const editor=activeImpactEditor();if(editor)deskRefresh(editor);}
@@ -448,7 +468,7 @@ async function saveImpact(){
   setButtonBusy(button,true);$('#impact-error').textContent='';
   try{
     const result=await api(editor.id?`/records/${editor.id}/impact-draft`:`/activities/${activity.id}/impact-drafts`,editor.id?'PATCH':'POST',{title:editor.title,fields:editor.fields,version:editor.version,selected_sources:[...editor.selected.values()].map(s=>({key:s.key,fingerprint:s.fingerprint}))});
-    activity=result.activity;const saved=activity.records.find(r=>r.id===result.record_id);editor.id=saved.id;editor.version=saved.draft_version;editor.fields={...saved.fields};editor.selected=new Map(saved.citations.map(c=>[c.key,c]));editor.dirty=false;renderWorkspace();toast(t('imp.toast_saved'));
+    activity=result.activity;const saved=activity.records.find(r=>r.id===result.record_id);deskDraftRemove(activity.id,editor.id);deskDraftRemove(activity.id,saved.id);editor.id=saved.id;editor.version=saved.draft_version;editor.fields={...saved.fields};editor.selected=new Map(saved.citations.map(c=>[c.key,c]));editor.dirty=false;renderWorkspace();toast(t('imp.toast_saved'));
   }catch(error){$('#impact-error').textContent=error.message;}finally{editor.saving=false;if(button.isConnected)setButtonBusy(button,false);}
 }
 const originalRenderWorkspace=renderWorkspace;
@@ -488,7 +508,7 @@ function syncImpactRoute(){
       if(impactOpening)return false;
       const record=target.key==='new'?null:activity.records.find(r=>r.id===target.key&&r.category==='impact');
       if(target.key!=='new'&&!record){history.replaceState(null,'',impactListHash());toast(t('imp.draft_missing'));return true;}
-      if(editor)impactEditors.delete(activity.id);
+      if(editor){if(editor.dirty)deskDraftWrite(editor);impactEditors.delete(activity.id);}
       impactOpening=true;
       openImpact(record,{push:false}).catch(error=>toast(error.message)).finally(()=>{impactOpening=false;});
       return false;
@@ -509,7 +529,7 @@ window.addEventListener('hashchange',()=>{
   if(editor){
     const target=impactHashTarget(),same=target&&target.activityId===activity.id&&target.key===impactEditorKey(editor);
     if(!same){
-      if(editor.dirty&&!confirm(t('imp.confirm_discard'))){history.pushState(null,'',impactDeskHash(editor));return;}
+      if(editor.dirty){deskDraftWrite(editor);toast(t('desk.draft_kept'));}
       impactEditors.delete(activity.id);
     }
   }
@@ -570,7 +590,7 @@ document.addEventListener('click',async e=>{
 const baseOpenModalImpact=openModal;
 openModal=function(title,content){modal.classList.remove('preparation-dialog');preparationDirty=false;baseOpenModalImpact(title,content);};
 modal.addEventListener('cancel',e=>{if(modal.classList.contains('preparation-dialog')&&preparationDirty&&!confirm(t('imp.prep.confirm_discard')))e.preventDefault();else preparationDirty=false;});
-window.addEventListener('beforeunload',e=>{if(preparationDirty||[...impactEditors.values()].some(editor=>editor.dirty)){e.preventDefault();e.returnValue='';}});
+window.addEventListener('beforeunload',e=>{if(preparationDirty){e.preventDefault();e.returnValue='';}});
 // ---- AI-assisted drafting (step 4) and integration into final impacts (step 5). Server side: impact_ai.py.
 // Nothing is sent before a preview is confirmed. The browser only learns activity.ai_enabled (a boolean).
 let aiTopicsCache=null,aiPending=null,aiCancel=false,aiPopoverAnchor=null,aiPreviewResult=null;
@@ -863,7 +883,7 @@ document.addEventListener('click',async e=>{
     if(action==='pick-all'||action==='pick-none'){for(const f of aiFlowFiles())for(const c of f.columns)action==='pick-all'?aiFlow.picked.add(c.id):aiFlow.picked.delete(c.id);renderWorkspace();}
     if(action==='send')await aiRun();
     if(action==='cancel'){aiCancel=true;button.disabled=true;button.textContent=t('ai.progress.stopping');}
-    if(action==='to-list'){modal.close();impactEditors.delete(activity.id);renderWorkspace();}
+    if(action==='to-list'){modal.close();const editor=activeImpactEditor();if(editor?.dirty)deskDraftWrite(editor);impactEditors.delete(activity.id);renderWorkspace();}
     if(action==='open-draft'){modal.close();const editor=activeImpactEditor();if(editor)editor.dirty=false;await openImpact(activity.records.find(r=>r.id===id));}
     if(action==='integrate-pick')aiIntegratePicker();
     if(action==='integrate')await aiIntegrate();
