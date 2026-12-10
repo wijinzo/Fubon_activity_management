@@ -22,6 +22,7 @@ TARGETS = {
                   "resource_item": "製造資本", "resource_quantity": "數量", "notes": "備註"},
     "outputs": {"activity_name": "活動名稱", "activity_date": "活動日期", "activity_duration_hours": "活動時數",
                 "participant_count": "參與人數", "participant_group": "參與對象", "organization_name": "所屬單位/學校",
+                "session_count": "辦理場次", "output_item": "產出成果",
                 "evaluation_method": "成效評估方式", "quantitative_results": "量化評估結果",
                 "evaluation_notes": "評估特殊事項"},
 }
@@ -35,7 +36,7 @@ TARGETS.update({
 })
 KINDS = tuple(TARGETS)
 AI_KINDS = KINDS + ("survey", "other")
-INTEGER_TARGETS = {"personnel_count", "participant_count"}
+INTEGER_TARGETS = {"personnel_count", "participant_count", "session_count"}
 NUMBER_TARGETS = {"working_hours", "total_person_hours", "resource_quantity", "activity_duration_hours"}
 DATE_TARGETS = {"activity_date"}
 # At least one of these must be mapped, or the sheet would only produce empty records.
@@ -58,6 +59,7 @@ TARGET_MEANINGS = {
     "working_hours": "每人工時", "total_person_hours": "總人時或工時小計", "people_names": "投入人員名單（人名）",
     "notes": "備註", "resource_item": "物資或資源名稱", "resource_quantity": "物資數量",
     "activity_duration_hours": "活動時數", "participant_count": "參與人數（整數）",
+    "session_count": "辦理場次數（整數）", "output_item": "具體產出或作品（例如「短片12部」「繪本1本」），不是成效描述",
     "participant_group": "參與對象（學生、長者、家長…）", "organization_name": "所屬單位或學校",
     "evaluation_method": "成效評估方式（問卷、訪談…）", "quantitative_results": "量化評估結果",
     "evaluation_notes": "成效描述或觀察結果（保留原文，不推算衝擊）", "attendance_status": "每人的明確出席狀態",
@@ -210,6 +212,7 @@ HINTS = {
                 "participant_group": ("參與對象", "參加對象", "服務對象", "對象", "族群"),
                 "organization_name": ("所屬單位", "學校", "單位", "機構"),
                 "activity_duration_hours": ("活動時數", "時數", "小時"),
+                "session_count": ("辦理場次", "場次數", "場數"), "output_item": ("產出成果", "作品", "成果", "產出"),
                 "evaluation_method": ("評估方式",), "quantitative_results": ("評估結果", "量化"),
                 "evaluation_notes": ("評估特殊事項",)},
     "personnel": {"contribution_stage": ("投入區間", "階段"), "personnel_type": ("人力類別", "內外部"),

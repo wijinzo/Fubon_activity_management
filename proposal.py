@@ -91,7 +91,7 @@ def process(db,file,existing,body,api):
     source_text=read_text(path,api) if suffix in ('.txt','.docx') else ''
     count=attendance_pdf.page_count(path,api) if suffix=='.pdf' else 1
     import impact_ai
-    items=[];report_items=[];models=[]
+    items=[];report_items=[];models=[];skipped=[]
     try:
         for page in range(1,count+1):
             if source_text:content=source_text
@@ -103,14 +103,21 @@ def process(db,file,existing,body,api):
             result,_,model=impact_ai.call_model([{'role':'system','content':SYSTEM},{'role':'user','content':content}],SCHEMA,
                 model=env_config.get('OPENAI_DOCUMENT_MODEL','gpt-4.1-mini'),timeout=90)
             if not isinstance(result,dict):raise api.RequestError('proposal.err.items',502)
-            extracted=validate_items([{**i,'page':page} if isinstance(i,dict) else i for i in result.get('items',[])],api)
-            report_extracted=document_report.validate_items([{**i,'page':page} if isinstance(i,dict) else i for i in result.get('report_items',[])],api)
+            # One item the model got wrong (no quote match, an unclear number) is left out, never the whole scan.
+            raw_items=result.get('items',[]) if isinstance(result.get('items',[]),list) else []
+            extracted=[]
+            for item in raw_items[:100]:
+                try:extracted+=validate_items([{**item,'page':page} if isinstance(item,dict) else item],api)
+                except api.RequestError as error:skipped.append(str(error))
+            report_extracted=document_report.validate_items([{**i,'page':page} if isinstance(i,dict) else i for i in result.get('report_items',[])][:100],api,skipped)
             if source_text:
                 normalize=lambda s:re.sub(r'\s+','',s)
-                if any(normalize(i['quote']) not in normalize(source_text) for i in extracted+report_extracted):raise api.RequestError('proposal.err.quote',502)
+                found=lambda i:normalize(i['quote']) in normalize(source_text)
+                skipped.extend(str(t('proposal.err.quote')) for i in extracted+report_extracted if not found(i))
+                extracted=[i for i in extracted if found(i)];report_extracted=[i for i in report_extracted if found(i)]
             items.extend(extracted);report_items.extend(report_extracted);models.append(model)
-        items=validate_items(items,api)
-        report_items=document_report.validate_items(report_items,api)
+        items=validate_items(items[:100],api)
+        report_items=document_report.validate_items(report_items[:100],api,skipped)
         if not items and not report_items:raise api.RequestError('proposal.err.empty',502)
     except impact_ai.AIError as error:raise api.RequestError(str(error),error.status)
     except OSError:raise api.RequestError('proposal.err.read')
@@ -126,7 +133,7 @@ def process(db,file,existing,body,api):
         if record.get('citations_stale'):db.execute("UPDATE records SET review_status='pending_review' WHERE id=? AND review_status='confirmed'",(record['id'],))
     api.record_event(db,file['activity_id'],file['id'],'proposal_prepared',{'items':len(items),'pages':count},entity='file',label=file['name'])
     db.execute('UPDATE activities SET updated_at=? WHERE id=?',(api.now(),file['activity_id']))
-    return {'available':True,'message':t('proposal.done'),'activity':api.get_activity(db,file['activity_id'])}
+    return {'available':True,'message':str(t('proposal.done'))+(str(t('proposal.skipped',n=len(skipped))) if skipped else ''),'skipped':skipped[:20],'activity':api.get_activity(db,file['activity_id'])}
 
 
 def preview(db,fid,page,api):

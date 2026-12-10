@@ -121,11 +121,11 @@ class RequestLanguageTests(unittest.TestCase):
     def test_language_from_header_query_or_default(self):
         default = self.call("/api/nothing")
         self.assertTrue(default["status"].startswith("404"))
-        self.assertEqual(default["json"], {"error": "找不到此 API 端點。", "code": "err.endpoint_not_found"})
-        self.assertEqual(self.call("/api/nothing", lang="en")["json"]["error"], "Endpoint not found.")
-        self.assertEqual(self.call("/api/nothing?lang=en")["json"]["error"], "Endpoint not found.")
-        self.assertEqual(self.call("/api/nothing?lang=en", lang="zh-Hant")["json"]["error"], "找不到此 API 端點。")  # header wins
-        self.assertEqual(self.call("/api/nothing?lang=fr")["json"]["error"], "找不到此 API 端點。")
+        self.assertEqual(default["json"], {"error": "找不到這個頁面或功能，請回上一頁再試一次。", "code": "err.endpoint_not_found"})
+        self.assertEqual(self.call("/api/nothing", lang="en")["json"]["error"], "This page or action does not exist. Go back and try again.")
+        self.assertEqual(self.call("/api/nothing?lang=en")["json"]["error"], "This page or action does not exist. Go back and try again.")
+        self.assertEqual(self.call("/api/nothing?lang=en", lang="zh-Hant")["json"]["error"], "找不到這個頁面或功能，請回上一頁再試一次。")  # header wins
+        self.assertEqual(self.call("/api/nothing?lang=fr")["json"]["error"], "找不到這個頁面或功能，請回上一頁再試一次。")
         self.assertEqual(localization.get_lang(), "zh-TW")  # the request language does not leak
         missing = self.call("/api/activities", "POST", {}, lang="en")["json"]
         self.assertEqual((missing["error"], missing["code"]), ("Activity name is required.", "err.required"))

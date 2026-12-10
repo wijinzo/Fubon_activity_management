@@ -405,7 +405,11 @@ def dispatch(db, method, path, body, api):
     if key not in known:
         raise api.RequestError("conflict.err.unknown")
     previous = known[key].get("decision")
-    if decision in ('reject','manual') or (decision is None and previous and previous['decision'] in ('reject','manual')):
+    overridden = db.execute('SELECT 1 FROM conflict_overrides WHERE activity_id=? AND conflict_key=?', (activity['id'], key)).fetchone()
+    if decision in ('reject','manual') or (decision is None and overridden):
+        return resolve_counts(db,activity,known[key],body,api)
+    # Adopting one of two or more records leaves only that record counted: the others are excluded (undo restores them).
+    if decision == 'adopt' and not overridden and _adopt_excludes(activity, known[key], body.get('choice')):
         return resolve_counts(db,activity,known[key],body,api)
     if previous_count_decision(known[key]):raise api.RequestError('count_fix.undo_first',409)
 
@@ -456,6 +460,16 @@ def resolve_counts(db,activity,conflict,body,api):
         api.record_event(db,activity['id'],key,'count_resolution_undone',{},entity='conflict',label=conflict['message'])
         return api.get_activity(db,activity['id'])
     if old or previous_count_decision(conflict):raise api.RequestError('count_fix.undo_first',409)
+    if decision=='adopt':
+        note=api.clean_text(body.get('note') or '','basis',500)
+        spec={'decision':'adopt','choice':body['choice'],'note':note}
+        keep=conflict['items'][body['choice']]['ref']['record_id']
+        originals=[]
+        for rid in dict.fromkeys(i['ref']['record_id'] for i in conflict['items']):
+            row=db.execute('SELECT * FROM records WHERE id=? AND activity_id=?',(rid,activity['id'])).fetchone()
+            if rid!=keep and row and row['review_status']!='excluded':
+                originals.append({k:row[k] for k in ('id','fields_json','source_json','review_status')})
+        return _save_override(db,activity,conflict,spec,originals,note,api)
     if 'participant_count' not in (conflict.get('fields') or [conflict['field']]):raise api.RequestError('conflict.err.invalid')
     note=api.clean_text(body.get('note',''),'basis',500,True)
     spec={'decision':decision,'note':note}
@@ -480,12 +494,31 @@ def resolve_counts(db,activity,conflict,body,api):
         if row and row['category']=='outputs' and row['review_status']!='excluded':
             originals.append({k:row[k] for k in ('id','fields_json','source_json','review_status')})
     if not originals and not any(i['ref'].get('clue_id') for i in conflict['items']):raise api.RequestError('count_fix.no_outputs')
+    return _save_override(db,activity,conflict,spec,originals,note,api,body)
+
+
+def _adopt_excludes(activity, conflict, choice):
+    """An adopted value excludes the other records when every value on the card is a record of the same Data category."""
+    items = conflict.get('items') or []
+    if conflict.get('kind') != 'value' or not isinstance(choice, int) or not 0 <= choice < len(items):
+        return False
+    ids = [i['ref'].get('record_id') for i in items]
+    if not all(ids) or any(i['ref'].get('clue_id') or i['ref'].get('document_key') for i in items) or len(set(ids)) < 2:
+        return False
+    records = {r['id']: r for r in activity['records']}
+    return len({records[r]['category'] for r in ids if r in records}) == 1 and all(r in records for r in ids)
+
+
+def _save_override(db,activity,conflict,spec,originals,note,api,body=None):
+    key=conflict['key'];decision=spec['decision']
     for original in originals:
         db.execute('UPDATE records SET review_status="excluded",updated_at=? WHERE id=?',(api.now(),original['id']))
         api.record_event(db,activity['id'],original['id'],'count_not_adopted',{'basis':note},label=conflict['message'])
     saved={'conflict':conflict,'decision':spec,'originals':originals,'timestamp':api.now(),'record_id':None}
     if decision=='manual':
         from workspace import count_field
+        kind,repeat,scope,date,value=spec['measure'],spec['repeat'],spec['scope'],spec['date'],spec['value']
+        span,approx=spec['span'],spec['approx']
         target=count_field(kind,repeat)
         fields={'participant_group':scope,'activity_name':scope,'notes':note,'activity_date':date or None,
                 **{k:(value if k==target else None) for k in ('participant_count','unique_participant_count','registration_count','response_count')}}

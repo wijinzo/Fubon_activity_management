@@ -278,7 +278,7 @@ class AppTests(unittest.TestCase):
         def broken(path, context):
             return {"records": [self.record(source={"file_id":context["file_id"]}), self.record(category="invalid", source={"file_id":context["file_id"]})], "warnings":[]}
         with patch.object(server.c_media,"extract_media",broken):
-            result = self.call(f"/api/activities/{aid}/files", "POST", payload)["json"]
+            result = self.call(f"/api/activities/{aid}/files", "POST", {**payload, "content": base64.b64encode(b"test 2").decode()})["json"]
         self.assertEqual(len(result["records"]), 1)
         self.assertEqual(result["files"][0]["status"], "error")
 

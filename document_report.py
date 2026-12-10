@@ -40,45 +40,62 @@ def extraction_schema():
             'quote': {'type': 'string'}}}}
 
 
-def validate_items(items, api):
+def validate_items(items, api, skipped=None):
+    """Checked report items. With a `skipped` list (model output), an item that fails is left out and its reason
+    appended there, so one bad item never fails a whole scan; an amount without a currency is kept as a description."""
     if not isinstance(items, list) or len(items) > 100:
         raise api.RequestError('document_report.err.items')
     result = []
     for raw in items:
-        if not isinstance(raw, dict) or raw.get('category') not in CATEGORY_FIELDS or raw.get('nature') not in NATURES:
-            raise api.RequestError('document_report.err.items')
-        category = raw['category']; fields = raw.get('fields'); scope = raw.get('scope', {})
-        if not isinstance(fields, dict) or not isinstance(scope, dict) or set(scope) - set(SCOPE_FIELDS):
-            raise api.RequestError('document_report.err.items')
-        all_fields = {k for values in CATEGORY_FIELDS.values() for k in values}
-        if set(fields) - all_fields or any(v is not None and k not in CATEGORY_FIELDS[category] for k, v in fields.items()):
-            raise api.RequestError('document_report.err.items')
-        fields = {k: v for k, v in fields.items() if v is not None and v != ''}
-        title = api.clean_text(raw.get('title', ''), 'title', 180, True)
-        quote = api.clean_text(raw.get('quote', ''), 'quote', 1500, True)
-        page = raw.get('page', 1)
-        if type(page) is not int or not 1 <= page <= 10:
-            raise api.RequestError('document_report.err.items')
-        api.validate_record({'category': category, 'title': title, 'fields': fields})
-        for key, value in fields.items():
-            if key not in NUMBER_FIELDS and not isinstance(value, str):
-                raise api.RequestError('document_report.err.items')
-            if key in NUMBER_FIELDS:
-                if type(value) not in (int, float) or value < 0 or key in INTEGER_FIELDS and type(value) is not int:
-                    raise api.RequestError('document_report.err.items')
-                # Every extracted number needs explicit numeric support. No invented totals or conversions.
-                tokens = re.findall(r'(?<![\d.])\d+(?:\.\d+)?(?![\d.])', quote.replace(',', ''))
-                if value not in [float(n) for n in tokens]:
-                    raise api.RequestError('proposal.err.quote')
-        scope = {k: api.clean_text(v or '', k, 160) for k, v in scope.items()}
-        if scope.get('activity_date'):
-            api.activity_values({'activity_name': title, 'activity_date': scope['activity_date']})
-        if fields.get('financial_amount') is not None and not fields.get('currency'):
-            raise api.RequestError('document_report.err.currency')
-        if fields.get('participant_count') is not None and scope.get('measure') not in ('attendances', 'online_attendances'):
-            raise api.RequestError('document_report.err.measure')
-        result.append(dict(category=category, title=title, nature=raw['nature'], fields=fields, scope=scope, quote=quote, page=page))
+        if skipped is None:
+            result.append(_validate_item(raw, api, False))
+            continue
+        try:
+            result.append(_validate_item(raw, api, True))
+        except api.RequestError as error:
+            skipped.append(str(error))
     return result
+
+
+def _validate_item(raw, api, lenient):
+    if not isinstance(raw, dict) or raw.get('category') not in CATEGORY_FIELDS or raw.get('nature') not in NATURES:
+        raise api.RequestError('document_report.err.items')
+    category = raw['category']; fields = raw.get('fields'); scope = raw.get('scope', {})
+    if not isinstance(fields, dict) or not isinstance(scope, dict) or set(scope) - set(SCOPE_FIELDS):
+        raise api.RequestError('document_report.err.items')
+    all_fields = {k for values in CATEGORY_FIELDS.values() for k in values}
+    if set(fields) - all_fields or any(v is not None and k not in CATEGORY_FIELDS[category] for k, v in fields.items()):
+        raise api.RequestError('document_report.err.items')
+    fields = {k: v for k, v in fields.items() if v is not None and v != ''}
+    title = api.clean_text(raw.get('title', ''), 'title', 180, True)
+    quote = api.clean_text(raw.get('quote', ''), 'quote', 1500, True)
+    page = raw.get('page', 1)
+    if type(page) is not int or not 1 <= page <= 10:
+        raise api.RequestError('document_report.err.items')
+    if fields.get('financial_amount') is not None and not fields.get('currency'):
+        if not lenient:
+            raise api.RequestError('document_report.err.currency')
+        # 元 alone does not say which currency: keep the amount as text for a person to complete.
+        amount = fields.pop('financial_amount')
+        note = str(t('document_report.amount_no_currency', amount=f'{amount:,}' if isinstance(amount, (int, float)) else str(amount)))
+        fields['content_description'] = f"{fields['content_description']}；{note}" if fields.get('content_description') else note
+    api.validate_record({'category': category, 'title': title, 'fields': fields})
+    for key, value in fields.items():
+        if key not in NUMBER_FIELDS and not isinstance(value, str):
+            raise api.RequestError('document_report.err.items')
+        if key in NUMBER_FIELDS:
+            if type(value) not in (int, float) or value < 0 or key in INTEGER_FIELDS and type(value) is not int:
+                raise api.RequestError('document_report.err.items')
+            # Every extracted number needs explicit numeric support. No invented totals or conversions.
+            tokens = re.findall(r'(?<![\d.])\d+(?:\.\d+)?(?![\d.])', quote.replace(',', ''))
+            if value not in [float(n) for n in tokens]:
+                raise api.RequestError('proposal.err.quote')
+    scope = {k: api.clean_text(v or '', k, 160) for k, v in scope.items()}
+    if scope.get('activity_date'):
+        api.activity_values({'activity_name': title, 'activity_date': scope['activity_date']})
+    if fields.get('participant_count') is not None and scope.get('measure') not in ('attendances', 'online_attendances'):
+        raise api.RequestError('document_report.err.measure')
+    return dict(category=category, title=title, nature=raw['nature'], fields=fields, scope=scope, quote=quote, page=page)
 
 
 def as_text(items):

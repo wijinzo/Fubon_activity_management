@@ -749,8 +749,11 @@ on online / on site. `logic`: questionnaire responses > attendance; person-hours
 the activity's hours; questionnaire answered before the activity date; activity dates outside a parseable reporting
 period (two dates, or a year). `name`: two lecturer / organization names that differ in one character. A clue
 marked approximate within 10% of the records is `approx` (information, not open). The program never picks a value.
-Review › Data conflicts shows the values side by side with their sources; a person adopts one (the others are
-marked not adopted, nothing is deleted), edits the record, or marks both right with a note (editable later).
+Review › Data conflicts shows the values side by side with their sources; a person adopts one, edits the record, or
+marks both right with a note (editable later). When every value on a `value` card is a record of the same Data
+category, adopting one excludes the other records (stored in `conflict_overrides`, so totals count the adopted value
+once; Undo returns them to pending review). When a value comes from a clue or document, adopting only records the
+choice (the toast says the data were not changed and points to Edit data).
 Decisions (`conflict_decisions`) are keyed by the conflict's content (rule + item references + values): changed data
 produce a new open conflict, fixed data make it disappear; every decision can be undone.
 `PATCH /api/activities/{id}/conflicts` body `{key, decision: "adopt"|"both"|null, choice, note}`.
@@ -987,6 +990,8 @@ prose or confirm report records. Existing documents are not automatically rescan
   `output_item`, `output_quantity`, `output_unit`, plus the existing separate unique-person/registration/response counts.
   All three categories support `content_description` and `data_nature`. Legacy records default to actual.
   Currency is required with money. Numeric values must be finite and nonnegative; count fields must be integers.
+  Numbers also have upper limits that catch typing mistakes (`server.FIELD_MAX`, e.g. 10,000,000 participants,
+  10,000 working hours per person).
 - During extraction every number must be explicitly supported by Arabic numerals in its quotation; unsupported
   Chinese-number-only quantities stay descriptions. No inferred totals, unit conversions, unique-person estimates
   or achieved impacts. Exact source-text quotation checks apply to TXT/DOCX; image/PDF quotes require visual review.
@@ -1082,6 +1087,85 @@ unchanged. The screens group them by source file and sheet (`source.file_id` + `
   The filter ends on Show all, choosing a category from Overview, or leaving the SROI data page.
 - SROI data and review lists put pending-review records first, then confirmed, then excluded; the chosen sort order
   applies within each group. Questionnaire cards with pending records come first.
+
+## Walk-through fixes (2026-12-10)
+
+- Upload: the same photo, sign-in sheet, document or audio uploaded again to an activity is not stored twice (content
+  SHA-256, any name); the batch shows "Original reused", as for workbooks.
+- Document scans (`proposal.py`): an item the model got wrong (number not in its quote, quote not in the text) is left
+  out and counted in the message instead of failing the scan. An amount whose currency is not written (e.g. only
+  「元」) is kept as text in `content_description` (「金額 24,000（未註明幣別，確認時請補上）」).
+- Questionnaire cards: 「確認這份問卷」 confirms the records read directly from the answers; values inferred from the
+  questionnaire stay pending and are confirmed one by one. Review hint queues (missing fields, inferred values, …)
+  list and count only records still pending review.
+- An Impact record imported from an uploaded file counts that file as its evidence when confirmed; its row says
+  「來自上傳檔案」 instead of 「已連結 0 份上傳資料」.
+- Impact desk: saving a new draft moves the URL to the saved draft (the desk no longer resets to a blank one); a
+  side-panel button pressed right after typing works on the first click. Integration copies the quantitative results
+  of the drafts it used into the final impact, and the final desk lists how many of their sources it no longer cites.
+- Impact list: grouped by what reaches the report (pending / in the report / merged material), each row saying
+  whether it goes into the report; integration is marked optional. The slide table's Impact cell now lists every
+  confirmed Impact (final impacts first) instead of only final impacts when one exists; merged drafts stay out.
+- Adopting a clue found in a note returns to the note (it has no uploaded file). 「新增紀錄」 on the Questionnaire tab
+  asks for a category.
+
+## Flow and wording pass (2026-12-10)
+
+- Workspace tabs follow the work order: 總覽 · 上傳資料 · SROI 資料 · 審核 · 衝擊 · 報告. Overview starts with one
+  suggested next step (upload → finish file setup → review N items → write the impact → check the report).
+- Home: with no activities at all, a first-use panel explains the four steps and offers 新增活動 / 開啟範例; "no
+  match" is kept for filters. 封存活動 is a plain button and hidden when there is nothing to archive.
+- An activity whose only data are observation notes is shown as 草稿, not 已審核.
+- SROI data tabs never overlap: questionnaire records (any category) are only under 問卷, so the tab counts add up to
+  全部紀錄; the questionnaire tab has no empty "0–0" pager.
+- Upload: the purpose is guessed from the file name first (簽到/出席 → sign-in sheet, 問卷/回饋/滿意度 →
+  questionnaire, 企劃/計畫書/成果報告 → document), then from the extension. Labels: 問卷, 資料表格. While a batch runs
+  the dialog says to keep it open and what Stop does; a file whose processing failed says to set it up by hand.
+- Table reading adds 辦理場次 (`session_count`) and 產出成果 (`output_item`; 「短片12部」 → item 短片, quantity 12,
+  unit 部) for outputs sheets; the slide table and the appendix list sessions and works, and a row with both a count
+  and a work keeps its attendance.
+- Slide inputs: hand-written personnel types (志工, 實習生…) keep their own line; only rows without a type are
+  「類別未註明的人力」. Rating and choice shares read 「5 分：8 人（66.7%）」; the slide's positive-feedback line now
+  also works for numeric scales. Appendix: questionnaire output rows without counts are left out; attendance by
+  organization falls back to the participant group.
+- Impact sources and citations carry `show_title` / `show_location` / `show_text` (zh-TW) for the desk and for new
+  `evidence_reference` text; the original fields and fingerprints are unchanged, so no citation goes stale.
+- Confirmations use the app's own dialog (`askConfirm`) for archive, delete, confirming an Impact, leaving an unsaved
+  desk (the draft stays in the browser), deleting an example and copying a slide with gaps. Batch delete lists the
+  records. Photo people counts have an explicit 「採用為參與人數」 button, and adopting warns when other participant
+  counts already exist. Choosing a print-like (fully filled, even) sign-in column warns that it may not be signatures.
+- Questionnaire setup: importing with an unconfirmed rating question opens that question instead of only an error.
+- Impact list: 新增草稿 is a visible button; 確認衝擊 explains why it is disabled; step 1 reads 撰寫草稿.
+- Wording: no developer terms (客戶, API 端點); history names for every recorded action; file details say 「整理內容的
+  核對」 and show 「另被其他紀錄引用為佐證」 only when there are such records. English: singular/plural summaries and
+  year-month-day dates. Phone widths: record tables scroll inside their panel.
+
+## Office downloads, duplicating an activity, reusing questionnaire settings (2026-12-10)
+
+- **Office downloads.** The report tab's download menu offers PowerPoint, Word, Excel and the existing web page.
+  `GET /api/activities/{id}/export?format=pptx|docx|xlsx` (office_export.py, standard library only) builds:
+  - pptx: one 16:9 slide with the four-column SROI table, using the same cells as the slide table.
+  - docx: the same four sections, then the details of every confirmed impact (text without citation markers,
+    quantitative results, method, limitations, evidence).
+  - xlsx: the slide table, then one sheet per category (stakeholders, inputs, outputs, impact, observations) with
+    title, review status, fields and source.
+  All slide outputs (pptx, the web page download, the copied table and the 報告 tab preview) use the client layout:
+  a blue band (#3AA9CB) with the activity name in white and a narrow light box (#E6F3F8) at its right end for the
+  logo, green headings (#7CCF3A), pale green cells (#EEF7E8), a blue footer band, and columns of 16/17/33/34%.
+  The logo itself is not drawn; the box is left empty.
+  Without `format` the route is still the JSON export. Before downloading, pending slide edits are saved, and the
+  person is asked to confirm when the table still has gaps.
+- **Duplicate activity.** 「複製活動」 on the overview's activity information. `POST /api/activities/{id}/duplicate`
+  with `{activity_name, activity_date, copy_inputs}` creates a new activity with the same project, organisation,
+  reporting period, time and location. When `copy_inputs` is true, the non-excluded Inputs are copied as pending
+  records (source: manual, 「複製自「…」」, with `copied_from`). Files, outputs, impacts and notes are not copied.
+  The new activity's history has an `activity_duplicated` event.
+- **Reusing questionnaire settings.** For a worksheet with no saved settings, `GET /api/files/{id}/survey` returns
+  `earlier_config`: the saved settings of another questionnaire whose questions match by header text (at least half of
+  the non-identity questions, and at least two). Candidates in the same activity win, then the same project, then
+  the most recent. Question types and separators are reused. A rating keeps its order and positive answers, and counts
+  as confirmed, only when it offers the same answers as before. The setup dialog offers 「沿用設定」. Nothing is
+  applied until the person chooses it.
 
 ## Find and replace (2026-12-05)
 

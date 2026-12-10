@@ -156,6 +156,23 @@ class ReviewFlowTests(unittest.TestCase):
         self.assertEqual(rating["source"]["survey"]["excluded_rows"], [{"row_number": 4, "reason": "重複作答", "note": "earlier"}])
         self.assertNotIn("Beta Test", self.db_dump())
 
+    def test_a_repeated_questionnaire_offers_the_earlier_settings(self):
+        rows = [[46319.5 + i / 100, f"P{i} Test", f"p{i}@example.test", level, f"note {i}"]
+                for i, level in enumerate(["非常滿意", "滿意", "普通", "滿意"])]
+        fid = self.upload({"R": [HEADER] + rows})
+        sheet = self.call(f"/api/files/{fid}/survey")["json"]["sheets"][0]
+        self.assertIsNone(sheet["earlier_config"])
+        body = self.config(sheet)
+        rating = next(c for c in body["columns"] if c["type"] == "rating")
+        rating["positive"] = ["非常滿意"]
+        self.assertEqual(self.call(f"/api/files/{fid}/survey", "POST", body)["status"], "200 OK")
+        self.aid = self.call(f"/api/activities/{self.aid}/duplicate", "POST", {"activity_name": "Second session"})["json"]["id"]
+        fid2 = self.upload({"R": [HEADER] + [r[:3] + [r[3], r[4] + " again"] for r in rows]})
+        earlier = self.call(f"/api/files/{fid2}/survey")["json"]["sheets"][0]["earlier_config"]
+        self.assertEqual(earlier["activity_name"], "Synthetic review")
+        reused = next(c for c in earlier["columns"] if c["column"] == rating["column"])
+        self.assertEqual((reused["positive"], reused["confirmed"]), (["非常滿意"], True))
+
     def test_ignore_resolves_any_item_and_can_be_undone(self):
         fid = self.upload({"R": [HEADER] + ROWS}, {"R": {4: 1}})
         sheet = self.call(f"/api/files/{fid}/survey")["json"]["sheets"][0]

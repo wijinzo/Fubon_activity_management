@@ -205,9 +205,13 @@ write to SQLite. Old citation text remains visible for auditing.
 
 Impact is its own workspace tab (`#activity/{id}/impact`; old `#activity/{id}/data/impact…` links are rewritten,
 and Data no longer lists impact records). The tab shows a 4-step progress bar (AI 草擬 → 審核草稿 → 整合成最終衝擊 →
-確認進報告) with one primary action for the current step; other actions (Draft with AI, New Impact draft, Integrate,
-Example library) are in the "⋯" menu. Drafts are grouped (Final impacts, Topic drafts, Imported results — the
-last collapsed), newest first with their created time. A "新 / New" badge marks drafts this browser has not
+確認進報告; step 3 is marked 選用 "optional") with one primary action for the current step; other actions (Draft
+with AI, New Impact draft, Integrate, Example library) are in the "⋯" menu. When confirmed drafts are ready to
+integrate, Integrate is a secondary button next to View report, because confirmed drafts already go into the report.
+The list is grouped by what reaches the report: 待確認 (pending drafts and final impacts), 報告用的衝擊 (every
+confirmed topic draft and final impact), 已併入最終衝擊的素材 (integrated drafts, collapsed) and Imported results
+(collapsed); newest first with their created time. Each row says 會進報告 / 確認後才會進報告 / 不進報告：已併入「…」
+(naming the final impacts). The slide table's Impact cell lists every confirmed Impact, final impacts first. A "新 / New" badge marks drafts this browser has not
 opened yet (per viewer, `localStorage` `activity-manager-impact-seen`; the first visit marks everything seen).
 Each row has Delete; a draft integrated into a final impact cannot be deleted (server: `err.record_integrated`).
 

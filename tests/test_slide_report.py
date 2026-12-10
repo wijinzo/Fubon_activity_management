@@ -75,6 +75,15 @@ class SlideSummaryRuleTests(unittest.TestCase):
         self.assertIn("僅為當下回饋", text)
         self.assertNotIn("PRIVATE_PENDING", text)
 
+    def test_every_confirmed_impact_goes_in_but_merged_drafts_do_not(self):
+        final = {**sample("impact", {"evaluation_notes": "FINAL_TEXT"}, title="最終"), "ai_draft": {"kind": "final"}}
+        kept = sample("impact", {"evaluation_notes": "KEPT_DRAFT"}, title="另一個主題")
+        merged = {**sample("impact", {"evaluation_notes": "MERGED_DRAFT"}), "review_status": "integrated"}
+        text = slide_report.impact({"records": [kept, merged, final]})
+        self.assertTrue(text.startswith("1.最終"))
+        self.assertIn("2.另一個主題", text)
+        self.assertNotIn("MERGED_DRAFT", text)
+
 
 class SlideReportTests(unittest.TestCase):
     # Reuse the app test harness (temp data dir, WSGI calls) without re-running its tests.

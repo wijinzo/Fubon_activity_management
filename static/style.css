@@ -86,3 +86,5 @@ dialog::backdrop{background:#102b3260}.modal-head{display:flex;justify-content:s
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 .form-draft-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 12px;padding:8px 12px;border-radius:8px;background:var(--amber-bg);color:var(--amber)}
 .form-draft-bar span{flex:1;min-width:200px}
+.ask-dialog{width:min(480px,92vw);border:0;border-radius:10px;padding:22px 24px;box-shadow:0 18px 50px #16323c40}.ask-dialog::backdrop{background:#16323c55}.ask-dialog p{white-space:pre-line;font-size:14px;line-height:1.6;margin:0 0 18px}.ask-dialog .modal-actions{display:flex;justify-content:flex-end;gap:10px}
+.delete-list{max-height:40vh;overflow:auto;margin:0 0 14px;padding-left:20px;font-size:13px;display:grid;gap:6px}

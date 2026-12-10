@@ -47,3 +47,47 @@ def recompute(db,file,sheet,records,version,api):
         db.execute('UPDATE records SET review_status="excluded",source_json=?,updated_at=? WHERE id=?',
             (json.dumps(source,ensure_ascii=False),api.now(),previous['id']))
         api.record_event(db,file['activity_id'],previous['id'],'survey_record_superseded',{'settings_version':version},label=previous['title'])
+
+
+def _norm(header):
+    return ''.join(str(header or '').split()).lower()
+
+
+def earlier_config(db, file, columns):
+    """Settings from an earlier questionnaire whose questions match these columns, so a repeated questionnaire does not
+    have to be set up again. Questions are matched by header text; a rating keeps its order and positive answers only
+    when it offers the same answers as before. Prefers the same activity, then the same project, then the most recent."""
+    wanted = {_norm(c['header']): c for c in columns if not c.get('identity') and _norm(c.get('header'))}
+    if len(wanted) < 2:
+        return None
+    activity = db.execute('SELECT project_id FROM activities WHERE id=?', (file['activity_id'],)).fetchone()
+    project = activity['project_id'] if activity else ''
+    rows = db.execute('''SELECT s.file_id,s.sheet_name,s.config_json,f.name AS file_name,f.activity_id,f.created_at,
+                                a.activity_name,a.project_id,st.stats_json
+                         FROM survey_settings s JOIN files f ON f.id=s.file_id JOIN activities a ON a.id=f.activity_id
+                         JOIN survey_column_stats st ON st.file_id=s.file_id AND st.sheet_name=s.sheet_name
+                         WHERE s.file_id<>? AND a.deleted_at='' ''', (file['id'],)).fetchall()
+    best = None
+    for row in rows:
+        headers = {c['column']: _norm(c.get('header')) for c in json.loads(row['stats_json'])}
+        old = {headers[c['column']]: c for c in json.loads(row['config_json'])['columns'] if headers.get(c['column'])}
+        matched = [key for key in wanted if key in old]
+        rank = (len(matched), row['activity_id'] == file['activity_id'], bool(project) and row['project_id'] == project, row['created_at'])
+        if len(matched) * 2 >= len(wanted) and (best is None or rank > best[0]):
+            best = (rank, row, old, matched)
+    if not best:
+        return None
+    _, row, old, matched = best
+    result = []
+    for key in matched:
+        column, entry = wanted[key], old[key]
+        item = {'column': column['column'], 'type': entry['type']}
+        if entry['type'] == 'rating':
+            same = sorted(entry.get('scale') or []) == sorted(str(v) for v in column.get('scale') or [])
+            if same:
+                item.update(scale=list(entry['scale']), positive=list(entry.get('positive') or []), confirmed=True)
+        if entry['type'] == 'multiple':
+            item['separator'] = entry.get('separator') or ','
+        result.append(item)
+    return {'file_name': row['file_name'], 'sheet_name': row['sheet_name'], 'activity_name': row['activity_name'],
+            'matched': len(matched), 'questions': len(wanted), 'columns': result}

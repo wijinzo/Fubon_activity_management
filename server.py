@@ -2,6 +2,7 @@
 import argparse
 from contextlib import contextmanager
 import base64
+import hashlib
 import datetime as dt
 import json
 from html import escape
@@ -22,6 +23,7 @@ from localization import Msg, as_msg, field_label, t
 from workspace import enrich_activity
 import impact_workflow
 import impact_ai
+import office_export
 import slide_report
 import conflicts
 import document_report
@@ -286,6 +288,13 @@ def get_project(db, project_id):
     return project
 
 
+# Upper limits that catch typing mistakes (an extra zero, a pasted phone number) before they reach totals and reports.
+FIELD_MAX = {"personnel_count": 100_000, "participant_count": 10_000_000, "unique_participant_count": 10_000_000,
+             "registration_count": 10_000_000, "response_count": 10_000_000, "session_count": 100_000,
+             "working_hours": 10_000, "activity_duration_hours": 10_000, "total_person_hours": 10_000_000,
+             "resource_quantity": 1_000_000_000, "output_quantity": 1_000_000_000, "financial_amount": 1_000_000_000_000}
+
+
 def validate_record(body, custom_fields=()):
     if body.get("category") not in CATEGORIES:
         raise RequestError("err.unknown_category")
@@ -306,6 +315,8 @@ def validate_record(body, custom_fields=()):
             raise RequestError("err.non_negative_integer", label=field_label(key))
         if key in ("working_hours", "total_person_hours", "resource_quantity", "activity_duration_hours", "financial_amount", "output_quantity") and value is not None and (type(value) not in (int, float) or value < 0):
             raise RequestError("err.non_negative_number", label=field_label(key))
+        if key in FIELD_MAX and type(value) in (int, float) and value > FIELD_MAX[key]:
+            raise RequestError("err.number_too_large", label=field_label(key), max=f"{FIELD_MAX[key]:,}")
         custom = next((f for f in custom_fields if f["key"] == key), None)
         if custom and custom["field_type"] == "number" and value is not None and (type(value) not in (int, float) or value < 0):
             raise RequestError("err.non_negative_number", label=custom["label"])
@@ -432,8 +443,36 @@ def check_confirmation(db, activity_id, record_ids):
             raise RequestError("err.citations_stale")
         if any(c["review_status"] != "confirmed" for c in record.get("citations", [])):
             raise RequestError("err.confirm_citations_first")
-        if record["category"] == "impact" and (not record["evidence_ids"] and not record["fields"].get("evidence_reference")):
+        # A record imported from an uploaded file already has that file as its evidence.
+        from_file = any(f["id"] == record["source"].get("file_id") for f in records_activity["files"])
+        if record["category"] == "impact" and (not record["evidence_ids"] and not from_file and not record["fields"].get("evidence_reference")):
             raise RequestError("err.impact_needs_evidence")
+
+
+def duplicate_activity(db, source_id, body):
+    """A new activity that starts from another one: its details and project, and optionally its Inputs (people and
+    resources usually repeat between sessions), copied as pending records. Files, outputs and notes are not copied."""
+    source = get_activity(db, source_id)
+    values = activity_values({"activity_name": body.get("activity_name", ""), "project_name": source.get("project_name") or "",
+                              "activity_date": body.get("activity_date", ""), "notes": source.get("notes") or ""})
+    aid = "act_" + uuid.uuid4().hex
+    db.execute("INSERT INTO activities(id,activity_name,project_name,activity_date,notes,is_demo,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+               (aid, *values, 0, now(), now()))
+    save_activity_extras(db, aid, {k: source.get(k) or "" for k in ("organization_name", "reporting_period", "activity_time", "location")})
+    if source.get("project"):
+        assign_project(db, aid, {"project_id": source["project"]["id"]})
+    copied = 0
+    if body.get("copy_inputs") is True:
+        for record in source["records"]:
+            if record["category"] != "inputs" or record["review_status"] == "excluded":
+                continue
+            fields = {k: v for k, v in record["fields"].items() if k not in ("activity_date",)}
+            add_record(db, aid, {"category": "inputs", "title": record["title"].replace(source["activity_name"], values[0]), "fields": fields,
+                                 "source": {"kind": "manual", "label": str(t("activity.copied_from", name=source["activity_name"])),
+                                            "copied_from": {"activity_id": source_id, "record_id": record["id"]}}})
+            copied += 1
+    record_event(db, aid, aid, "activity_duplicated", {"from": source["activity_name"], "records": copied}, entity="activity", label=values[0])
+    return get_activity(db, aid)
 
 
 def save_activity_extras(db, activity_id, body):
@@ -681,6 +720,9 @@ def dispatch(method, path, body, query=None):
         slide_result = slide_report.dispatch(db, method, path, body, query, sys.modules[__name__])
         if slide_result is not None:
             return slide_result
+        export_result = office_export.dispatch(db, method, path, query, sys.modules[__name__])
+        if export_result is not None:
+            return export_result
         if path == "/api/activities" and method == "GET" and query.get("trash"):
             rows = activity_rows(db, trashed=True)
             for row in rows:
@@ -699,6 +741,9 @@ def dispatch(method, path, body, query=None):
             save_activity_extras(db, aid, body)
             assign_project(db, aid, body)
             return get_activity(db, aid)
+        match = re.fullmatch(r"/api/activities/(act_[a-f0-9]+)/duplicate", path)
+        if match and method == "POST":
+            return duplicate_activity(db, match[1], body)
         if path == "/api/projects" and method == "GET":
             return [dict(r) for r in db.execute('''SELECT p.*,
               (SELECT COUNT(*) FROM activities a WHERE a.project_id=p.id) AS activity_count,
@@ -854,6 +899,15 @@ def dispatch(method, path, body, query=None):
                     repeated = workbook_entries.duplicate(db, sys.modules[__name__], aid, content, ext)
                     if repeated is not None:
                         return repeated
+                else:
+                    # The same photo, sign-in sheet or document uploaded again is not saved twice (it could be counted twice).
+                    digest = hashlib.sha256(content).hexdigest()
+                    for same in db.execute("SELECT * FROM files WHERE activity_id=? AND size=? ORDER BY rowid", (aid, len(content))).fetchall():
+                        path = DATA / "uploads" / same["stored_name"]
+                        if path.suffix.lower() == ext and path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+                            result = get_activity(db, aid)
+                            result["upload_result"] = {"file_id": same["id"], "duplicate": True, "restored_sheets": []}
+                            return result
                 fid = "file_" + uuid.uuid4().hex
                 stored = fid + ext
                 target = DATA / "uploads" / stored
@@ -1044,6 +1098,7 @@ def dispatch(method, path, body, query=None):
                 proposals = [{"name": name, "imported": name in imported, "checklist": checklist(name),
                               "settings_version":settings.get(name,{}).get('version',0),
                               "saved_config":json.loads(settings[name]['config_json']) if name in settings else survey_settings.legacy_config(stored_stats[name]) if name in stored_stats else None,
+                              "earlier_config":None if name in settings or name in stored_stats else survey_settings.earlier_config(db,file,proposal["columns"]),
                               "blocking": analysis["sheets"][name]["blocking"],
                               "excluded_rows": len(state["decisions"].get(name, {})), **proposal}
                              for name in sheets if name not in removed_sheets and (proposal := proposal_for(name))]

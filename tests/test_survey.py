@@ -130,7 +130,7 @@ class SurveyUnitTests(unittest.TestCase):
         counts = survey.option_counts(["看電影, 罕見一, 罕見二", "看電影", "罕見三"], True)
         self.assertEqual(counts, {"看電影": 2, "其他": 2})
         text = survey._counts_text(counts, 3, True)
-        self.assertIn("其他 2（66.7%）", text)
+        self.assertIn("其他：2 人（66.7%）", text)
         self.assertIn("合計可超過 100%", text)
         _, records, _ = self.build()
         intention = next(r for r in records if r["source"].get("survey", {}).get("question") == HEADER[3])

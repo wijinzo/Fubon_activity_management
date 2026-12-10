@@ -28,8 +28,10 @@ _REQUIRED_HEADERS = {
 _TEMPLATE_HEADERS = {
     "personnel": {"活動名稱", "活動日期", "投入區間", "人力類別", "人員名稱", "人數", "工時", "小計", "備註"},
     "resources": {"活動名稱", "活動日期", "投入區間", "數量", "備註"},
-    "outputs": {"活動名稱", "活動日期", "活動時數", "參與人數", "參與對象", "所屬單位/學校", "成效評估方式", "量化評估結果", "評估特殊事項"},
+    "outputs": {"活動名稱", "活動日期", "活動時數", "參與人數", "參與對象", "所屬單位/學校", "辦理場次", "產出成果", "成效評估方式", "量化評估結果", "評估特殊事項"},
 }
+# 「短片12部」「繪本 1 本」: item, quantity and unit of a deliverable; anything else stays the item text.
+_DELIVERABLE = re.compile(r"^(?P<item>.*?\D)\s*(?P<qty>\d+(?:\.\d+)?)\s*(?P<unit>[^\d\s]{1,3})?$")
 # Header variants seen in client workbooks → canonical header (used only when the canonical one is absent).
 _HEADER_ALIASES = {"人員類別": "人力類別", "人員類型": "人員名稱", "小記": "小計"}
 # Columns listing people by name: checked against 人數, removed from original_values and stored only as
@@ -197,6 +199,17 @@ def read_sheets(file_path, display_dates=False):
     if str(file_path).lower().endswith(".csv"):
         return _read_csv(file_path)
     return _read_sheets(file_path, display_dates)
+
+
+def _deliverable(text):
+    if not text:
+        return {}
+    match = _DELIVERABLE.match(text)
+    if not match:
+        return {"output_item": text}
+    quantity = float(match["qty"])
+    return {"output_item": match["item"].strip(), "output_quantity": int(quantity) if quantity.is_integer() else quantity,
+            "output_unit": match["unit"] or None}
 
 
 def _number(value, warnings, label, integer=False):
@@ -658,14 +671,20 @@ def parse_excel(file_path, context):
                     f"{row_activity_name} - 利害關係人{suffix}", stakeholder_fields,
                     file_id, sheet_name, row_number, row_activity_name, activity_date,
                 ))
+            sessions = _number(
+                row.get("辦理場次"), warnings, t("excel.label_at_row", header="辦理場次", row=row_number), integer=True
+            )
+            deliverable = _deliverable(_text(row.get("產出成果")))
             if any(value is not None for value in (
-                participant_group, organization, participant_count, duration
-            )):
+                participant_group, organization, participant_count, duration, sessions
+            )) or deliverable:
                 output_fields = {
                     "participant_group": participant_group,
                     "organization_name": organization,
                     "participant_count": participant_count,
                     "activity_duration_hours": duration,
+                    **({"session_count": sessions} if sessions is not None else {}),
+                    **deliverable,
                 }
                 records.append(_record(
                     "outputs", f"{row_activity_name} - 活動產出{suffix}", output_fields,
@@ -817,6 +836,15 @@ def _column_summary(category, entries):
             hours, notes = _session_hours(group)
             if attendances is not None:
                 parts.append(t("report.sum.attendances", count=f"{attendances:g}"))
+            sessions = _sum_numbers(r["fields"].get("session_count") for r in group)
+            if sessions is not None:
+                parts.append(t("report.sum.sessions", count=f"{sessions:g}"))
+            works = list(dict.fromkeys(f"{_text(r['fields'].get('output_item'))}{'' if r['fields'].get('output_quantity') is None else ' ' + format(r['fields']['output_quantity'], 'g')}{_text(r['fields'].get('output_unit'))}"
+                                       for r in group if _text(r["fields"].get("output_item"))))
+            if works:
+                parts.append(t("report.sum.deliverables", value="、".join(works)))
+            if not parts and not notes and all(r.get("source", {}).get("survey") for r in group):
+                continue  # a questionnaire's output record without counts says nothing here
             if hours is not None:
                 parts.append(t("report.sum.hours", count=f"{hours:g}"))
             names = {r.get("source", {}).get("activity_name") or r.get("title", "") for r in group}
@@ -932,7 +960,9 @@ def _render_report(activity, records, lang):
             value = fields.get(value_key)
             if record["category"] != category or type(value) not in (int, float):
                 continue
-            group = display_text(fields.get(group_key), False, group_key)
+            # Attendance by organization falls back to the participant group, so rows without a school are not "not provided".
+            key = fields.get(group_key) or (fields.get("participant_group") if group_key == "organization_name" else None)
+            group = display_text(key, False, group_key)
             groups[group] = groups.get(group, 0) + value
         maximum = max([1, *groups.values()])
         rows = "".join(f'<div class="bar-row"><span>{escape(str(key))}</span><div class="track"><div style="width:{100 * value / maximum:g}%"></div></div><strong>{value:g}</strong></div>' for key, value in sorted(groups.items(), key=lambda item: item[1], reverse=True)[:8])

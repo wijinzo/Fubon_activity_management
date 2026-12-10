@@ -137,7 +137,7 @@ class AudioWorkflowTests(unittest.TestCase):
         self.fixture.tearDown()
 
     def upload_audio(self, purpose="audio", name="staff.m4a"):
-        body = {"name": name, "content": base64.b64encode(b"synthetic-audio").decode(), "purpose": purpose}
+        body = {"name": name, "content": base64.b64encode(f"synthetic-audio {name}".encode()).decode(), "purpose": purpose}
         return next(f for f in self.call(f"/api/activities/{self.aid}/files", "POST", body)["json"]["files"] if f["name"] == name)
 
     def process(self, fid, **body):

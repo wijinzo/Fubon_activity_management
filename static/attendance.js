@@ -98,8 +98,8 @@ function attCellShape(dark,w,x0,y0,x1,y1){
   for(let y=c;y<d;y++){let n=0;for(let x=a;x<b;x++)n+=dark[y*w+x];if(n>=2){if(top<0)top=y;bottom=y;}}
   return top<0?null:{top:(top-c)/(d-c),height:(bottom-top+1)/(d-c)};
 }
-function attPickColumns(grid,dark,header){
-  // Sign-in columns without reading text: handwriting (irregular ink shape) or partly empty, near the right edge.
+// Per column: share of used rows with ink, and how irregular the ink is (handwriting varies, print does not).
+function attColumnStats(grid,dark,header){
   const {xs,ys,w}=grid,n=xs.length-1,used=[];
   for(let r=header;r<ys.length-1;r++)if(xs.slice(0,-1).some((x,c)=>attInk(dark,w,x,ys[r],xs[c+1],ys[r+1])>=ATT_LOCAL.blank))used.push(r);
   if(!used.length)return [];
@@ -111,6 +111,12 @@ function attPickColumns(grid,dark,header){
     const fill=filled/used.length,irregular=shapes.length>=2?sd(shapes.map(s=>s.height))+sd(shapes.map(s=>s.top)):0;
     cols.push({c,width:xs[c+1]-xs[c],fill,irregular,sign:fill>=.05&&(irregular>=.08||fill<.9)});
   }
+  return cols;
+}
+function attPickColumns(grid,dark,header){
+  // Sign-in columns without reading text: handwriting (irregular ink shape) or partly empty, near the right edge.
+  const cols=attColumnStats(grid,dark,header);
+  if(!cols.length)return [];
   let picked=cols.filter(col=>col.sign);
   if(!picked.length){const last=[...cols].reverse().find(col=>col.fill>=.05);return last?[last.c]:[];}
   // Keep the contiguous run ending at the rightmost candidate, and drop leading columns of a clearly different width
@@ -322,6 +328,9 @@ prepareFile=function(file){
     drawOverlay();
     if(!local.selected.size){$('#attendance-message').textContent=t('att.pick_one');return;}
     rejudgeCurrent();
+    // Filled on every row with even, print-like ink: probably a printed column (unit, name list), not signatures.
+    const col=attColumnStats(local.grid,local.dark,headerRows())[c];
+    if(local.selected.has(c)&&col&&!col.sign&&col.fill>=.9)toast(t('att.not_signature_column',{n:c+1}));
   });
   $('#attendance-header')?.addEventListener('change',()=>{drawOverlay();rejudgeCurrent();});
   $('#attendance-detect').onclick=()=>judgeAll(false);

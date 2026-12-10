@@ -73,7 +73,7 @@ class ChoiceDetectionTests(unittest.TestCase):
         records = survey.build_records("S", test_survey.sheet_rows([HEADER] + ROWS), confirmed, "file_x", "x.xlsx", [])
         films = next(r for r in records if r["source"].get("survey", {}).get("column") == 4)
         self.assertEqual(films["source"]["choice"]["separator"], "、")
-        self.assertIn("Film A 3", films["fields"]["content_description"])
+        self.assertIn("Film A：3 人", films["fields"]["content_description"])
 
     def test_column_statistics(self):
         rows = test_survey.sheet_rows([HEADER] + ROWS)
@@ -162,7 +162,7 @@ class EvidenceWorkflowTests(unittest.TestCase):
                                              "column": "表單回覆:5", "column_label": "想和我們說的話"})
         self.assertTrue(any(k.startswith("record:") for k in by_key))  # record units kept for compatibility
         stats = by_key[f"stats:{fid}:表單回覆:2"]
-        self.assertIn("非常滿意 4", stats["text"])
+        self.assertIn("非常滿意：4 人", stats["text"])
         inputs = by_key["summary:activity:inputs"]
         self.assertIn("internal 6", inputs["text"])
         self.assertIsNone(inputs["group"]["file_id"])

@@ -45,6 +45,20 @@ try{initialSidebarCollapsed=localStorage.getItem('activity-manager-sidebar-colla
 setSidebarCollapsed(initialSidebarCollapsed,false);
 sidebarToggle.addEventListener('click',()=>setSidebarCollapsed(!document.body.classList.contains('sidebar-collapsed')));
 const modal = $('#modal');
+// The app's own confirmation (replaces the browser's confirm()): a second dialog above any open one.
+// Resolves true on the confirm button, false on Cancel / Esc.
+function askConfirm(message,{ok=t('common.confirm'),danger=false}={}){
+  let ask=document.getElementById('ask-dialog');
+  if(!ask){ask=document.createElement('dialog');ask.id='ask-dialog';ask.className='ask-dialog';ask.setAttribute('aria-labelledby','ask-text');document.body.appendChild(ask);}
+  ask.innerHTML=`<p id="ask-text"></p><div class="modal-actions"><button type="button" class="btn" data-ask="no">${t('common.cancel')}</button><button type="button" class="btn ${danger?'danger':'primary'}" data-ask="yes"></button></div>`;
+  ask.querySelector('#ask-text').textContent=message;ask.querySelector('[data-ask="yes"]').textContent=ok;
+  return new Promise(resolve=>{
+    const done=value=>{ask.onclick=ask.oncancel=null;if(ask.open)ask.close();resolve(value);};
+    ask.onclick=e=>{const b=e.target.closest('[data-ask]');if(b){e.stopPropagation();done(b.dataset.ask==='yes');}};
+    ask.oncancel=e=>{e.preventDefault();done(false);};
+    ask.showModal();ask.querySelector('[data-ask="yes"]').focus();
+  });
+}
 let activity = null, activities = [], currentCategory = 'stakeholders', routeGeneration = 0;
 const expandedGroupKeys = new Set();
 const groupsToOpen = new Set();
@@ -152,6 +166,12 @@ function activityForm(edit=false) {
   const a = edit ? activity : {};
   openModal(edit?t('app.activity_details'):t('app.new_activity'),`<form id="activity-form">${field('activity_name',sampleText(a.activity_name,a.is_demo),'text',true)}<div class="form-grid">${field('project_name',sampleText(a.project_name,a.is_demo))}${field('activity_date',a.activity_date,'date')}</div>${field('notes',a.notes,'long')}${actionsFooter(edit?t('common.save_changes'):t('app.create_activity'))}</form>`);
   $('#activity-form').addEventListener('submit',e=>{e.preventDefault();formSubmit(e.target,async fd=>{const values=Object.fromEntries(fd);if(edit)for(const k of ['activity_name','project_name'])if(values[k]===sampleText(a[k],a.is_demo))values[k]=a[k];const result=await api(edit?`/activities/${a.id}`:'/activities',edit?'PATCH':'POST',values);modal.close();activity=result;if(edit){renderWorkspace();}else{location.hash=`activity/${result.id}`;}toast(edit?t('app.activity_saved'):t('app.activity_created'));});});
+}
+
+function duplicateForm() {
+  const a=activity, inputs=a.records.filter(r=>r.category==='inputs'&&r.review_status!=='excluded').length;
+  openModal(t('app.duplicate_title'),`<form id="duplicate-form"><p class="muted">${t('app.duplicate_hint',{name:esc(a.activity_name)})}</p>${field('activity_name',t('app.duplicate_name',{name:a.activity_name}),'text',true)}${field('activity_date','','date')}${inputs?`<label class="check-row"><input type="checkbox" name="copy_inputs" checked> ${t('app.duplicate_inputs',{n:inputs})}</label>`:''}${actionsFooter(t('app.duplicate_submit'))}</form>`);
+  $('#duplicate-form').addEventListener('submit',e=>{e.preventDefault();formSubmit(e.target,async fd=>{const values=Object.fromEntries(fd);const result=await api(`/activities/${a.id}/duplicate`,'POST',{activity_name:values.activity_name,activity_date:values.activity_date,copy_inputs:!!values.copy_inputs});modal.close();activity=result;location.hash=`activity/${result.id}`;toast(t('app.duplicate_done'));});});
 }
 
 function renderList() {
@@ -302,7 +322,7 @@ function deleteRecord(record) {
 }
 
 function deleteSelectedRecords(records) {
-  openModal(t('app.delete_selected_title'),`<p>${t('app.delete_selected_body',{n:records.length})}</p><form id="delete-selected-form"><p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button class="btn" type="button" data-action="close-modal">${t('common.cancel')}</button><button class="btn danger" type="submit">${t('app.delete_n_records',{n:records.length})}</button></div></form>`);
+  openModal(t('app.delete_selected_title'),`<p>${t('app.delete_selected_body',{n:records.length})}</p><ul class="delete-list">${records.slice(0,30).map(r=>`<li><strong>${esc(r.title)}</strong> <span class="muted">${esc(label(r.category))} · ${esc(label(r.review_status))}</span></li>`).join('')}${records.length>30?`<li class="muted">${t('app.and_n_more',{n:records.length-30})}</li>`:''}</ul><form id="delete-selected-form"><p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button class="btn" type="button" data-action="close-modal">${t('common.cancel')}</button><button class="btn danger" type="submit">${t('app.delete_n_records',{n:records.length})}</button></div></form>`);
   $('#delete-selected-form').addEventListener('submit',e=>{e.preventDefault();formSubmit(e.target,async()=>{const ids=records.map(record=>record.id);activity=await api(`/activities/${activity.id}/delete-records`,'POST',{record_ids:ids});ids.forEach(id=>selectedRecordIds.delete(id));modal.close();renderWorkspace();toast(t('app.n_records_deleted',{n:ids.length}));});});
 }
 
@@ -345,6 +365,7 @@ document.addEventListener('click',async e=>{
     if(action==='close-modal')modal.close();
     if(action==='new')await activityForm();
     if(action==='edit-activity')await activityForm(true);
+    if(action==='duplicate-activity')duplicateForm();
     if(action==='demo'){setButtonBusy(button,true);const result=await api('/demo','POST',{});location.hash=`activity/${result.id}`;}
     if(action==='tab'){selectedRecordIds.clear();currentCategory=button.dataset.category;renderWorkspace();$('#tab-'+currentCategory).focus();}
     if(action==='add-record')recordForm();

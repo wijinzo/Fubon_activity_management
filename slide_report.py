@@ -21,7 +21,7 @@ HEADINGS = {"stakeholders": "利害關係人", "inputs": "投入", "outputs": "�
 BLANK = "＿"
 MAX_TEXT = 6000
 _LECTURER_TITLE = re.compile(r" - 講師 - (.+?)(?: \(\d{4}-\d{2}-\d{2}\))?$")
-_POSITIVE = re.compile(r"正向[^0-9]*([\d.]+%)（n=(\d+)）")
+_POSITIVE = re.compile(r"正向（[^）]*）([\d.]+%)（n=(\d+)）")
 _MARKER = re.compile(r"\s*\[\d+\]")
 
 
@@ -94,11 +94,11 @@ def inputs(activity):
         fields = record["fields"]
         if fields.get("resource_item") is not None:
             resources.setdefault((_text(fields["resource_item"]), _text(fields.get("resource_unit"))), []).append(fields.get("resource_quantity"))
-        elif fields.get("personnel_type") == "internal":
+        elif fields.get("personnel_type") == "internal" or _text(fields.get("personnel_type")) in ("內部", "內部人員", "內部人力", "員工"):
             people["internal"].append(record)
         elif "講師" in _text(fields.get("personnel_role")):
             people["lecturer"].append(record)
-        elif fields.get("personnel_type") == "external":
+        elif fields.get("personnel_type") == "external" or _text(fields.get("personnel_type")) in ("外部", "外部人員", "外部人力"):
             people["external"].append(record)
         else:
             people["unclassified"].append(record)
@@ -114,7 +114,7 @@ def inputs(activity):
         values = [r["fields"].get("total_person_hours") for r in group]
         return _num(_sum(values)) if values and all(type(v) in (int, float) for v in values) else BLANK
     lines = []
-    letters = iter("abcdefgh")
+    letters = iter("abcdefghijklmnopqrstuvwxyz")
     if people["internal"]:
         roles = "、".join(x for x in dict.fromkeys(_text(r["fields"].get("personnel_role")) for r in people["internal"]) if x)
         lines.append(f"{next(letters)}.內部人力{count(people['internal'])}{f'（{roles}）' if roles else ''}，共計{hours(people['internal'])}人時")
@@ -127,8 +127,12 @@ def inputs(activity):
             lines.append(f"{next(letters)}.外部講師{count(single)}，共計{hours(single)}人時")
         if teams:
             lines.append(f"{next(letters)}.講師團隊{count(teams)}，共計{hours(teams)}人時")
-    if people["unclassified"]:
-        lines.append(f"{next(letters)}.未分類人力{count(people['unclassified'])}，共計{hours(people['unclassified'])}人時")
+    # Other types written by hand (志工, 實習生…) keep their own name; only rows with no type are "類別未註明".
+    named = {}
+    for record in people["unclassified"]:
+        named.setdefault(_text(record["fields"].get("personnel_type")), []).append(record)
+    for name, group in sorted(named.items(), key=lambda item: item[0] == ""):
+        lines.append(f"{next(letters)}.{name or '類別未註明的人力'}{count(group)}，共計{hours(group)}人時")
     resource_lines = []
     for (name, unit), values in resources.items():
         quantity = _num(_sum(values)) if all(type(v) in (int, float) for v in values) else None
@@ -149,8 +153,8 @@ def _output_sentence(group):
         pieces.append(f"辦理{total(sessions) or BLANK}場")
     # Deliverable rows and session-only rows are not attendance rows; every other row needs a count.
     attendance = [r["fields"].get("participant_count") for r in group
-                  if not _text(r["fields"].get("output_item"))
-                  and not (r["fields"].get("session_count") is not None and r["fields"].get("participant_count") is None)]
+                  if r["fields"].get("participant_count") is not None
+                  or not _text(r["fields"].get("output_item")) and r["fields"].get("session_count") is None]
     if attendance:
         pieces.append(f"共{total(attendance) or BLANK}人次參與")
     deliverables = []
@@ -214,8 +218,9 @@ def outputs(activity):
 def impact(activity):
     records = [r for r in _confirmed(activity, "impact")
                if ((r.get("source") or {}).get("survey") or {}).get("rule") != "rating_distribution"]
-    finals = [r for r in records if (r.get("ai_draft") or {}).get("kind") == "final"]
-    chosen = finals or records
+    # Every confirmed Impact goes in: drafts merged into a final impact are `integrated`, not confirmed, so nothing is
+    # said twice. Final impacts come first.
+    chosen = sorted(records, key=lambda r: (r.get("ai_draft") or {}).get("kind") != "final")
     parts = []
     seen = set()
     for record in chosen:
@@ -273,19 +278,25 @@ def cells(db, activity):
     return out
 
 
+
 def render_html(activity, cell_map):
     """Standalone slide table (client colours). Plain text, escaped; line breaks kept."""
     rows = "".join(f"<td>{html.escape(cell_map[c]['text'])}</td>" for c in CELLS)
     heads = "".join(f"<th>{HEADINGS[c]}</th>" for c in CELLS)
     title = html.escape(activity.get("activity_name") or "")
     return f"""<!doctype html><html lang="zh-Hant-TW"><head><meta charset="utf-8"><title>{title}</title><style>
-body{{margin:24px;font:16px/1.55 "Noto Sans TC","Microsoft JhengHei",sans-serif;color:#1b1b1b}}
-h1{{font-size:24px;margin:0 0 12px}}table{{width:100%;border-collapse:collapse;table-layout:fixed;background:#eef7e8}}
-th{{background:#7ccf3a;color:#fff;font-size:19px;padding:6px;border:1px solid #cfe9bd;letter-spacing:2px}}
-td{{vertical-align:top;padding:8px 10px;border:1px solid #cfe9bd;white-space:pre-wrap}}
-col.c1{{width:19%}}col.c2{{width:22%}}col.c3{{width:27%}}col.c4{{width:32%}}
-@media print{{@page{{size:A4 landscape;margin:12mm}}}}</style></head><body><h1>{title}</h1>
-<table><colgroup><col class="c1"><col class="c2"><col class="c3"><col class="c4"></colgroup><tr>{heads}</tr><tr>{rows}</tr></table></body></html>"""
+body{{margin:24px;font:15px/1.6 "Noto Sans TC","Microsoft JhengHei",sans-serif;color:#404040}}
+.slide{{border:1px solid #2f8fae;background:#eef7e8;display:flex;flex-direction:column;min-height:calc(100vh - 50px)}}
+.band{{display:flex;background:#3aa9cb;min-height:84px}}.band h1{{flex:1;margin:0;padding:18px 32px;color:#fff;font-size:30px;align-self:center}}
+.logo{{width:10%;background:#e6f3f8}}.foot{{background:#3aa9cb;height:36px;margin-top:auto}}
+table{{width:100%;border-collapse:collapse;table-layout:fixed}}
+th{{background:#7ccf3a;color:#fff;font-size:17px;padding:3px;border:1px solid #cfe9bd;letter-spacing:2px}}
+td{{vertical-align:top;padding:8px 10px;border:1px solid #cfe9bd;white-space:pre-wrap;font-size:14px;height:calc(100vh - 230px)}}
+col.c1{{width:16%}}col.c2{{width:17%}}col.c3{{width:33%}}col.c4{{width:34%}}
+@media print{{@page{{size:A4 landscape;margin:8mm}}body{{margin:0}}.slide{{min-height:0}}td{{height:140mm}}}}</style></head><body><div class="slide">
+<div class="band"><h1>{title}</h1><div class="logo"></div></div>
+<table><colgroup><col class="c1"><col class="c2"><col class="c3"><col class="c4"></colgroup><tr>{heads}</tr><tr>{rows}</tr></table>
+<div class="foot"></div></div></body></html>"""
 
 
 def dispatch(db, method, path, body, query, api):

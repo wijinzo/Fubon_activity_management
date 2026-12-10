@@ -346,8 +346,14 @@ def option_counts(answers, multiple, separator=","):
     return grouped
 
 
+def _share(option, count, total):
+    """「5 分：8 人（66.7%）」 for a rating level, 「很滿意：8 人（66.7%）」 for a worded option."""
+    option = str(option)
+    return f"{option}{' 分' if re.fullmatch(r'\d+(?:\.\d+)?', option) else ''}：{count} 人（{_percent(count, total)}）"
+
+
 def _counts_text(counts, answered, multiple):
-    parts = "；".join(f"{option} {count}（{_percent(count, answered)}）" for option, count in counts.most_common())
+    parts = "；".join(_share(option, count, answered) for option, count in counts.most_common())
     if multiple:
         return parts + f"（n={answered} 位填答者；可複選，各項比例 = 選該項的填答者 ÷ n，合計可超過 100%）"
     return parts + f"（n={answered}）"
@@ -475,7 +481,7 @@ def build_records(sheet_name, sheet_rows, config, file_id, file_name, warnings, 
             scale, positive = config[column]["scale"], config[column]["positive"]
             counts = Counter(_compact_text(answer) for answer in answers)
             invalid = sum(count for level, count in counts.items() if level not in scale)
-            parts = [f"{level} {counts[level]}（{_percent(counts[level], answered)}）" for level in scale if counts[level]]
+            parts = [_share(level, counts[level], answered) for level in scale if counts[level]]
             if invalid:
                 parts.append(f"無效 {invalid}")
                 warnings.append(t("survey.warn.invalid_ratings", sheet=sheet_name, count=invalid, header=header))
@@ -600,7 +606,7 @@ def statistics_text(item):
     """One readable line per column statistic (used as an Impact source unit)."""
     n = item["answered"]
     if item.get("distribution") is not None:
-        parts = "；".join(f"{d['value']} {d['count']}（{_percent(d['count'], n)}）" for d in item["distribution"] if d["count"])
+        parts = "；".join(_share(d['value'], d['count'], n) for d in item["distribution"] if d["count"])
         positive = item["positive"]
         return (f"評分分布：{parts}" + (f"；無效 {item['invalid']}" if item["invalid"] else "")
                 + f"。正向（{'＋'.join(positive['options'])}）{_percent(positive['count'], n)}（n={n}）")

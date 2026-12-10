@@ -73,6 +73,43 @@ FINGERPRINT_KEYS = ("key", "title", "text", "location", "review_status", "file_i
 SUMMARY_CATEGORIES = ("stakeholders", "inputs", "outputs")
 
 
+# Source units keep their original (English, key-based) wording because their fingerprints protect citations;
+# what people and reports read is this translation, made after the fingerprint (and for older saved citations).
+_PHRASES = [
+    (r"^Records: (\d+)$", r"紀錄數：\1"), (r"^Personnel hours by type: ", "各類人力時數："),
+    (r"^Personnel records without person-hours: (\d+)$", r"沒有人時的人力紀錄：\1 筆"), (r"^Resources: ", "物資："),
+    (r"^Participant counts by group: ", "各對象參與人次："),
+    (r"^Output records without a participant count: (\d+)$", r"沒有參與人數的產出紀錄：\1 筆"),
+    (r"^Participant groups: ", "參與對象："), (r"^Organizations: ", "單位："), (r"^Roles: ", "角色："),
+    (r"^Question: ", "題目："), (r"^Answer: ", "回答："), (r"^Attendance review: ", "簽到核對："),
+    (r" \(total ([\d.]+) person-hours\)", r"（共 \1 人時）"), (r" \(total ([\d.]+) participant attendances\)", r"（共 \1 人次）"),
+    (r"type not provided", "類別未填"), (r"group not provided", "對象未填"),
+    (r"(：|; )internal ", r"\1內部人力 "), (r"(：|; )external ", r"\1外部人力 "),
+]
+
+
+def display(unit):
+    """show_title / show_location / show_text: a source unit or citation in the reader's language (zh-TW only).
+    The original title, location and text stay as they are (the fingerprint covers them)."""
+    from localization import _lang, field_label, display_text
+    if _lang(None) != "zh-TW":
+        return {}
+    def line(text):
+        for pattern, repl in _PHRASES:
+            text = re.sub(pattern, repl, text)
+        match = re.fullmatch(r"([a-z][a-z0-9_]*): (.*)", text, re.S)
+        return f"{field_label(match[1])}：{display_text(match[2], field=match[1])}" if match else text
+    def place(text):
+        text = re.sub(r" › (stakeholders|inputs|outputs|observations) \(computed\)$", lambda m: f" › {field_label(m[1])}（程式計算）", text)
+        text = re.sub(r" › column ([A-Z]+) \(computed\)$", r" › \1 欄（程式計算）", text)
+        text = re.sub(r"^Response row (\d+)$", r"第 \1 份回覆", text)
+        return {"Activity records": "活動紀錄", "Activity record": "活動紀錄", "Attendance rows": "簽到列"}.get(text, re.sub(r"^Activity records › ", "活動紀錄 › ", text))
+    title = re.sub(r"^Program summary — (\w+)$", lambda m: f"程式摘要 — {field_label(m[1])}", unit.get("title") or "")
+    title = re.sub(r" — statistics$", " — 統計", title)
+    return {"show_title": title, "show_location": place(unit.get("location") or ""),
+            "show_text": "\n".join(line(x) for x in (unit.get("text") or "").split("\n"))}
+
+
 def _number(value):
     return int(value) if isinstance(value, float) and value.is_integer() else value
 
@@ -262,7 +299,7 @@ def enrich(db, activity):
         draft = drafts.get(record["id"])
         if draft:
             record["draft_version"] = draft["version"]
-            record["citations"] = [{**c, "stale": c["key"] not in current or current[c["key"]]["fingerprint"] != c["fingerprint"]}
+            record["citations"] = [{**c, **display(c), "stale": c["key"] not in current or current[c["key"]]["fingerprint"] != c["fingerprint"]}
                                    for c in json.loads(draft["citations_json"])]
             record["citations_stale"] = any(c["stale"] for c in record["citations"])
             if record["citations_stale"] and record["review_status"] == "confirmed":
@@ -483,7 +520,7 @@ def dispatch(db, method, path, body, api):
     activity = api.get_activity(db, aid)
     candidates = sources(activity)
     if action == "impact-sources" and method == "GET":
-        return {"activity_id": aid, "sources": candidates, "retrieval_available": False}
+        return {"activity_id": aid, "sources": [{**c, **display(c)} for c in candidates], "retrieval_available": False}
     if action == "impact-generate" and method == "POST":
         return {"available": False, "status": "not_connected", "message": t("prep.generate_not_connected"), "code": "prep.generate_not_connected"}
     if action != "impact-drafts" or method != ("PATCH" if record else "POST"):
@@ -510,7 +547,8 @@ def dispatch(db, method, path, body, api):
     if not isinstance(fields, dict):
         raise api.RequestError("draft.err.fields")
     fields = {**(record["fields"] if record else {}), **fields}
-    fields["evidence_reference"] = "\n".join(f"[{i}] {c['title']} — {c['location']}\n{c['text']}" for i, c in enumerate(citations, 1)) or fields.get("evidence_reference", "")
+    shown = [{**c, **{k[5:]: v for k, v in display(c).items()}} for c in citations]
+    fields["evidence_reference"] = "\n".join(f"[{i}] {c['title']} — {c['location']}\n{c['text']}" for i, c in enumerate(shown, 1)) or fields.get("evidence_reference", "")
     # Keep the existing per-field bound explicit rather than silently truncating citations.
     if len(fields["evidence_reference"]) > 10000:
         raise api.RequestError("draft.err.evidence_too_long")

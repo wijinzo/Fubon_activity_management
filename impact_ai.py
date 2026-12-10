@@ -755,7 +755,7 @@ def evaluation_method(keys, current):
     return "、".join(dict.fromkeys(name for kind, name in METHOD_NAMES if kind in kinds))
 
 
-def save_draft(db, api, aid, heading, kept, limitations, extras, current, record_id=None, version=None):
+def save_draft(db, api, aid, heading, kept, limitations, extras, current, record_id=None, version=None, quantitative_results=""):
     """Save through the existing impact_drafts route; returns record id. current: {key: unit} now."""
     narrative, order = compose(kept)
     method_text = evaluation_method(order, current)
@@ -768,7 +768,8 @@ def save_draft(db, api, aid, heading, kept, limitations, extras, current, record
             raise AIError("ai.err.source_changed", 409)
         selections.append({"key": key, "fingerprint": unit["fingerprint"]})
     body = {"title": (heading or "AI draft")[:180], "version": version or 0, "selected_sources": selections,
-            "fields": {"evaluation_method": method_text, "evaluation_notes": narrative, "limitations": limitations}}
+            "fields": {"evaluation_method": method_text, "evaluation_notes": narrative, "limitations": limitations,
+                       "quantitative_results": quantitative_results}}
     path = f"/api/records/{record_id}/impact-draft" if record_id else f"/api/activities/{aid}/impact-drafts"
     result = impact_workflow.dispatch(db, "PATCH" if record_id else "POST", path, body, api)
     rid = result["record_id"]
@@ -932,6 +933,7 @@ def integration_context(db, api, activity, drafts, names=None):
     for n, draft in enumerate(drafts, 1):
         text = re.sub(r"\[\d+\]", "", draft["fields"].get("evaluation_notes") or "")
         draft_lines.append(f"[D{n}] 主題：{(draft.get('ai_draft') or {}).get('topic') or ''}｜標題：{masker.mask(draft['title'])}\n{masker.mask(text)}"
+                           + (f"\n（量化結果：{masker.mask(draft['fields'].get('quantitative_results'))}）" if draft["fields"].get("quantitative_results") else "")
                            + (f"\n（限制：{masker.mask(draft['fields'].get('limitations'))}）" if draft["fields"].get("limitations") else ""))
     return {"mode": "whole" if len(evidence) <= BUDGET_CHARS else "whole_over_budget", "evidence": evidence, "labels": labels,
             "items": items, "drafts_text": "\n\n".join(draft_lines), "masked": dict(+masker.counts),
@@ -967,16 +969,24 @@ def _integrate(api, aid, body):
                 continue
             used = [draft_ids[int(m.group(1)) - 1] for d in impact.get("drafts") or []
                     if (m := re.fullmatch(r"\[?D(\d+)\]?", str(d).strip(), re.IGNORECASE)) and 0 < int(m.group(1)) <= len(draft_ids)]
-            extras = {"kind": "final", "topic": "整合", "model": used_model, "prompt_version": PROMPT_VERSION,
+            # The final keeps the quantitative results of the drafts it was built from, and lists the sources those drafts
+            # cited that the final no longer cites, so nothing is lost without the writer seeing it.
+            from_drafts = [d for d in drafts if d["id"] in used] or drafts
+            quantitative = "\n".join(dict.fromkeys(q.strip() for d in from_drafts if (q := d["fields"].get("quantitative_results") or "").strip()))[:10000]
+            _, order = compose(kept)
+            uncited = [c["key"] for c in dict((c["key"], c) for d in from_drafts for c in d.get("citations", [])).values()
+                       if c["key"] not in order and c["key"] in current]
+            extras = {"kind": "final", "topic": "整合", "model": used_model, "uncited": uncited, "prompt_version": PROMPT_VERSION,
                       "payload_hash": payload_hash(model, messages), "sentences": kept, "dropped": dropped,
                       "integrated_from": draft_ids, "drafts_used": list(dict.fromkeys(used)),
                       "examples": [e["id"] for e in examples], "usage": usage, "elapsed_s": elapsed,
                       "conflicts": verify_conflicts(impact.get("conflicts"), context["labels"]),
                       "generated_at": api.now(), **_summary(context)}
-            rid = save_draft(db, api, aid, heading, kept, str(impact.get("limitations") or "").strip()[:2000], extras, current)
+            rid = save_draft(db, api, aid, heading, kept, str(impact.get("limitations") or "").strip()[:2000], extras, current,
+                             quantitative_results=quantitative)
             saved.append(rid)
             results.append({"heading": heading, "saved": True, "record_id": rid, "flags": sum(bool(s["flags"]) for s in kept),
-                            "dropped": dropped})
+                            "dropped": dropped, "uncited": len(uncited)})
         run_id = log_run(db, api, aid, "integrate", "整合", used_model, messages, content, usage, saved)
         if saved:
             for rid in saved:

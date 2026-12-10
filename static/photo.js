@@ -24,11 +24,20 @@ function photoPeopleHint(file){
   // Older results have no `missing`; they count as a small gap.
   const large=people.missing==='many';
   const value=known?`${people.reasons.includes('crowd')?t('photo.people.about'):''}${people.visible_count}`:'—';
-  const box=known&&!adopted?`<button type="button" class="photo-people-value" data-photo-adopt="${file.id}" title="${esc(t('photo.people.adopt_title'))}">${esc(value)}</button>`:`<span class="photo-people-value static">${esc(value)}</span>`;
+  const box=`<span class="photo-people-value static">${esc(value)}</span>`;
+  const adopt=known&&!adopted?`<button type="button" class="btn small" data-photo-adopt="${file.id}" title="${esc(t('photo.people.adopt_title'))}">${t('photo.people.adopt_button')}</button>`:'';
   const hint=!known?t('photo.people.none'):adopted?`${t('photo.people.adopted')} <button type="button" class="text-link" data-work="detail" data-id="${adopted.id}">${t('photo.people.view_record')}</button>`
     :partial?t(large?'photo.people.partial_large':'photo.people.partial',{reasons:reasons.join('、')||t('photo.people.reason.cut_off')}):t('photo.people.click_to_adopt');
   const state=!known?'unknown':adopted?'adopted':partial?(large?'partial large':'partial'):'complete';
-  return `${photoContextNote(file)}<div class="photo-people ${state}"><div class="photo-people-field"><span class="photo-people-label">${t('photo.people.label')}</span>${box}<span class="photo-people-unit">${t('photo.people.unit')}</span></div><p class="photo-people-hint">${hint}</p></div>`;
+  return `${photoContextNote(file)}<div class="photo-people ${state}"><div class="photo-people-field"><span class="photo-people-label">${t('photo.people.label')}</span>${box}<span class="photo-people-unit">${t('photo.people.unit')}</span>${adopt}</div><p class="photo-people-hint">${hint}</p></div>`;
+}
+// Other participant counts already in this activity (sign-in sheets, tables, questionnaires), so adopting a photo's
+// count says plainly when it may double count.
+function photoOtherCounts(file){
+  const counts=activity.records.filter(r=>r.category==='outputs'&&r.review_status!=='excluded'&&typeof r.fields.participant_count==='number'&&r.source?.file_id!==file.id);
+  if(!counts.length)return '';
+  const list=counts.slice(0,6).map(r=>`${r.title}：${r.fields.participant_count}`).join('、')+(counts.length>6?'…':'');
+  return t('photo.people.other_counts',{list});
 }
 document.addEventListener('click',async e=>{
   const button=e.target.closest('[data-photo-adopt]');if(!button||button.disabled)return;
@@ -36,7 +45,7 @@ document.addEventListener('click',async e=>{
   const file=activity.files.find(f=>f.id===button.dataset.photoAdopt),people=file?.preparation?.payload?.photo_extraction?.people;
   if(!people||people.visible_count===null||photoPeopleAdopted(file))return;
   const partial=!people.whole_group_visible||people.reasons.length;
-  if(!confirm(t(partial?'photo.people.confirm_partial':'photo.people.confirm',{n:people.visible_count})))return;
+  if(!(await askConfirm(t(partial?'photo.people.confirm_partial':'photo.people.confirm',{n:people.visible_count})+photoOtherCounts(file),{ok:t('photo.people.adopt_ok',{n:people.visible_count})})))return;
   setButtonBusy(button,true);
   try{
     activity=await api(`/activities/${activity.id}/records`,'POST',{category:'outputs',title:t('photo.people.record_title',{name:file.name}).slice(0,180),
