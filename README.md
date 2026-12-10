@@ -14,6 +14,8 @@ This is a **loopback-only demo server**: no accounts, malware scanning, backgrou
 
 ## What it does
 
+- **Additional formats**: JPEG (`.jpg` / `.jpeg`) uses the existing image workflows. PPTX uploads support ordered slide-text preview and per-slide SROI extraction (1–10 slides; blank slides retain their page positions). Layouts, pictures and speaker notes are not analyzed. HEIC/HEIF images are converted locally to PNG for previews, photo descriptions, document extraction and attendance recognition; multi-image containers use the declared primary image. Original downloads remain unchanged. HEIC needs `heif-convert` and its libheif library, configured via `FIELDNOTE_HEIF_CONVERT` or the `heif-convert` entry in ignored `data/tool_paths.json`; the local installation is under `data/tools/heif/`. No extra Python packages are required.
+
 - **Update questionnaire settings**: reopen an imported worksheet's setup to edit question types, rating order,
   positive options or multiple-choice separators. Save with Update questionnaire settings to recalculate in place;
   no manual deletion or new copy is required. Settings are remembered. Generated fields are refreshed, custom fields
@@ -58,7 +60,7 @@ This is a **loopback-only demo server**: no accounts, malware scanning, backgrou
   See [IMPACT_WORKFLOW_SPEC.md](IMPACT_WORKFLOW_SPEC.md).
 
 - **Activities**: create, edit, search and filter workspaces. One workspace is one analysis scope.
-- **Upload**: one file at a time, up to 12 MB. `.xlsx` is parsed automatically for three header layouts; other worksheets can be mapped manually, and questionnaires require setup. Purpose-specific optional extraction supports photos, attendance, audio and planning documents as described above. CSV and video remain stored/manual evidence. `.xls` is not parsed.
+- **Upload**: one file at a time, up to 12 MB. `.xlsx` is parsed automatically for three header layouts; other worksheets can be mapped manually, and questionnaires require setup. Purpose-specific optional extraction supports photos, attendance, audio and planning documents as described above. CSV supports table import with Input statistics table purpose; video remains stored/manual evidence. `.xls` is not parsed.
 - **Overview / SROI data / Uploaded data / Impact / Review / Report** tabs: summaries and charts, an editable data table with bulk actions, evidence links, Impact authoring, review queues for missing fields, duplicates, conflicts and missing impact evidence, and the report.
 - **Review**: every imported or edited record is pending until a person confirms it. Records can be excluded without deleting them. Impact records need linked evidence before confirmation.
 - **Report**: confirmed four-category records only, with summaries, charts and data limitations. Download HTML or print to PDF. JSON export contains all records and sources.

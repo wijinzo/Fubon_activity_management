@@ -1,5 +1,22 @@
 # Activity Manager Specification
 
+## Branch integration (2026-12-10)
+
+Conflicting behavior follows `wijinzo`: attendance cells are judged locally in the browser, and photos use
+the readable-text, structured people and note-context response contract described below. Main's JPEG,
+PPTX and HEIC/HEIF support remains: PPTX preview and extraction follow presentation slide order (1–10
+slides), preserve blank-slide page positions and validate quotations per slide; layouts, pictures and
+speaker notes are not analyzed. HEIC/HEIF originals stay unchanged and `file_formats.py` converts their
+declared primary image locally to PNG for preview, document/photo processing and browser attendance
+judgment. Attendance images are never sent to AI. HEIC conversion uses `FIELDNOTE_HEIF_CONVERT`, PATH
+or ignored `data/tool_paths.json`; missing tools produce an actionable error.
+
+The subsequent audit-flow integration retains `wijinzo`'s filename-based upload-purpose hints and
+per-item scan recovery. HEIC/HEIF still default to Photo and PPTX to Document when no compatible
+filename hint applies. PPTX quotations are checked against their own slide text: invalid items are
+skipped with the scan warnings, valid items remain, and a scan with no valid items preserves the
+previous preparation and returns an error.
+
 > 整合工作區改版已撤回（2026-12-03），目前恢復改版前介面。保留 [整合需求 SPEC](SROI_WORKSPACE_SPEC.md) 供重新討論；不代表已完成。SROI 資料與投入統計表命名保留。
 
 

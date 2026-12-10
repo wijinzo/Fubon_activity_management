@@ -6,10 +6,10 @@ import re
 from localization import t
 
 PURPOSES = {
-    "photo": {".png", ".jpg", ".jpeg", ".webp"},
+    "photo": {".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif"},
     "audio": {".mp3", ".wav", ".m4a"},
-    "document": {".pdf", ".txt", ".docx", ".png", ".jpg", ".jpeg", ".webp"},
-    "attendance": {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".xlsx", ".csv"},
+    "document": {".pdf", ".txt", ".docx", ".pptx", ".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif"},
+    "attendance": {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif", ".xlsx", ".csv"},
     "survey": {".xlsx", ".csv"},
     "excel": {".xlsx", ".xls", ".csv"},
     "evidence": set(),

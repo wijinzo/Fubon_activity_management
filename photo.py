@@ -1,3 +1,4 @@
+import file_formats
 """Activity photo descriptions as reviewable evidence, never automatic Impact or attendance."""
 import base64
 import json
@@ -74,11 +75,9 @@ def process(db, file, existing, body, api):
     else:
         parts = []
     try:
-        suffix = api.Path(file['name']).suffix.lower()
-        mime = {'.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp'}.get(suffix)
+        image, mime = file_formats.image_content(api.DATA / 'uploads' / file['stored_name'], api)
         if not mime:
             raise api.RequestError('photo.err.format')
-        image = (api.DATA / 'uploads' / file['stored_name']).read_bytes()
         content, _, model = impact_ai.call_model([{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': [*parts,
             {'type': 'image_url', 'image_url': {'url': f'data:{mime};base64,' + base64.b64encode(image).decode(), 'detail': 'high'}}]}],
             SCHEMA, model=env_config.get('OPENAI_PHOTO_MODEL', 'gpt-4.1-mini'), timeout=90)

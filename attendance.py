@@ -1,3 +1,4 @@
+import file_formats
 """Attendance evidence: flexible sessions, deterministic counts, explicit adoption. Stdlib only."""
 import datetime
 import json

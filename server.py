@@ -27,6 +27,7 @@ import office_export
 import slide_report
 import conflicts
 import document_report
+import file_formats
 import clues
 import sheet_review
 import sheet_mapping
@@ -37,7 +38,7 @@ import notes
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("FIELDNOTE_DATA_DIR", ROOT / "data"))
 CATEGORIES = {"stakeholders", "inputs", "outputs", "impact", "observations"}
-ALLOWED = {".xlsx": "excel", ".xls": "excel", ".png": "media", ".jpg": "media", ".jpeg": "media", ".webp": "media", ".mp3": "media", ".wav": "media", ".m4a": "media", ".mp4": "media", ".mov": "media", ".pdf": "document", ".txt": "document", ".docx": "document", ".csv": "document"}
+ALLOWED = {".xlsx": "excel", ".xls": "excel", ".png": "media", ".jpg": "media", ".jpeg": "media", ".heic": "media", ".heif": "media", ".webp": "media", ".mp3": "media", ".wav": "media", ".m4a": "media", ".mp4": "media", ".mov": "media", ".pdf": "document", ".txt": "document", ".docx": "document", ".pptx": "document", ".csv": "document"}
 MAX_FILE = 12 * 1024 * 1024
 
 
@@ -1209,6 +1210,15 @@ def dispatch(method, path, body, query=None):
             if not row:
                 raise RequestError("err.file_not_found", 404)
             if match[2]:
+                original_path = DATA / "uploads" / row["stored_name"]
+                if original_path.suffix.lower() in ('.heic', '.heif'):
+                    image, mime = file_formats.image_content(original_path, sys.modules[__name__])
+                    return (image, mime, [("Content-Disposition", "inline")])
+                if original_path.suffix.lower() == '.pptx':
+                    pages = file_formats.presentation_pages(original_path, sys.modules[__name__])
+                    content = ''.join(f'<section id="page-{i}"><h2>{escape(str(t("proposal.page", n=i)))}</h2><pre>{escape(text)}</pre></section>' for i,text in enumerate(pages, 1))
+                    html = f'<!doctype html><html lang="{localization.html_lang()}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(row["name"])}</title><style>body{{font:16px/1.7 system-ui;padding:20px;color:#172f3a}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}}section{{border-top:1px solid #dce6eb;padding:16px 0}}</style><h1>{escape(row["name"])}</h1><p>{escape(str(t("format.pptx_preview")))}</p>{content}</html>'
+                    return (html.encode('utf-8'), 'text/html; charset=utf-8', [("Content-Disposition", "inline")])
                 mime = {".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8", ".csv": "text/plain; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".mp4": "video/mp4", ".mov": "video/quicktime", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4"}.get(Path(row["stored_name"]).suffix)
                 if not mime:
                     if match[2]=='/view':
