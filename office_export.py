@@ -186,7 +186,7 @@ def docx(activity, cell_map):
         parts.append(_w_par(slide_report.HEADINGS[cell], 28, True, "FFFFFF", 120, GREEN))
         parts += [_w_par(line, 22) for line in cell_map[cell]["text"].split("\n")]
         parts.append(_w_par("", 22))
-    impacts = [r for r in records(activity, "impact") if r["review_status"] == "confirmed"]
+    impacts = [r for r in records(activity, "impact") if r["review_status"] == "confirmed" and not survey_usage.is_rating(r)]
     if impacts:
         parts.append(_w_par(t("export.impact_details", "zh-TW"), 28, True, space_after=160))
         for record in impacts:

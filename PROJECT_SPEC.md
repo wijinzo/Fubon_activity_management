@@ -1157,6 +1157,29 @@ unchanged. The screens group them by source file and sheet (`source.file_id` + `
   核對」 and show 「另被其他紀錄引用為佐證」 only when there are such records. English: singular/plural summaries and
   year-month-day dates. Phone widths: record tables scroll inside their panel.
 
+## Questionnaire content in the report is chosen on the 報告 tab (2026-12-13)
+
+Problem: every confirmed rating question used to become a line in the Outputs cell, so a 30-question questionnaire
+buried the real outputs. A first fix (an adopt checkbox per category on the Data tab, off by default) added a second
+step after confirming, hid confirmed results from the report, and took a lot of space. It is replaced by:
+
+- **Data tab:** questionnaire records are only checked (confirmed) there. The questionnaire card is grouped by question
+  type again (rating, choice, open, inferred) and says that report content is chosen on the 報告 tab, with a link.
+- **報告 tab:** under the Stakeholders, Inputs and Outputs cells, 「含 N 題問卷結果 · 選擇問卷內容」 opens a list where
+  each item is the line it adds to that cell; ticking changes the cell at once. Unconfirmed items cannot be ticked.
+- **Defaults** (`survey_usage.py`, stored as `source.survey.sroi_adopted`, missing = no choice):
+  - inferred Stakeholders / Inputs / Outputs records go in unless turned off;
+  - Outputs lists, per worksheet, its representative ratings only (question text with 整體/總體/滿意/推薦, at most two)
+    until any rating of that worksheet is chosen; saving the dialog gives every listed item an explicit choice;
+  - Outputs records with neither a count nor a duration are not offered (they write nothing).
+- **Impact cell and Word 衝擊明細:** rating results are never listed; they are evidence cited in impact drafts. The
+  Impact list labels them 「問卷結果：可在衝擊草稿中引用，本身不直接列入報告」.
+- Statistics, the appendix and exports count ratings as data; inferred records switched off are left out.
+- A manual slide edit saved before any choice existed (no signature) is kept; one saved after is set aside with
+  「採用已變更」 when the cell's questionnaire content changes.
+- `POST /api/activities/{id}/survey-usage {record_ids, adopted}` sets the choice; turning on needs a confirmed,
+  unblocked, actual record.
+
 ## Office downloads, duplicating an activity, reusing questionnaire settings (2026-12-10)
 
 - **Office downloads.** The report tab's download menu offers PowerPoint, Word, Excel and the existing web page.

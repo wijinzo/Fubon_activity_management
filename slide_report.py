@@ -23,7 +23,6 @@ HEADINGS = {"stakeholders": "利害關係人", "inputs": "投入", "outputs": "�
 BLANK = "＿"
 MAX_TEXT = 6000
 _LECTURER_TITLE = re.compile(r" - 講師 - (.+?)(?: \(\d{4}-\d{2}-\d{2}\))?$")
-_POSITIVE = re.compile(r"正向（[^）]*）([\d.]+%)（n=(\d+)）")
 _MARKER = re.compile(r"\s*\[\d+\]")
 
 
@@ -35,11 +34,11 @@ def init_db(db):
 
 
 def _survey_signature(activity, cell):
-    selected = [r for r in activity['records'] if r['category'] == cell and survey_usage.adopted(r)]
+    """Fingerprint of the questionnaire content a cell uses; a manual edit made before it changed is set aside."""
+    selected = [r for r in activity['records'] if survey_usage.is_survey(r) and not survey_usage.is_rating(r)
+                and r['category'] == cell and survey_usage.reportable(r) and survey_usage.usable(r)]
     if cell == 'outputs':
-        keys = {survey_usage.key(r) for r in selected}
-        selected += [r for r in activity['records'] if survey_usage.is_survey(r)
-                     and r['source']['survey'].get('rule') == 'rating_distribution' and survey_usage.key(r) in keys]
+        selected += survey_usage.output_ratings(activity)
     payload = [{'id': r.get('id'), 'status': r['review_status'], 'fields': r['fields'],
                 'updated_at': r.get('updated_at'), 'blocked': bool(r.get('report_blocked'))} for r in selected]
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -210,16 +209,8 @@ def outputs(activity):
                 if values:
                     text += f"\n- {field['label']}：{'、'.join(values)}。"
         parts.append(text)
-    # Outputs uses this worksheet's reviewed ratings only when its Outputs
-    # record is explicitly adopted and confirmed. Other purposes are independent.
-    ratings = survey_usage.output_ratings(activity)
-    for record in ratings:
-        match = _POSITIVE.search(_text(record["fields"].get("quantitative_results")))
-        if match:
-            question = _text(record["source"]["survey"].get("question"))
-            topic = re.search(r"\[(.+?)\]", question)
-            label = topic.group(1).split("─")[0] if topic else question
-            parts.append(f"- 課後問卷（{label}）：{match.group(1)}正向回饋（n={match.group(2)}）。")
+    # Questionnaire ratings chosen on the 報告 tab (by default the representative questions), one line each.
+    parts += [survey_usage.rating_line(r) for r in survey_usage.output_ratings(activity)]
     if not parts:
         return f"1.{BLANK}"
     numbered, out = 0, []
@@ -233,7 +224,8 @@ def outputs(activity):
 
 
 def impact(activity):
-    records = _confirmed(activity, "impact")
+    # Questionnaire ratings are evidence for impact drafts (cited on the Impact page), not impacts of their own.
+    records = [r for r in _confirmed(activity, "impact") if not survey_usage.is_rating(r)]
     # Every confirmed Impact goes in: drafts merged into a final impact are `integrated`, not confirmed, so nothing is
     # said twice. Final impacts come first.
     chosen = sorted(records, key=lambda r: (r.get("ai_draft") or {}).get("kind") != "final")
@@ -241,8 +233,6 @@ def impact(activity):
     seen = set()
     for record in chosen:
         body = _MARKER.sub("", _text(record["fields"].get("evaluation_notes"))).strip()
-        if survey_usage.is_survey(record) and record['source']['survey'].get('rule') == 'rating_distribution':
-            body = _text(record['fields'].get('quantitative_results'))
         limitations = _text(record["fields"].get("limitations"))
         if limitations and limitations not in body:
             body += "\n" + limitations
@@ -288,14 +278,12 @@ def cells(db, activity):
             generated = '\n\n'.join(([generated] if _confirmed(activity, cell) else []) + document_parts)
 
         saved = edits.get(cell)
-        legacy_survey = any(survey_usage.is_survey(r) and (r['category'] == cell or
-                            cell == 'outputs' and r['source']['survey'].get('rule') == 'rating_distribution') for r in activity['records'])
-        stale = bool(saved and ((saved['survey_signature'] is None and legacy_survey) or
-                     saved['survey_signature'] is not None and saved['survey_signature'] != _survey_signature(activity, cell)))
+        # Edits saved before questionnaire choices existed (no signature) are kept as they are.
+        stale = bool(saved and saved['survey_signature'] is not None and saved['survey_signature'] != _survey_signature(activity, cell))
         text = saved['text'] if saved and not stale else generated
         out[cell] = {"text": text, "generated": generated, "edited": bool(saved and not stale),
                      "usage_changed": stale, "saved_text": saved['text'] if stale else None,
-                     "missing": BLANK in text, "conflicts": []}
+                     "missing": BLANK in text, "conflicts": [], "survey_choices": survey_usage.choices(activity, cell)}
     # Open data conflicts (conflicts.py) that touch a cell's numbers or names are listed with it.
     for conflict in activity.get("conflicts", []):
         if conflict.get("open"):
