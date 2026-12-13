@@ -461,7 +461,7 @@ const MESSAGES = {
   'common.draft': ['Draft', '草稿'],
   'common.in_review': ['In review', '審核中'],
   'common.reviewed': ['Reviewed', '已審核'],
-  'common.null': ['null', '未提供'],
+  'common.null': ['Not provided', '未提供'],
   'common.list_sep': [', ', '、'],
   'common.error_connect': ['Cannot connect to the local server. Check that Python is running.', '無法連線到本機伺服器，請確認 Python 是否正在執行。'],
   'common.error_generic': ['Could not complete the action. Please try again.', '無法完成此操作，請再試一次。'],

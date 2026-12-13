@@ -8,7 +8,7 @@ Import, review and report activity data in four categories: Stakeholders, Inputs
 python server.py
 ```
 
-Open http://127.0.0.1:8765. Change the port with `python server.py --port 8766`. On Windows, `./start-demo.ps1` also works.
+Each person starts the server on their own port with `python server.py --port <port>` (wijinzo 8765, Sonia 8766, Yeo 8767) and opens http://127.0.0.1:<port>. The stable shared testing server is on port 8770. On Windows, `./start-demo.ps1` also works.
 
 This is a **loopback-only demo server**: no accounts, malware scanning, background jobs or multi-user support. Do not expose it to a network. Restart Python after updating; startup adds new tables and columns without deleting existing data.
 

@@ -253,7 +253,7 @@ Workflow: one workspace → upload files or enter records → review → confirm
 ## 2 Runtime and files
 
 - Python 3.10+, standard library only (WSGI + SQLite). No pip or npm dependencies. API keys are optional (`OPENAI_API_KEY` for AI Impact drafting, `GROQ_API_KEY` for audio transcription), read by `env_config.py`.
-- `python server.py [--port N]`; default `http://127.0.0.1:8765`. The server binds to loopback only.
+- `python server.py --port <port>`; each person uses their own port (wijinzo 8765, Sonia 8766, Yeo 8767); the shared testing server is on 8770. Default `--port` is 8765. If the port is already in use the server prints a one-line error and exits with status 1. The server binds to loopback only.
 - Data defaults to `data/`; set `FIELDNOTE_DATA_DIR` to use another directory. `env_config.py` reads environment variables first, then a git-ignored `.env` (or `FIELDNOTE_ENV_FILE`).
 - Restart Python after backend changes; startup applies additive database upgrades. Refresh the browser after frontend changes.
 

@@ -1,5 +1,6 @@
 """Local demo: Python standard library only. Bind to loopback, never public hosting."""
 import argparse
+import errno
 from contextlib import contextmanager
 import base64
 import hashlib
@@ -1315,12 +1316,25 @@ def _application(environ, start_response):
 ThreadingWSGIServer = LocalWSGIServer
 
 
+def run_server(port):
+    try:
+        httpd = make_server("127.0.0.1", port, application, server_class=LocalWSGIServer)
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            print(f"Port {port} is already in use (maybe someone else's server). "
+                  "Start yours with: python server.py --port <another port>", file=sys.stderr)
+            return 1
+        raise
+    with httpd:
+        print(f"Fieldnote local demo: http://127.0.0.1:{port}", flush=True)
+        print("Local-only demo. No authentication; do not expose this server to a network.", flush=True)
+        httpd.serve_forever()
+    return 0
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
     init_db()
-    with make_server("127.0.0.1", args.port, application, server_class=LocalWSGIServer) as httpd:
-        print(f"Fieldnote local demo: http://127.0.0.1:{args.port}", flush=True)
-        print("Local-only demo. No authentication; do not expose this server to a network.", flush=True)
-        httpd.serve_forever()
+    sys.exit(run_server(args.port))

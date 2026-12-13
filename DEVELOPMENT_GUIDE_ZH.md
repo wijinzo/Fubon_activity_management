@@ -336,7 +336,7 @@ AI 辨識、OCR、轉錄、embedding、RAG 與自動生成只有預留接口，�
 python server.py
 ```
 
-開啟 http://127.0.0.1:8765 。連接埠被占用時用 `python server.py --port 8766`。Windows 上找不到 `python` 可試 `py -3 server.py` 或 `.\start-demo.ps1`。
+每人用 `python server.py --port <port>` 在自己的連接埠啟動服務（wijinzo 8765、Sonia 8766、Yeo 8767），並開啟 http://127.0.0.1:<port> 。穩定的共用測試伺服器在 8770 埠。Windows 上找不到 `python` 可試 `py -3 server.py` 或 `.\start-demo.ps1`。
 
 - 改 Python 要重啟服務；重啟時會自動補上新的資料表與欄位，不會刪除既有資料。
 - 改 HTML／CSS／JS 重新整理瀏覽器即可。

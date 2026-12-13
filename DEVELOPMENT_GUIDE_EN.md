@@ -78,7 +78,7 @@ Python 3.10+ only. No packages or npm. API keys are optional: without them every
 python server.py
 ```
 
-Open http://127.0.0.1:8765 . Use `python server.py --port 8766` if the port is busy. On Windows try `py -3 server.py` or `.\start-demo.ps1`.
+Each person starts the server on their own port with `python server.py --port <port>` (wijinzo 8765, Sonia 8766, Yeo 8767) and opens http://127.0.0.1:<port> . The stable shared testing server is on port 8770. On Windows try `py -3 server.py` or `.\start-demo.ps1`.
 
 - Restart after Python changes; startup adds new tables and columns without deleting data.
 - Refresh the browser after HTML/CSS/JS changes.
