@@ -868,10 +868,12 @@ def render_report(activity, records, lang=None):
 
 
 def _render_report(activity, records, lang):
+    import survey_usage
     categories = tuple((category, t("report.col." + category)) for category in ("stakeholders", "inputs", "outputs", "impact"))
     reviewed = [
         record for record in records
         if record.get("review_status") == "confirmed"
+        and survey_usage.reportable(record)
         and record.get("category") in {category for category, _ in categories}
         and not record.get("report_blocked")
         and record.get("fields", {}).get("data_nature") != "unclear"
@@ -879,6 +881,8 @@ def _render_report(activity, records, lang):
     confirmed = [record for record in reviewed if document_report.report_actual(record)]
     pending = sum(record.get("review_status") == "pending_review" for record in records)
     sections = []
+    output_ratings = survey_usage.output_ratings({**activity, 'records': records})
+    reported_survey_outputs = set()
     for category, heading in categories:
         entries = [record for record in reviewed if record.get("category") == category]
         items = []; planning_items = []
@@ -894,6 +898,13 @@ def _render_report(activity, records, lang):
                 for key, value in fields.items() if value not in (None, "")
             )
             source = record.get("source") or {}
+            if category == 'outputs' and survey_usage.is_survey(record):
+                sheet_key = survey_usage.key(record)
+                if sheet_key not in reported_survey_outputs:
+                    ratings = [r for r in output_ratings if survey_usage.key(r) == sheet_key]
+                    field_items += ''.join('<li><span>' + escape(str(r['source']['survey'].get('question') or r['title']))
+                                           + '</span>' + colon + escape(str(r['fields'].get('quantitative_results') or '')) + '</li>' for r in ratings)
+                    reported_survey_outputs.add(sheet_key)
             source_text = localize_text(str(source.get("label") or t("source.manual")))
             evidence = [file for file in activity.get("files", []) if file["id"] in record.get("evidence_ids", [])]
             evidence_html = "".join(f'<li>{escape(file["name"])}</li>' for file in evidence)

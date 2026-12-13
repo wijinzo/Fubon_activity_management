@@ -34,6 +34,10 @@ def recompute(db,file,sheet,records,version,api):
         if previous is None:
             api.add_record(db,file['activity_id'],record);continue
         rid=previous['id'];used.add(rid)
+        # Preserve the use decision for this same category/question. Changed
+        # values still return to review before they can be reported.
+        if previous['source'].get('survey', {}).get('sroi_adopted') is True:
+            record['source']['survey']['sroi_adopted'] = True
         fields={**{k:v for k,v in previous['fields'].items() if k.startswith('custom_')},**record['fields']}
         api.validate_record({**record,'fields':fields},api.activity_fields(db,file['activity_id']))
         db.execute('UPDATE records SET title=?,fields_json=?,source_json=?,review_status="pending_review",updated_at=? WHERE id=?',

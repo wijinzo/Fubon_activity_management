@@ -671,6 +671,7 @@ function impactRow(r,seen){
 }
 // Whether an Impact record goes into the report: confirmed and not merged into a final impact (slide_report.impact).
 function impactReportNote(r){
+  if(r.source?.survey&&r.source.survey.sroi_adopted!==true)return `<span class="report-note out">${t('imp.list.not_adopted')}</span>`;
   if(r.review_status==='integrated'){
     const into=(r.ai_draft?.integrated_into||[]).map(id=>activity.records.find(x=>x.id===id)?.title).filter(Boolean);
     return `<span class="report-note out">${t('imp.list.not_in_report',{titles:into.map(x=>`「${esc(x)}」`).join('、')})}</span>`;

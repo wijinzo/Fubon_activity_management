@@ -34,6 +34,7 @@ import sheet_mapping
 import workbook_entries
 import find_replace
 import notes
+import survey_usage
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("FIELDNOTE_DATA_DIR", ROOT / "data"))
@@ -284,7 +285,7 @@ def get_project(db, project_id):
         "participant_attendances": total("participant_attendances"), "personnel_hours": total("personnel_hours"),
         "recorded_participant_attendances": total("recorded_participant_attendances"), "recorded_personnel_hours": total("recorded_personnel_hours"),
         "organization_count": len({r["fields"]["organization_name"] for d in details for r in d["records"]
-                                   if r["review_status"] == "confirmed" and r["fields"].get("organization_name") not in (None, "")}),
+                                   if r["review_status"] == "confirmed" and document_report.report_actual(r) and r["fields"].get("organization_name") not in (None, "")}),
     }
     return project
 
@@ -718,6 +719,9 @@ def dispatch(method, path, body, query=None):
         conflict_result = conflicts.dispatch(db, method, path, body, sys.modules[__name__])
         if conflict_result is not None:
             return conflict_result
+        usage_result = survey_usage.dispatch(db, method, path, body, sys.modules[__name__])
+        if usage_result is not None:
+            return usage_result
         slide_result = slide_report.dispatch(db, method, path, body, query, sys.modules[__name__])
         if slide_result is not None:
             return slide_result

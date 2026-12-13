@@ -263,11 +263,18 @@ def sources(activity):
     # Column statistics stored with each questionnaire import.
     for file in activity["files"]:
         for sheet in file.get("survey_stats") or []:
-            records = [r for r in usable if r["source"].get("file_id") == file["id"] and r["source"].get("sheet_name") == sheet["sheet_name"]]
-            status = "confirmed" if records and all(r["review_status"] == "confirmed" for r in records) else "pending_review"
             for item in sheet["columns"]:
                 if item.get("identity") or not item.get("answered") or item.get("type") in ("metadata", "excluded"):
                     continue
+                # Verify this question independently of inferred SROI uses and
+                # other questions. Ratings are factual statistics here, not an
+                # Impact narrative being used as evidence for itself.
+                records = [r for r in activity['records'] if r['source'].get('file_id') == file['id']
+                           and r['source'].get('sheet_name') == sheet['sheet_name']
+                           and r['source'].get('survey', {}).get('column') == item['column']
+                           and not r['source'].get('survey', {}).get('superseded_settings_version')
+                           and r['source'].get('survey', {}).get('rule')]
+                status = 'confirmed' if records and all(r['review_status'] == 'confirmed' for r in records) else 'pending_review'
                 add(f"stats:{file['id']}:{sheet['sheet_name']}:{item['column']}", f"{item['header'][:80]} — statistics",
                     f"{item['header']}\n{survey.statistics_text(item)}",
                     f"{file['name']} › {sheet['sheet_name']} › column {item['letter']} (computed)", status, file["id"], "statistics",

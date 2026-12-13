@@ -15,6 +15,7 @@ from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import slide_report
+import survey_usage
 from localization import display_text, field_label, t
 
 FONT = "Microsoft JhengHei"
@@ -59,7 +60,7 @@ def _rels(items):
 
 
 def records(activity, category):
-    return [r for r in activity["records"] if r["category"] == category and r["review_status"] not in ("excluded", "integrated")]
+    return [r for r in activity["records"] if r["category"] == category and r["review_status"] not in ("excluded", "integrated") and survey_usage.reportable(r)]
 
 
 def _field_name(activity, key):
@@ -185,7 +186,7 @@ def docx(activity, cell_map):
         parts.append(_w_par(slide_report.HEADINGS[cell], 28, True, "FFFFFF", 120, GREEN))
         parts += [_w_par(line, 22) for line in cell_map[cell]["text"].split("\n")]
         parts.append(_w_par("", 22))
-    impacts = [r for r in records(activity, "impact") if r["review_status"] == "confirmed" and not (r.get("source") or {}).get("survey")]
+    impacts = [r for r in records(activity, "impact") if r["review_status"] == "confirmed"]
     if impacts:
         parts.append(_w_par(t("export.impact_details", "zh-TW"), 28, True, space_after=160))
         for record in impacts:

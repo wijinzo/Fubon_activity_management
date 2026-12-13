@@ -10,8 +10,10 @@ Routes:
   GET  /api/activities/{id}/slide?download=1   → standalone HTML of the slide table
 """
 import html
+import hashlib
 import json
 import re
+import survey_usage
 import document_report
 from localization import field_label, display_text, t
 from collections import Counter
@@ -28,6 +30,19 @@ _MARKER = re.compile(r"\s*\[\d+\]")
 def init_db(db):
     db.execute("CREATE TABLE IF NOT EXISTS slide_edits (activity_id TEXT NOT NULL, cell TEXT NOT NULL, "
                "text TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(activity_id, cell))")
+    if 'survey_signature' not in {r[1] for r in db.execute('PRAGMA table_info(slide_edits)')}:
+        db.execute('ALTER TABLE slide_edits ADD COLUMN survey_signature TEXT')
+
+
+def _survey_signature(activity, cell):
+    selected = [r for r in activity['records'] if r['category'] == cell and survey_usage.adopted(r)]
+    if cell == 'outputs':
+        keys = {survey_usage.key(r) for r in selected}
+        selected += [r for r in activity['records'] if survey_usage.is_survey(r)
+                     and r['source']['survey'].get('rule') == 'rating_distribution' and survey_usage.key(r) in keys]
+    payload = [{'id': r.get('id'), 'status': r['review_status'], 'fields': r['fields'],
+                'updated_at': r.get('updated_at'), 'blocked': bool(r.get('report_blocked'))} for r in selected]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def _text(value):
@@ -195,7 +210,9 @@ def outputs(activity):
                 if values:
                     text += f"\n- {field['label']}：{'、'.join(values)}。"
         parts.append(text)
-    ratings = [r for r in _confirmed(activity, "impact") if (((r.get("source") or {}).get("survey") or {}).get("rule") == "rating_distribution")]
+    # Outputs uses this worksheet's reviewed ratings only when its Outputs
+    # record is explicitly adopted and confirmed. Other purposes are independent.
+    ratings = survey_usage.output_ratings(activity)
     for record in ratings:
         match = _POSITIVE.search(_text(record["fields"].get("quantitative_results")))
         if match:
@@ -216,8 +233,7 @@ def outputs(activity):
 
 
 def impact(activity):
-    records = [r for r in _confirmed(activity, "impact")
-               if ((r.get("source") or {}).get("survey") or {}).get("rule") != "rating_distribution"]
+    records = _confirmed(activity, "impact")
     # Every confirmed Impact goes in: drafts merged into a final impact are `integrated`, not confirmed, so nothing is
     # said twice. Final impacts come first.
     chosen = sorted(records, key=lambda r: (r.get("ai_draft") or {}).get("kind") != "final")
@@ -225,6 +241,8 @@ def impact(activity):
     seen = set()
     for record in chosen:
         body = _MARKER.sub("", _text(record["fields"].get("evaluation_notes"))).strip()
+        if survey_usage.is_survey(record) and record['source']['survey'].get('rule') == 'rating_distribution':
+            body = _text(record['fields'].get('quantitative_results'))
         limitations = _text(record["fields"].get("limitations"))
         if limitations and limitations not in body:
             body += "\n" + limitations
@@ -248,13 +266,13 @@ CONFLICT_CELLS = {"participant_count": "outputs", "activity_duration_hours": "ou
 
 
 def cells(db, activity):
-    edits = {row["cell"]: row["text"] for row in db.execute("SELECT cell, text FROM slide_edits WHERE activity_id=?", (activity["id"],))}
+    edits = {row['cell']: dict(row) for row in db.execute('SELECT cell,text,survey_signature FROM slide_edits WHERE activity_id=?', (activity['id'],))}
     out = {}
     for cell in CELLS:
         generated = GENERATORS[cell](activity)
         document_parts = []
         for record in activity['records']:
-            if record['category'] != cell or record['review_status'] != 'confirmed' or record.get('report_blocked'):
+            if record['category'] != cell or record['review_status'] != 'confirmed' or record.get('report_blocked') or not survey_usage.reportable(record):
                 continue
             fields = record['fields']; nature = fields.get('data_nature') or 'actual'
             if nature == 'unclear': continue
@@ -269,8 +287,15 @@ def cells(db, activity):
         if document_parts:
             generated = '\n\n'.join(([generated] if _confirmed(activity, cell) else []) + document_parts)
 
-        text = edits.get(cell, generated)
-        out[cell] = {"text": text, "generated": generated, "edited": cell in edits, "missing": BLANK in text, "conflicts": []}
+        saved = edits.get(cell)
+        legacy_survey = any(survey_usage.is_survey(r) and (r['category'] == cell or
+                            cell == 'outputs' and r['source']['survey'].get('rule') == 'rating_distribution') for r in activity['records'])
+        stale = bool(saved and ((saved['survey_signature'] is None and legacy_survey) or
+                     saved['survey_signature'] is not None and saved['survey_signature'] != _survey_signature(activity, cell)))
+        text = saved['text'] if saved and not stale else generated
+        out[cell] = {"text": text, "generated": generated, "edited": bool(saved and not stale),
+                     "usage_changed": stale, "saved_text": saved['text'] if stale else None,
+                     "missing": BLANK in text, "conflicts": []}
     # Open data conflicts (conflicts.py) that touch a cell's numbers or names are listed with it.
     for conflict in activity.get("conflicts", []):
         if conflict.get("open"):
@@ -320,7 +345,8 @@ def dispatch(db, method, path, body, query, api):
         if text is None:
             db.execute("DELETE FROM slide_edits WHERE activity_id=? AND cell=?", (activity["id"], cell))
         else:
-            db.execute("INSERT OR REPLACE INTO slide_edits VALUES (?,?,?,?)", (activity["id"], cell, text, api.now()))
+            db.execute('INSERT OR REPLACE INTO slide_edits (activity_id,cell,text,updated_at,survey_signature) VALUES (?,?,?,?,?)',
+                       (activity['id'], cell, text, api.now(), _survey_signature(activity, cell)))
         after = cells(db, activity)[cell]["text"]
         if before != after:
             api.record_event(db, activity["id"], f"slide:{cell}", "slide_reset" if text is None else "slide_edited",

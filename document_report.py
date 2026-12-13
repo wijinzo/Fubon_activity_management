@@ -245,7 +245,8 @@ def set_eligibility(activity):
 
 
 def report_actual(record):
-    return not record.get('report_blocked') and (record.get('fields', {}).get('data_nature') or 'actual') == 'actual'
+    import survey_usage
+    return survey_usage.reportable(record) and not record.get('report_blocked') and (record.get('fields', {}).get('data_nature') or 'actual') == 'actual'
 
 
 def check_confirmation(record, activity, api):
