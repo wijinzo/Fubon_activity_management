@@ -382,7 +382,7 @@ prepareFile=function(file){
   const namePanel=$('#att-names');
   const nameKey=value=>value.normalize('NFC').replace(/\s+/gu,'');
   // Compare whole date groups, including rosters split over several pages.
-  const reviewNames=(status,locations)=>{
+  const reviewNames=(status,locations,onMatch)=>{
     const inputs=[...status.querySelectorAll('.att-names-list input')];
     const warning=status.querySelector('.att-name-warning');
     const undo=document.createElement('div'),history=[];
@@ -456,6 +456,7 @@ prepareFile=function(file){
         problems.push(`<div>${t('att.partial_names',{n:best.matched,total:best.size})}
           ${!best.extra.length||!best.missing.length?side([...best.missing,...best.extra]):pairs}</div>`);
       }
+      onMatch(inputs);
       inputs.forEach((input,i)=>input.closest('label').classList.toggle('att-unmatched',flagged.has(i)));
       warning.hidden=!problems.length;
       warning.innerHTML=problems.length?`<strong>${t('att.check_names')}</strong>${problems.join('')}<p>${t('att.distinct_names')}</p>`:'';
@@ -477,7 +478,9 @@ prepareFile=function(file){
     status.querySelector('.att-names-list').oninput=()=>{history.length=0;showUndo();update();};
     update();
   };
+  let readAutomatically=null;
   const namesView=()=>{
+    readAutomatically=null;
     namePanel.innerHTML='';
     if(byRow()||!visual||!table.rows.length)return;
     namePanel.innerHTML=`<details><summary>${t('att.ocr')}</summary><p class="helper">${t('att.ocr_help')}</p>
@@ -489,13 +492,13 @@ prepareFile=function(file){
       if(field.value&&field.validity.valid)nameColumns.set(Number(field.dataset.nameCol),field.valueAsNumber);
       status.replaceChildren();
     };
-    details.ontoggle=async()=>{
-      if(!details.open||button.disabled)return;
+    const detectColumns=async(auto=false)=>{
+      if((!auto&&!details.open)||button.disabled)return;
       button.disabled=true;
       try{
         for(const field of fields){
           const p=Number(field.dataset.nameCol);
-          if(!details.isConnected||!details.open)return;
+          if(!details.isConnected||(!auto&&!details.open))return;
           if(nameColumns.has(p)||pages.get(p)?.nameIndex!=null)continue;
           const original=field.value;
           try{
@@ -509,11 +512,26 @@ prepareFile=function(file){
         }
       }finally{button.disabled=false;}
     };
-    button.onclick=async()=>{
-      const names=new Map();let text=0,ocr=0,warning='';
+    details.ontoggle=()=>detectColumns();
+    const read=async(auto=false)=>{
+      const names=new Map(),scans=new Map();let text=0,ocr=0,warning='';
+      const recognize=async crops=>{
+        const canvas=document.createElement('canvas');canvas.width=400;canvas.height=80*crops.length;
+        const ctx=canvas.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,400,canvas.height);
+        crops.forEach(({img,box,size=62},j)=>{
+          const [x,y,right,bottom]=box,width=(right-x)*img.width,height=(bottom-y)*img.height;
+          const scale=Math.min(360/width,size/height);
+          ctx.drawImage(img,x*img.width+width*.04,y*img.height+height*.08,width*.92,height*.84,16,j*80+(size===62?10:(80-size*.84)/2),width*.92*scale,height*.84*scale);
+        });
+        const pixels=ctx.getImageData(0,0,400,canvas.height).data;
+        let bytes='';
+        for(let i=0;i<pixels.length;i+=4)bytes+=String.fromCharCode(pixels[i+1]);
+        return (await api('/attendance/read-names','POST',{pixels:btoa(bytes)})).names;
+      };
       button.disabled=true;fields.forEach(field=>field.disabled=true);status.textContent=t('att.ocr_busy');
       try{
         for(const [p,rows] of groupedPages()){
+          if(!status.isConnected)return;
           const col=Number(namePanel.querySelector(`[data-name-col="${p}"]`).value)-1;
           const local=pages.get(p)||analyse(await loadImage(pageUrl(p)));
           if(!local||!Number.isInteger(col)||col<0||col>=local.grid.xs.length-1)throw Error(t('att.ocr_fail'));
@@ -532,23 +550,45 @@ prepareFile=function(file){
           const img=await loadImage(local.url||pageUrl(p));
           for(let offset=0;offset<missing.length;offset+=50){
             const indices=missing.slice(offset,offset+50);
-            const canvas=document.createElement('canvas');canvas.width=400;canvas.height=80*indices.length;
-            const ctx=canvas.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,400,canvas.height);
-            indices.forEach((i,j)=>{
-              const [x,y,right,bottom]=boxes[i],width=(right-x)*img.width,height=(bottom-y)*img.height;
-              const scale=Math.min(360/width,62/height);
-              ctx.drawImage(img,x*img.width+width*.04,y*img.height+height*.08,width*.92,height*.84,16,j*80+10,width*.92*scale,height*.84*scale);
-            });
-            const pixels=ctx.getImageData(0,0,400,canvas.height).data;
-            let bytes='';
-            for(let i=0;i<pixels.length;i+=4)bytes+=String.fromCharCode(pixels[i+1]);
+            const crops=indices.map(i=>({img,box:boxes[i]}));
             try{
-              const result=await api('/attendance/read-names','POST',{pixels:btoa(bytes)});
-              indices.forEach((i,j)=>{if(result.names[j]){names.set(rows[i],result.names[j]);ocr++;}});
+              const result=await recognize(crops);
+              indices.forEach((i,j)=>{
+                scans.set(rows[i],crops[j]);
+                if(result[j])names.set(rows[i],result[j]);
+              });
             }catch(error){warning=error.message;}
           }
         }
         if(!status.isConnected)return;
+        // Retry only unmatched scans. Change a reading only on a majority of independent sizes.
+        const starts=new Set(groupedPages().map(([p])=>startAt(p)));
+        const seenNames=new Map();
+        for(const [r,value] of names){
+          const key=nameKey(value);
+          if(!seenNames.has(key))seenNames.set(key,new Set());
+          seenNames.get(key).add(startAt(pageOf(r)));
+        }
+        const retry=[...scans.keys()].filter(r=>!names.has(r)||seenNames.get(nameKey(names.get(r))).size<starts.size);
+        if(starts.size>1&&retry.length&&retry.length<=24){
+          const sizes=[46,54,70,78];
+          for(let offset=0;offset<retry.length;offset+=12){
+            const batch=retry.slice(offset,offset+12);
+            try{
+              const readings=await recognize(batch.flatMap(r=>sizes.map(size=>({...scans.get(r),size}))));
+              batch.forEach((r,i)=>{
+                const votes=new Map();
+                for(const value of [names.get(r)||'',...readings.slice(i*4,i*4+4)]){
+                  const key=nameKey(value);
+                  if(key.length>=2)votes.set(key,(votes.get(key)||0)+1);
+                }
+                for(const [key,n] of votes)if(n>=3)names.set(r,key);
+              });
+            }catch(error){warning=error.message;}
+          }
+        }
+        if(!status.isConnected)return;
+        ocr=names.size-text;
         const numbers=new Map();
         const locations=table.rows.map(r=>{
           const page=pageOf(r),row=(numbers.get(page)||0)+1;
@@ -556,21 +596,69 @@ prepareFile=function(file){
         });
         const fields=table.rows.map((r,i)=>`<label>${t('att.name_at',locations[i])}<input form="att-temp" autocomplete="off" maxlength="80" value="${esc(names.get(r)||'')}"></label>`);
         status.innerHTML=`<p>${t('att.read_stats',{text,ocr,empty:fields.length-names.size})}</p><p class="warning-text">${esc(warning)} ${t('att.ocr_check')}</p><div class="att-name-warning" role="alert" hidden></div><div class="att-names-list">${fields.join('')}</div><button type="button" class="btn small" id="att-apply">${t('att.ocr_apply')}</button>`;
-        reviewNames(status,locations);
-        $('#att-apply').onclick=()=>{
+        const applyCodes=inputs=>{
           const codes=new Map();
-          status.querySelectorAll('input').forEach((input,i)=>{
+          const occurrences=new Map();
+          inputs.forEach((input,i)=>{
             const name=nameKey(input.value);
-            if(name&&!codes.has(name))codes.set(name,'P'+String(codes.size+1).padStart(3,'0'));
-            table.rows[i].person_ref=codes.get(name)||'';
+            // Preserve two separate participants with identical names on one roster.
+            const key=JSON.stringify([startAt(locations[i].page),name]);
+            const occurrence=occurrences.get(key)||0;
+            occurrences.set(key,occurrence+1);
+            const identity=name?JSON.stringify([name,occurrence]):'unread-'+i;
+            if(!codes.has(identity))codes.set(identity,'P'+String(codes.size+1).padStart(3,'0'));
+            table.rows[i].person_ref=codes.get(identity);
             editedPages.add(pageOf(table.rows[i]));
           });
-          table.identities_verified=false;preparationDirty=true;render();
-          $('#attendance-body').closest('details').open=true;
+          table.identities_verified=false;preparationDirty=true;
+          modal.querySelectorAll('[data-att-key="person_ref"]').forEach(field=>{
+            field.value=table.rows[Number(field.dataset.attRow)].person_ref;
+          });
+          renderSummary();
         };
-      }catch(error){status.textContent=error.message;}
+        if(auto&&!names.size)throw Error(t('att.ocr_fail'));
+        reviewNames(status,locations,inputs=>{if(auto)applyCodes(inputs);});
+        if(auto){
+          details.open=!!warning||names.size<locations.length||!status.querySelector('.att-name-warning').hidden;
+          details.querySelector('summary').textContent=t('att.auto_names');
+          $('#att-apply').hidden=true;
+          status.querySelector('p.warning-text').textContent=[warning,t('att.auto_check')].filter(Boolean).join(' ');
+        }else{
+          $('#att-apply').onclick=()=>{
+            applyCodes([...status.querySelectorAll('.att-names-list input')]);
+            render();
+            $('#attendance-body').closest('details').open=true;
+          };
+        }
+      }catch(error){status.textContent=error.message;if(auto)details.open=true;}
       finally{button.disabled=false;fields.forEach(field=>field.disabled=false);}
     };
+    button.onclick=()=>read();
+    readAutomatically=async()=>{
+      await detectColumns(true);
+      if(status.isConnected)await read(true);
+    };
+  };
+  const matchDateGroups=async()=>{
+    if(!pdf||table.unique_count!=null||table.identities_verified||table.rows.some(r=>r.person_ref)||
+       new Set(groupedPages().map(([page])=>startAt(page))).size<2||
+       groupedPages().some(([page])=>rosterOf(page)!==page))return;
+    table.identity_basis='identifier';
+    $('#attendance-identity-basis').value='identifier';
+    render();
+    const panel=$('#attendance-form'),hint=$('#att-unique-hint');
+    const controls=[...panel.querySelectorAll('input,select,button[type=submit],button[data-remove-row],button[data-remove-session],#attendance-add-row,#attendance-add-session,#att-reset')].filter(el=>!el.disabled);
+    controls.forEach(el=>el.disabled=true);
+    hint.textContent=t('att.ocr_busy');
+    $('#att-unique-count').value='';
+    try{await readAutomatically();}
+    finally{
+      if(panel.isConnected){
+        controls.forEach(el=>el.disabled=false);
+        hint.textContent=t('att.needs_check');
+        renderSummary();
+      }
+    }
   };
   const render=()=>{
     layoutView();namesView();
@@ -747,6 +835,8 @@ prepareFile=function(file){
     changed();render();
     const rowList=$('#attendance-body').closest('details');if(rowList&&done)rowList.open=false;
     loadPage(currentPage());
+    await matchDateGroups();
+    if(!message.isConnected)return;
     message.textContent=[t('att.judged_pages',{n:done}),pdf&&!datesRead?t('att.check_headers'):'',failed.length?t('att.failed_pages',{pages:failed.join(', ')}):''].filter(Boolean).join(' ');
   };
   const rejudgeCurrent=()=>{
@@ -773,7 +863,7 @@ prepareFile=function(file){
   });
   $('#attendance-header')?.addEventListener('change',()=>{drawOverlay();rejudgeCurrent();});
   $('#attendance-detect').onclick=()=>judgeAll(false);
-  if(visual&&!table.rows.length)judgeAll(true);
+
   $('#attendance-form').onsubmit=async e=>{
     e.preventDefault();const exporting=e.submitter?.hasAttribute('data-attendance-export');
     await formSubmit(e.target,async()=>{
@@ -786,6 +876,8 @@ prepareFile=function(file){
   };
   render();
   mountFilePurpose(file,'attendance');
+  if(visual&&!table.rows.length)judgeAll(true);
+  else matchDateGroups();
 };
 const attendanceBaseDetail=evidenceDetail;
 evidenceDetail=function(file){

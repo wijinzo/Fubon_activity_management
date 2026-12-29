@@ -382,6 +382,8 @@ const MESSAGES = {
   'att.reset_layout': ['Reset page layout before changing rows or columns.', '請先還原分頁設定，再調整列或簽到欄。'],
   'att.reset_pages': ['Reset page layout', '還原分頁設定'],
   'att.layout_limit': ['Up to 20 sessions per sheet.', '每份簽到表最多 20 個場次。'],
+  'att.auto_names': ['Names matched across dates · Review', '已自動比對跨日期姓名 · 查看結果'],
+  'att.auto_check': ['Counts update as you correct names. Unread rows are counted separately.', '修正姓名後會自動重算。未辨識的列暫時分開計算。'],
   'att.ocr': ['Read names locally', '本機讀取姓名'],
   'att.ocr_help': ['The name column is detected from each header. If absent, column 1 is selected. You can change it before reading.', '依各頁表頭自動選取姓名欄，找不到時預選第 1 欄。可直接修改欄號。'],
   'att.ocr_apply': ['Apply codes', '套用識別碼'],
