@@ -86,7 +86,7 @@ class AppTests(unittest.TestCase):
     def test_bulk_review_actions_only_accept_records_from_the_activity(self):
         aid = self.new_activity()
         first = self.call(f"/api/activities/{aid}/records", "POST", self.record(title="First"))["json"]["records"][0]
-        second = self.call(f"/api/activities/{aid}/records", "POST", self.record(title="Second"))["json"]["records"][1]
+        second = self.call(f"/api/activities/{aid}/records", "POST", self.record(title="Second", fields={"participant_count": 2}))["json"]["records"][1]
         confirmed = self.call(f"/api/activities/{aid}/confirm", "POST", {"record_ids": [first["id"], second["id"]]})["json"]
         self.assertTrue(all(record["review_status"] == "confirmed" for record in confirmed["records"]))
         reopened = self.call(f"/api/activities/{aid}/reopen", "POST", {"record_ids": [second["id"]]})["json"]

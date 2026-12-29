@@ -84,10 +84,12 @@ def enrich_activity(activity):
         if record["review_status"] != "excluded":
             # Ignore upload IDs, retain activity/date and all values including notes.
             signature = json.dumps([record["category"], record["fields"],
+                                    record["title"] if record["source"].get("survey") else None,
                                     record["source"].get("activity_name"),
                                     record["source"].get("activity_date")], sort_keys=True, ensure_ascii=False)
             signatures.setdefault(signature, []).append(record["id"])
-    duplicate_ids = {rid for ids in signatures.values() if len(ids) > 1 for rid in ids}
+    duplicate_ids = {rid: ids for ids in signatures.values() if len(ids) > 1 for rid in ids}
+    separate = {r["id"] for r in records if "duplicate" in r.get("dismissed_issue_kinds", [])}
     custom_labels = activity.get("field_labels") or {}
     for record in records:
         fields = record["fields"]
@@ -95,7 +97,10 @@ def enrich_activity(activity):
         for key in suggested_fields(record):
             if not present(fields.get(key)):
                 issues.append({"kind": "missing", "field": key, "message": t("issue.missing", field=custom_labels.get(key) or field_label(key))})
-        if record["id"] in duplicate_ids:
+        record["report_actual"] = document_report.report_actual(record)
+        peers = duplicate_ids.get(record["id"], [])
+        record["duplicate_group"] = peers[0] if len(peers)>1 else None
+        if record["duplicate_group"] and any(i != record["id"] and i not in separate for i in peers):
             issues.append({"kind": "duplicate", "message": t("issue.duplicate")})
         if record["category"] == "impact" and not record.get("evidence_ids") and not present(fields.get("evidence_reference")):
             issues.append({"kind": "evidence", "message": t("issue.evidence")})

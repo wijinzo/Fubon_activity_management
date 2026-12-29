@@ -36,6 +36,8 @@ import workbook_entries
 import find_replace
 import notes
 import survey_usage
+import review_tools
+import topic_settings
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("FIELDNOTE_DATA_DIR", ROOT / "data"))
@@ -87,6 +89,8 @@ def init_db():
     DATA.mkdir(parents=True, exist_ok=True)
     (DATA / "uploads").mkdir(exist_ok=True)
     with connect() as db:
+        review_tools.init(db)
+        topic_settings.init_db(db)
         db.executescript('''
         CREATE TABLE IF NOT EXISTS activities (
           id TEXT PRIMARY KEY, activity_name TEXT NOT NULL, project_name TEXT NOT NULL,
@@ -137,6 +141,8 @@ def init_db():
         impact_workflow.init_db(db)
         impact_ai.init_db(db)
         slide_report.init_db(db)
+        db.execute("""CREATE TRIGGER IF NOT EXISTS clear_import_checks AFTER DELETE ON records
+                    BEGIN DELETE FROM import_checks WHERE record_id=OLD.id; END""")
         conflicts.init_db(db)
         clues.init_db(db)
         sheet_mapping.init_db(db)
@@ -265,7 +271,16 @@ def activity_rows(db, project_id=None, trashed=False):
     result = [dict(r) for r in rows]
     for row in result:
         detail = get_activity(db, row["id"])
-        row.update(confirmed_count=detail["summary"]["confirmed_count"], field_coverage=detail["summary"]["field_coverage"],
+        amounts = {}
+        for record in detail["records"]:
+            fields = record["fields"]
+            amount = fields.get("financial_amount")
+            if (record["category"]=="inputs" and record["review_status"]=="confirmed"
+                    and record["report_actual"] and type(amount) in (int,float)):
+                currency = str(fields.get("currency") or "").strip().upper()
+                amounts[currency] = amounts.get(currency,0) + amount
+        row.update(amounts=amounts, participant_attendances=detail["summary"]["participant_attendances"],
+                   personnel_hours=detail["summary"]["personnel_hours"],confirmed_count=detail["summary"]["confirmed_count"], field_coverage=detail["summary"]["field_coverage"],
                    file_count=len(detail["files"]), attention_count=detail["summary"]["attention_count"])
         row["_detail"] = detail
     return result
@@ -393,6 +408,7 @@ def get_activity(db, activity_id):
     activity["conflicts"] = conflicts.compute(db, activity)
     document_report.set_eligibility(activity)
     enrich_activity(activity)
+    review_tools.enrich(db, activity)
     activity["summary"]["open_conflicts"] = sum(c["open"] for c in activity["conflicts"])
     return activity
 
@@ -433,9 +449,26 @@ def record_event(db, activity_id, record_id, action, details=None, entity="recor
 
 
 def check_confirmation(db, activity_id, record_ids):
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
     records_activity = get_activity(db, activity_id)
     records = {r["id"]: r for r in records_activity["records"]}
+    seen = set()
+    accepted = set(record_ids)
+    affected = {records[i]["duplicate_group"] for i in accepted if i in records}
+    for candidate in records.values():
+        if candidate["id"] not in accepted and candidate["review_status"]!="confirmed":
+            continue
+        if candidate["category"] not in ("inputs","outputs") or not any(i["kind"]=="duplicate" for i in candidate["issues"]):
+            continue
+        group = candidate["duplicate_group"]
+        if group in seen and group in affected:
+            raise RequestError(review_tools.say("疑似重複，請先排除多餘紀錄，或在明細中選擇分開保留。",
+                "Possible duplicate. Exclude the extra row or choose Keep separate in its details."),409)
+        seen.add(group)
     for rid in record_ids:
+        if rid not in records:
+            raise RequestError("err.record_not_found",404)
         record = records[rid]
         if record['source'].get('kind') == 'attendance':
             prep = db.execute('SELECT revision,review_status FROM file_preparations WHERE file_id=?', (record['source'].get('file_id'),)).fetchone()
@@ -602,9 +635,10 @@ def delete_activity(db, activity):
         marks = ",".join("?" for _ in chunk)
         for table in ("evidence_links", "review_decisions", "impact_drafts", "impact_ai_drafts"):
             db.execute(f"DELETE FROM {table} WHERE record_id IN ({marks})", chunk)
-    for table in ("records", "review_events", "impact_ai_runs", "slide_edits", "conflict_decisions", "conflict_overrides", "clues", "import_audit_runs"):
+    for table in ("records", "review_events", "impact_ai_runs", "slide_edits", "conflict_decisions", "conflict_overrides", "clues", "import_audit_runs", "service_usage", "evidence_sets", "import_checks"):
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
             db.execute(f"DELETE FROM {table} WHERE activity_id=?", (aid,))
+    db.execute("DELETE FROM topic_settings WHERE scope='activity' AND owner=?", (aid,))
     db.execute("DELETE FROM activities WHERE id=?", (aid,))
     db.execute("INSERT INTO activity_deletions(activity_id,activity_name,summary_json,deleted_at) VALUES (?,?,?,?)",
                (aid, activity["activity_name"], json.dumps(summary, ensure_ascii=False), now()))
@@ -692,6 +726,15 @@ def demo_activity(db):
 
 
 def dispatch(method, path, body, query=None):
+    if path == '/api/attendance/read-names' and method == 'POST':
+        import attendance
+        return attendance.read_names(body, sys.modules[__name__])
+    settings_match = re.fullmatch(r"/api/activities/(act_[a-f0-9]+)/topic-settings", path)
+    if settings_match:
+        return topic_settings.dispatch(sys.modules[__name__], method, settings_match[1], body, impact_ai.BUILTIN_TOPICS)
+    extra = review_tools.dispatch(sys.modules[__name__],method,path,body)
+    if extra is not None:
+        return extra
     query = query or {}
     sheet_request = re.match(r'/api/files/(file_[a-f0-9]+)/', path)
     if sheet_request and method == 'POST' and isinstance(body.get('sheet_name'), str) and '/worksheets/' not in path:
@@ -781,6 +824,7 @@ def dispatch(method, path, body, query=None):
                 if db.execute("SELECT 1 FROM activities WHERE project_id=? LIMIT 1", (pid,)).fetchone():
                     raise RequestError("err.project_has_activities")
                 db.execute("DELETE FROM project_fields WHERE project_id=?", (pid,))
+                db.execute("DELETE FROM topic_settings WHERE scope='project' AND owner=?", (pid,))
                 db.execute("DELETE FROM projects WHERE id=?", (pid,))
                 return {"deleted": pid}
             if action == "export" and method == "GET":
@@ -1280,14 +1324,24 @@ def _application(environ, start_response):
                 if not isinstance(body, dict):
                     raise RequestError("err.json_object")
             query = {k: v[0] for k, v in parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=True).items()}
-            result = dispatch(method, path, body, query)
+            with connect() as settings_db:
+                preference = review_tools.preference(settings_db)
+            mode_token = review_tools.mode.set(preference)
+            events = []
+            log_token = review_tools.calls.set(events)
+            try:
+                result = dispatch(method, path, body, query)
+            finally:
+                review_tools.mode.reset(mode_token)
+                review_tools.calls.reset(log_token)
+                review_tools.log_calls(sys.modules[__name__], path, events)
             if isinstance(result, tuple):
                 content, mime, extra = result
                 if "/report" in path and "download=1" in environ.get("QUERY_STRING", ""):
                     extra.append(("Content-Disposition", 'attachment; filename="activity-report.html"'))
             else:
                 content, mime = json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8"
-        elif method == "GET" and path in ("/", "/i18n.js", "/app.js", "/workspace.js", "/impact.js", "/audio.js", "/attendance.js", "/photo.js", "/document.js", "/document_report.js", "/sheet_mapping.js", "/upload_usage.js", "/attendance.css", "/style.css", "/workspace.css", "/impact.css", "/zh.css"):
+        elif method == "GET" and path in ("/", "/review_tools.js", "/i18n.js", "/app.js", "/workspace.js", "/impact.js", "/audio.js", "/attendance.js", "/photo.js", "/document.js", "/document_report.js", "/sheet_mapping.js", "/upload_usage.js", "/attendance.css", "/style.css", "/workspace.css", "/impact.css", "/zh.css"):
             name = "index.html" if path == "/" else path[1:]
             content = (ROOT / "static" / name).read_bytes()
             mime = ("text/html" if name.endswith(".html") else "text/javascript" if name.endswith(".js") else "text/css") + "; charset=utf-8"

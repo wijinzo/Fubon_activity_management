@@ -380,7 +380,7 @@ def build_context(db, api, activity, topic, source_keys=None, include_unconfirme
             item = rest[index]
             cost = len(item["text"]) + len(item["location"]) + 16
             if size + cost > budget:
-                break
+                continue
             kept.append(index)
             size += cost
         chosen = fixed + [rest[i] for i in sorted(kept)]
@@ -512,6 +512,9 @@ def payload_hash(model, messages):
 # ---------------------------------------------------------------- API
 
 def call_model(messages, schema, model=None, timeout=TIMEOUT):
+    import review_tools
+    if review_tools.mode.get() == "offline":
+        raise AIError("ai.err.not_configured", 503)
     key = env_config.get("OPENAI_API_KEY")
     if not key:
         raise AIError("ai.err.not_configured", 503)
@@ -532,6 +535,8 @@ def call_model(messages, schema, model=None, timeout=TIMEOUT):
         raise AIError("ai.err.unreachable", 502, reason=getattr(error, "reason", error)) from None
     except ValueError:
         raise AIError("ai.err.unreadable", 502) from None
+    if review_tools.calls.get() is not None:
+        review_tools.calls.get().append(("OpenAI",body["model"],payload.get("usage") or {}))
     choice = (payload.get("choices") or [{}])[0]
     message = choice.get("message") or {}
     if message.get("refusal"):
@@ -863,6 +868,10 @@ def _draft(api, aid, body):
     started = time.time()
     with api.connect() as db:
         activity = api.get_activity(db, aid)
+        if record_id:
+            original = next((r for r in activity['records'] if r['id']==record_id and r['category']=='impact'),None)
+            if not original or original.get('draft_version')!=body.get('version'):
+                raise api.RequestError('prep.err.changed',409)
         context = build_context(db, api, activity, topic, keys, unconfirmed)
         examples = choose_examples(list_examples(db), f"{topic['name']} {topic['query']} {activity.get('activity_name', '')} {activity.get('project_name', '')}")
     if not context["labels"]:
@@ -886,8 +895,10 @@ def _draft(api, aid, body):
                   "sentences": kept, "dropped": dropped, "examples": [e["id"] for e in examples],
                   "conflicts": verify_conflicts(content.get("conflicts"), context["labels"]),
                   "usage": usage, "elapsed_s": elapsed, "generated_at": api.now(), **_summary(context)}
-        version = body.get("version") if type(body.get("version")) is int else None
-        rid = save_draft(db, api, aid, heading, kept, limitations, extras, current, record_id, version)
+        # A regenerated draft is a new pending record. Keep the previous text and its citations intact.
+        if record_id:
+            extras["previous_record_id"] = record_id
+        rid = save_draft(db, api, aid, heading, kept, limitations, extras, current)
         run_id = log_run(db, api, aid, "draft", topic["name"], used_model, messages, content, usage, [rid])
         db.execute("UPDATE impact_ai_drafts SET extras_json=? WHERE record_id=?",
                    (json.dumps({**extras, "run_id": run_id}, ensure_ascii=False), rid))

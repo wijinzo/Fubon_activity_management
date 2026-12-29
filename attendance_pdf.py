@@ -5,6 +5,9 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+
+_pdf_lock = threading.Lock()
 from pathlib import Path
 
 import env_config
@@ -61,3 +64,29 @@ def render(path, page, api):
             return prefix.with_suffix('.png').read_bytes()
         except OSError:
             raise api.RequestError('attendance.err.pdf_read') from None
+
+
+def name_cells(path, page, boxes, api):
+    """Return only characters centered in the selected cells, in reading order."""
+    if not isinstance(boxes,list) or not 1 <= len(boxes) <= 500 or any(
+            not isinstance(b,list) or len(b)!=4 or
+            any(type(v) not in (int,float) or not 0<=v<=1 for v in b) or
+            b[0]>=b[2] or b[1]>=b[3] for b in boxes):
+        raise api.RequestError('err.invalid_json')
+    try:
+        import pypdfium2
+        with _pdf_lock, pypdfium2.PdfDocument(str(path)) as document:
+            sheet = document[page-1]
+            if sheet.get_rotation():
+                return [''] * len(boxes)
+            width, height = sheet.get_size()
+            text = sheet.get_textpage()
+            result = []
+            for left,top,right,bottom in boxes:
+                name = text.get_text_bounded(left*width, (1-bottom)*height,
+                                             right*width, (1-top)*height).strip()
+                result.append(name if len(name)<=80 and '�' not in name else '')
+            return result
+    except Exception:
+        # An unavailable text layer still permits local image recognition.
+        return [''] * len(boxes)

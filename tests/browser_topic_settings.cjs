@@ -1,0 +1,68 @@
+const assert=require('node:assert/strict');
+const {chromium}=require(require('node:path').join(process.argv[2],'playwright'));
+const base='http://127.0.0.1:8777';
+(async()=>{
+ const fixture=require('node:child_process').spawn(process.argv[4],['-X','utf8','tests/browser_server.py'],{windowsHide:true,env:{...process.env,FIELDNOTE_ENV_FILE:'.test-runs/no-env',OPENAI_API_KEY:'',GROQ_API_KEY:''},stdio:['ignore','pipe','ignore']});
+ let browser;
+ try{
+  await new Promise((resolve,reject)=>{fixture.once('error',reject);fixture.once('exit',code=>reject(Error('Fixture exit '+code)));fixture.stdout.on('data',d=>{if(d.toString().includes('Browser fixture ready'))resolve();});});
+  browser=await chromium.launch({headless:true,executablePath:process.argv[3]});
+  const page=await browser.newPage({viewport:{width:1400,height:900}});
+  page.setDefaultTimeout(5000);
+  const errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error(e.message);});
+  const post=async(path,data)=>{const r=await page.request.post(base+'/api'+path,{data});assert(r.ok(),await r.text());return r.json();};
+  const project=await post('/projects',{name:'Synthetic project'});
+  const create=async name=> {
+    const a=await post('/activities',{activity_name:name,project_id:project.id});
+    const path='/activities/'+a.id;
+    const rec=await post(path+'/records',{category:'observations',title:'課後回饋',fields:{content_description:'參與者提到自己比較敢上台發表作品。'}});
+    await post(path+'/confirm',{record_ids:[rec.records[0].id]});
+    return path;
+  };
+  const a=await create('影像工作坊'), b=await create('暑期營隊');
+  const click=sel=>page.locator(sel).first().click();
+  const open=async path=>{
+    await page.goto(base+'/#activity/'+path.split('/').pop()+'/impact');
+    await click('.impact-stepper .more-menu summary');
+    await click('[data-ai="start-new"]');
+    await page.locator('.topic-picker').waitFor();
+  };
+  const saved=()=>page.locator('[data-topic-status]:visible').filter({hasText:'設定已儲存'}).waitFor();
+  const close=async()=>{await saved();await click('#modal .close-btn');};
+  await open(a);
+  await click('[data-ai-topic="builtin:學習收穫"]');
+  await click('#topic-manage');await click('[data-visible="builtin:主動選片"]');await click('#topic-manage');
+  await click('.ai-custom summary');
+  await page.fill('#ai-custom-name','公開表達');await page.fill('#ai-custom-query','分享 介紹 發表');
+  await click('#topic-share');await click('#topic-store');await saved();
+  await click('.ai-custom summary');await page.fill('#ai-custom-name','團隊合作');await page.fill('#ai-custom-query','合作 溝通');
+  await close();await page.reload();await open(a);
+  assert.equal(await page.inputValue('#ai-custom-name'),'團隊合作');
+  assert.equal(await page.inputValue('#ai-custom-query'),'合作 溝通');
+  await click('#topic-store');await saved();
+  assert.equal(await page.locator('[data-ai-topic]:checked').count(),3);
+  assert.equal(await page.locator('[data-ai-topic="builtin:主動選片"]').count(),0);
+  await page.locator('#modal').screenshot({path:'.test-runs/topic-settings.png'});
+  await click('[data-ai="preview"]');await click('[data-flow-col]');await click('#flow-pending');await saved();
+  await page.reload();await open(a);await click('[data-ai="preview"]');
+  await page.locator('[data-flow-col]').first().waitFor();
+  assert.equal(await page.locator('[data-flow-col]:checked').count(),1);
+  assert(await page.isChecked('#flow-pending'));
+  await click('[data-ai="cancel-flow"]');
+  await page.reload();await open(b);
+  assert.equal(await page.locator('.topic-entry').count(),1);
+  assert.equal(await page.locator('[data-ai-topic]:checked').count(),0);
+  assert.equal(await page.locator('[data-ai-topic="builtin:主動選片"]').count(),1);
+  await click('[data-topic-edit]');await page.fill('#ai-custom-query','分享 訪談');
+  await click('#topic-store');await click('[data-ask="yes"]');await close();
+  await page.reload();await open(a);
+  assert((await page.locator('#topic-libraries').innerText()).includes('分享 訪談'));
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('#modal').screenshot({path:'.test-runs/topic-settings-mobile.png'});
+  assert(await page.locator('#modal').evaluate(e=>e.scrollWidth<=e.clientWidth));
+  await click('[data-topic-remove]');await click('[data-ask="yes"]');await close();
+  await page.reload();await open(a);assert.equal(await page.locator('.topic-entry').count(),1);
+  assert.deepEqual(errors,[]);console.log('PASS: saved selections, source columns, hidden built-ins, partial edits, project sharing, editing, deletion and mobile');
+  await page.request.get(base+'/__test_stop');
+ }finally{if(browser)await browser.close();fixture.kill();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

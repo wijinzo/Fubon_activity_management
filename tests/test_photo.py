@@ -47,7 +47,8 @@ class PhotoTests(unittest.TestCase):
         self.assertIn('下午分組討論剪輯作品',str(model.call_args))
         extraction=result['json']['activity']['files'][0]['preparation']['payload']['photo_extraction']
         self.assertEqual((extraction['context_match'],extraction['context']),('unrelated','下午分組討論剪輯作品'))
-        self.assertTrue(self.process(revision=2,overwrite=True,context='x'*1501)['status'].startswith('400'))
+        with mock.patch('env_config.enabled',return_value=True):
+            self.assertTrue(self.process(revision=2,overwrite=True,context='x'*1501)['status'].startswith('400'))
 
     def test_missing_key_consent_revision_and_overwrite(self):
         with mock.patch('env_config.enabled',return_value=False):self.assertFalse(self.process()['json']['available'])

@@ -327,7 +327,7 @@ def validate_payload(body, purpose, api):
     for key, required_purpose in (("attendance_rows", "attendance"), ("survey_rows", "survey")):
         rows = payload.get(key, [])
         if not isinstance(rows, list) or len(rows) > 500 or rows and purpose != required_purpose:
-            raise api.RequestError("prep.err.rows", key=key)
+            raise api.RequestError("prep.err.rows", column=key)
         for row in rows:
             if not isinstance(row, dict):
                 raise api.RequestError("prep.err.row_object")
@@ -415,6 +415,10 @@ def dispatch(db, method, path, body, api):
         if method!='GET':raise api.RequestError('err.method_not_supported',405)
         import proposal
         return proposal.preview(db,document_match[1],int(document_match[2]) if document_match[2] else None,api)
+    name_match = re.fullmatch(r'/api/files/(file_[a-f0-9]+)/attendance-names/([0-9]{1,2})', path)
+    if name_match and method == 'POST':
+        import attendance
+        return attendance.pdf_preview(db, name_match[1], int(name_match[2]), api, body.get('boxes', []))
     pdf_match = re.fullmatch(r'/api/files/(file_[a-f0-9]+)/attendance-pages(?:/(\d{1,3}))?', path)
     if pdf_match:
         if method != 'GET':
@@ -424,6 +428,8 @@ def dispatch(db, method, path, body, api):
     match = re.fullmatch(r"/api/files/(file_[a-f0-9]+)/(preparation|process|index|attendance-export)", path)
     if match:
         fid, action = match.groups()
+        if method=='PATCH' and action=='preparation' and not db.in_transaction:
+            db.execute('BEGIN IMMEDIATE')
         file = db.execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone()
         if not file:
             raise api.RequestError("err.file_not_found", 404)
@@ -473,13 +479,18 @@ def dispatch(db, method, path, body, api):
             status = body.get("review_status", "pending_review")
             if status not in ("pending_review", "confirmed"):
                 raise api.RequestError("prep.err.review_state")
-            if status == "confirmed" and not (data["text"] or data["attendance_rows"] or data["survey_rows"] or data.get('attendance_table', {}).get('rows')):
+            sheet = data.get('attendance_table', {})
+            publish = body.get('publish_attendance') is True
+            if publish and (purpose != 'attendance' or not sheet or status != 'confirmed'):
+                raise api.RequestError('attendance.err.table')
+            counted = sheet.get('rows') or 'total_count' in sheet or (sheet.get('sessions') and all('count' in s for s in sheet['sessions']))
+            if status == "confirmed" and not (data["text"] or data["attendance_rows"] or data["survey_rows"] or counted):
                 raise api.RequestError("prep.err.empty")
             if status == "confirmed" and attendance_summary(data["attendance_rows"])["needs_review"]:
                 raise api.RequestError("prep.err.attendance_uncertain")
             if data.get('attendance_table'):
                 import attendance
-                if status == 'confirmed' and (not data['attendance_table']['columns_verified'] or attendance.summary(data['attendance_table'])['needs_review']):
+                if status == 'confirmed' and not publish and (not data['attendance_table']['columns_verified'] or attendance.summary(data['attendance_table'])['needs_review']):
                     raise api.RequestError('attendance.err.columns')
                 if existing:
                     provenance = json.loads(existing['payload_json']).get('attendance_extraction')
@@ -504,6 +515,9 @@ def dispatch(db, method, path, body, api):
                 changes.append({"field": "survey_rows", "before": len(old.get("survey_rows") or []), "after": len(data["survey_rows"])})
             api.record_event(db, file["activity_id"], fid, "preparation_saved", {"changes": changes, "revision": revision + 1}, entity="file", label=file["name"])
             db.execute("UPDATE activities SET updated_at=? WHERE id=?", (timestamp, file["activity_id"]))
+            if publish:
+                prep = db.execute('SELECT * FROM file_preparations WHERE file_id=?',(fid,)).fetchone()
+                attendance.export(db,file,prep,{'revision':revision+1},api,publish=True)
             updated = api.get_activity(db, file["activity_id"])
             for record in updated["records"]:
                 if record.get("citations_stale"):

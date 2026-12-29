@@ -613,6 +613,9 @@ def parse_excel(file_path, context):
                     "inputs", title, fields, file_id, sheet_name, row_number,
                     row_activity_name, activity_date,
                 )
+                record["source"]["import_numbers"] = {
+                    "personnel_count": personnel_count, "working_hours": working_hours,
+                    "total_person_hours": reported_total}
                 if listed:
                     record["source"]["people_keys"] = [_person_key(person_scope, name) for name in listed]
                 records.append(record)
@@ -690,6 +693,8 @@ def parse_excel(file_path, context):
                     "outputs", f"{row_activity_name} - 活動產出{suffix}", output_fields,
                     file_id, sheet_name, row_number, row_activity_name, activity_date,
                 ))
+                records[-1]["source"]["import_numbers"] = {
+                    "participant_count": participant_count, "activity_duration_hours": duration, "session_count": sessions}
 
             method = _text(row.get("成效評估方式"))
             quantitative_result = _text(row.get("量化評估結果"))

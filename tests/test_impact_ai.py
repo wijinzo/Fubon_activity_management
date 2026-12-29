@@ -287,7 +287,11 @@ class ImpactAITests(unittest.TestCase):
         stale = self.generate(record_id=record["id"], version=record["draft_version"] - 1)
         self.assertEqual(stale["status"][:3], "409")
         again = self.generate(record_id=record["id"], version=record["draft_version"])["json"]
-        self.assertEqual(again["record_id"], record["id"])
+        self.assertNotEqual(again["record_id"], record["id"])
+        versions={r["id"]:r for r in again["activity"]["records"]}
+        self.assertEqual(versions[record["id"]]["fields"], record["fields"])
+        self.assertEqual(versions[record["id"]]["draft_version"], record["draft_version"])
+        self.assertEqual(versions[again["record_id"]]["review_status"], "pending_review")
 
     def test_one_request_per_topic(self):
         self.import_survey()

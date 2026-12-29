@@ -476,6 +476,9 @@ def resolve_counts(db,activity,conflict,body,api):
     if decision=='manual':
         from workspace import COUNT_KINDS, COUNT_REPEATS, COUNT_SPANS
         kind=body.get('measure');repeat=body.get('repeat');span=body.get('span');value=body.get('value');approx=body.get('approx',False)
+        if repeat is None and span is None:
+            from workspace import count_basis
+            kind,repeat,span=count_basis(body)
         if (kind not in COUNT_KINDS or repeat not in COUNT_REPEATS or span not in COUNT_SPANS or type(approx) is not bool
                 or type(value) is not int or not 0<=value<=100000000):
             raise api.RequestError('count_fix.invalid')

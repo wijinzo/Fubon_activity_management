@@ -261,7 +261,7 @@ function nodeKeys(node){return node.sources?node.sources.map(s=>s.key):node.chil
 // ---- Writing desk: one editor. The text keeps [n] markers; in the editor they are clickable chips.
 // editor.selected is the citation list in number order ([1] = first). Sources that are no longer referenced in the
 // text stay listed under "not cited in the text" until removed, so nothing is dropped silently.
-const DESK_SENTENCE=/[^。！？!?\n]+(?:[。！？!?]+|$)(?:\s*\[\d+\])*/g;
+const DESK_SENTENCE=/[^\n]+?(?:[。！？!?]+[」』”"]*|\.(?=\s|\[|$)|(?=\n|$))(?:[ \t]*\[\d+\])*/g;
 const deskKeys=editor=>[...editor.selected.keys()];
 const deskNorm=text=>String(text||'').replace(/\s+/g,'');
 function deskNumbers(text){const out=new Set();for(const n of String(text||'').replace(/(\d),(?=\d{3})/g,'$1').match(/\d+(?:\.\d+)?/g)||[])out.add(n.endsWith('.0')?n.slice(0,-2):n);return out;}
@@ -375,10 +375,118 @@ function deskPaintActions(editor){
   if(save)save.classList.toggle('primary',editor.dirty||!editor.id);
   if(conf){conf.disabled=!editor.id||editor.dirty;conf.classList.toggle('primary',!!editor.id&&!editor.dirty);}
 }
+// Sentence review is local until the user approves one masked comparison.
+function sentenceReview(editor){
+  const root=$('#sentence-review');
+  if(!root)return;
+  const tr=topicText,keys=deskKeys(editor),checks=editor.checks.filter(c=>c.plain);
+  const state=editor.sentenceReview??={index:0,results:new Map()};
+  const signature=JSON.stringify([editor.fields.evaluation_notes,editor.version,editor.dirty,keys.map(k=>[k,editor.selected.get(k).fingerprint])]);
+  if(root.reviewSignature===signature)return;
+  root.reviewSignature=signature;
+  if(state.signature!==signature){
+    state.signature=signature;
+    state.results.clear();
+  }
+  root.hidden=!checks.length;
+  if(!checks.length){root.innerHTML='';return;}
+  const current=new Map(editor.sources.map(s=>[s.key,s]));
+  const stale=k=>current.get(k)?.fingerprint!==editor.selected.get(k)?.fingerprint||!current.has(k);
+  function hints(c){
+    const notes=[...c.messages];
+    if(!c.cited.length&&!notes.length)notes.push(tr('這句尚未標示來源。','No source cited for this sentence.'));
+    if(c.cited.some(stale))notes.push(t('imp.cite.stale'));
+    if(c.cited.some(k=>!stale(k)&&current.get(k).review_status!=='confirmed'))notes.push(t('imp.cite.unconfirmed'));
+    if(c.cited.length===1&&/(普遍|大多數|大部分|所有人|全體|每一位|\b(?:all participants|most participants|everyone)\b)/i.test(c.plain)){
+      notes.push(tr('這句描述整體情況。請確認來源涵蓋的人數與比例。','Check the sample size and proportion before generalizing.'));
+    }
+    return [...new Set(notes)];
+  }
+  const flags=checks.map(hints),n=flags.filter(f=>f.length).length;
+  state.index=Math.min(state.index,checks.length-1);
+  root.innerHTML=`<div class="sr-head"><h3>${tr('逐句查核','Sentence review')}</h3><small>${tr('共 '+checks.length+' 句 · '+n+' 句需留意',checks.length+' sentences · '+n+' to review')}</small></div>
+    <div class="sr-tabs" role="group" aria-label="${tr('選擇句子','Select sentence')}">${checks.map((c,i)=>`<button type="button" data-sentence="${i}" aria-label="${tr('第 '+(i+1)+' 句','Sentence '+(i+1))}${flags[i].length?' · '+tr('需留意','Check'):''}">${i+1}${flags[i].length?' !':''}</button>`).join('')}</div>
+    <div class="sr-body"></div>`;
+  const body=root.querySelector('.sr-body');
+  function show(index){
+    state.index=index;
+    root.querySelectorAll('[data-sentence]').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.sentence===index)));
+    const c=checks[index],warnings=flags[index];
+    body.innerHTML=`<div class="sr-claim"><span>${esc(c.plain)}</span><button type="button" class="btn small" data-locate>${tr('回到這句','Locate')}</button></div>
+      ${warnings.length?`<ul class="sr-warnings">${warnings.map(w=>`<li>${esc(w)}</li>`).join('')}</ul>`:''}
+      ${c.cited.length?'':`<button type="button" class="btn small" data-impact="add-source">${t('desk.add_source')}</button>`}
+      ${c.cited.map((k,j)=>{
+        const s=editor.selected.get(k),text=s.raw_text??s.text??'';
+        const blocked=stale(k)||s.review_status!=='confirmed'||current.get(k)?.review_status!=='confirmed';
+        const reason=blocked?tr('請先更新或確認來源。','Refresh or confirm this source first.'):
+          !editor.id||editor.dirty?tr('儲存草稿後可用 AI 比對。','Save this draft to compare with AI.'):
+          activity.ai_mode==='offline'?tr('離線模式','Offline mode'):
+          c.plain.length<4||c.plain.length>500||text.length<4?tr('句子或原文長度不適合 AI 比對。','Text length is outside the comparison limits.'):'';
+        return `<section class="sr-pair"><div class="sr-source"><strong>${tr('來源','Source')} [${keys.indexOf(k)+1}]</strong> ${esc(s.location||s.title)}</div>
+          <blockquote>${esc(s.text||text)}</blockquote>
+          ${reason?`<small>${reason}</small>`:`${text.length>1800?`<label>${tr('選取連續原文，最多 1,800 字元','Choose a continuous passage up to 1,800 characters')}<textarea rows="3" data-excerpt>${esc(text.slice(0,1800))}</textarea></label>`:''}
+          <button type="button" class="btn small" data-sr-preview="${j}">${tr('預覽 AI 比對內容','Preview AI comparison')}</button>`}
+          <div class="sr-response" aria-live="polite">${state.results.get(index+':'+j)||''}</div></section>`;
+      }).join('')}`;
+  }
+  show(state.index);
+  root.onclick=async event=>{
+    const b=event.target.closest('button');if(!b)return;
+    if(b.hasAttribute('data-sentence')){show(Number(b.dataset.sentence));return;}
+    const c=checks[state.index];
+    if(b.hasAttribute('data-locate')){
+      const prose=$('#impact-prose'),walker=document.createTreeWalker(prose,NodeFilter.SHOW_TEXT);
+      let offset=c.start+c.raw.indexOf(c.plain[0]),node;
+      while((node=walker.nextNode())){
+        if(node.parentElement.closest('[data-cite-n]'))continue;
+        const range=document.createRange();range.setStart(prose,0);range.setEnd(node,0);
+        const box=document.createElement('div');box.append(range.cloneContents());
+        const start=deskSerialize(box).length;
+        if(start<=offset&&offset<start+node.length){
+          prose.focus();getSelection().collapse(node,offset-start);editor.caretOffset=offset;
+          prose.scrollIntoView({block:'center'});break;
+        }
+      }
+      return;
+    }
+    if(!b.hasAttribute('data-sr-preview'))return;
+    const indexOfSentence=state.index,j=Number(b.dataset.srPreview),k=c.cited[j],s=editor.selected.get(k);
+    const section=b.closest('.sr-pair'),output=section.querySelector('.sr-response');
+    const excerpt=section.querySelector('[data-excerpt]');
+    const args={outcome:editor.id,key:k,fingerprint:s.fingerprint,claim:editor.fields.evaluation_notes.includes(c.plain)?c.plain:c.raw.trim(),
+      passage:excerpt?excerpt.value.trim():(s.raw_text??s.text).trim()};
+    const base='/activities/'+editor.activityId+'/claim-',resultKey=state.index+':'+j;
+    const valid=()=>b.isConnected&&root.reviewSignature===signature&&!editor.dirty&&activeImpactEditor()===editor;
+    b.disabled=true;
+    try{
+      const preview=await api(base+'preview','POST',args);
+      if(!valid())return;
+      output.innerHTML=`<div class="sr-preview"><strong>${tr('確認送至 OpenAI 的文字','Review text for OpenAI')}</strong><p>${esc(preview.claim)}</p><blockquote>${esc(preview.passage)}</blockquote>
+        <div class="actions"><button type="button" class="btn small" data-no>${t('common.cancel')}</button><button type="button" class="btn small primary" data-yes>${tr('送出這一組','Send this pair')}</button></div></div>`;
+      output.querySelector('[data-no]').onclick=()=>{output.innerHTML=state.results.get(resultKey)||'';b.disabled=false;};
+      output.querySelector('[data-yes]').onclick=async()=>{
+        if(!valid())return;
+        output.textContent=tr('比對中…','Checking…');
+        try{
+          const r=await api(base+'review','POST',{...args,preview,consent:true});
+          if(state.signature!==signature||editor.dirty)return;
+          const labels={related:tr('這段原文有直接佐證','Direct support in this passage'),narrower:tr('敘述可能超出原文範圍','Claim may exceed this passage'),contrary:tr('敘述與原文可能矛盾','Possible contradiction'),abstain:tr('僅憑這段原文無法判定','Inconclusive from this passage')};
+          const result=`<div class="sr-verdict ${r.finding==='related'?'sr-related':''}"><strong>AI · ${labels[r.finding]||labels.abstain}</strong>${r.quote?`<blockquote>${esc(r.quote)}</blockquote><p>${esc(r.question)}</p>`:''}</div>`;
+          state.results.set(resultKey,result);
+          if(valid())output.innerHTML=result;
+          else if(root.isConnected&&state.index===indexOfSentence)show(state.index);
+        }catch(e){if(valid())output.textContent=e.message;}
+        finally{b.disabled=false;}
+      };
+    }catch(e){if(valid()){output.textContent=e.message;b.disabled=false;}}
+  };
+}
+
 function deskRefresh(editor){
   const checks=editor.checks=deskCheck(editor);
   const prose=$('#impact-prose');if(prose)prose.innerHTML=deskProseHtml(editor,checks);
   const panel=$('#impact-cited');if(panel)panel.innerHTML=deskCitedHtml(editor);
+  sentenceReview(editor);
   const list=$('#desk-checks');if(list)list.innerHTML=deskChecksHtml(checks);
   const found=$('#desk-ai-conflicts');if(found)found.innerHTML=deskAiConflictsHtml(editor);
   const count=$('#desk-check-count'),n=checks.filter(c=>c.messages.length).length;if(count){count.hidden=!n;count.textContent=t('ai.view.to_check',{n});}
@@ -444,7 +552,7 @@ function impactEditorPanel(editor){
   if(/^AI (草稿|整合)（/.test(editor.fields.evaluation_method||''))editor.fields.evaluation_method=deskMethod(editor);
   const badges=[ai?`<span class="badge ${ai.kind==='final'?'green':'outline'}">${ai.kind==='final'?t('ai.kind_final'):t('ai.kind_topic')}</span>`:'',ai?.topic&&ai.kind!=='final'?`<span class="badge outline">${t('ai.view.topic',{topic:esc(ai.topic)})}</span>`:'',record?.review_status==='integrated'?`<span class="badge">${t('label.integrated')}</span>`:'',`<span class="badge amber" id="desk-check-count" hidden></span>`,record?.citations_stale?`<span class="badge amber">${t('imp.list.sources_changed')}</span>`:''].join('');
   const area=(id,key,rows)=>`<textarea id="${id}" rows="${rows}" maxlength="10000">${esc(editor.fields[key]||'')}</textarea>`;
-  return `${impactDeskBar(editor)}<div class="impact-editor"><section class="impact-writing"><div class="desk-meta">${badges}</div><form id="impact-form"><label for="impact-title">${t('desk.title')}</label><input id="impact-title" maxlength="180" required value="${esc(editor.title)}"><label id="impact-prose-label" for="impact-prose">${t('desk.content')} <span class="helper inline">${t('desk.content_help')}</span></label><div id="impact-prose" class="desk-prose" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="impact-prose-label" spellcheck="false"></div><div id="desk-checks"></div><div id="desk-ai-conflicts"></div><label for="impact-results">${t('label.quantitative_results')}</label>${area('impact-results','quantitative_results',2)}<label for="impact-method">${t('label.evaluation_method')}</label><input id="impact-method" maxlength="500" placeholder="${t('desk.method_placeholder')}" value="${esc(editor.fields.evaluation_method||'')}"><label for="impact-limitations">${t('label.limitations')}</label>${area('impact-limitations','limitations',2)}<p id="impact-error" class="form-error" role="alert"></p></form>${ai?.dropped?.length?`<p class="helper">${t('ai.view.dropped',{n:ai.dropped.length})}</p>`:''}${(n=>n?`<p class="helper warning-text">${t('ai.view.uncited',{n})}</p>`:'')((ai?.uncited||[]).filter(k=>!editor.selected.has(k)).length)}</section><aside class="impact-evidence" id="impact-cited"></aside></div>`;
+  return `${impactDeskBar(editor)}<div class="impact-editor"><section class="impact-writing"><div class="desk-meta">${badges}</div><form id="impact-form"><label for="impact-title">${t('desk.title')}</label><input id="impact-title" maxlength="180" required value="${esc(editor.title)}"><label id="impact-prose-label" for="impact-prose">${t('desk.content')} <span class="helper inline">${t('desk.content_help')}</span></label><div id="impact-prose" class="desk-prose" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="impact-prose-label" spellcheck="false"></div><div id="desk-checks"></div><section id="sentence-review" hidden></section><div id="desk-ai-conflicts"></div><label for="impact-results">${t('label.quantitative_results')}</label>${area('impact-results','quantitative_results',2)}<label for="impact-method">${t('label.evaluation_method')}</label><input id="impact-method" maxlength="500" placeholder="${t('desk.method_placeholder')}" value="${esc(editor.fields.evaluation_method||'')}"><label for="impact-limitations">${t('label.limitations')}</label>${area('impact-limitations','limitations',2)}<p id="impact-error" class="form-error" role="alert"></p></form>${ai?.dropped?.length?`<p class="helper">${t('ai.view.dropped',{n:ai.dropped.length})}</p>`:''}${(n=>n?`<p class="helper warning-text">${t('ai.view.uncited',{n})}</p>`:'')((ai?.uncited||[]).filter(k=>!editor.selected.has(k)).length)}</section><aside class="impact-evidence" id="impact-cited"></aside></div>`;
 }
 // Sources and citations are shown in the reader's language (server: show_*); the originals stay for parsing.
 const shownUnit=u=>u.show_title==null?u:{...u,raw_location:u.location,raw_text:u.text,title:u.show_title,location:u.show_location,text:u.show_text};
@@ -478,7 +586,8 @@ async function saveImpact(){
 }
 let deskPointerDown=false;
 document.addEventListener('pointerdown',()=>{deskPointerDown=true;},true);
-document.addEventListener('pointerup',()=>{setTimeout(()=>{deskPointerDown=false;});},true);
+document.addEventListener('pointerup',()=>{deskPointerDown=false;},true);
+document.addEventListener('pointercancel',()=>{deskPointerDown=false;},true);
 const originalRenderWorkspace=renderWorkspace;
 // Going back from a draft to the list restores the list's scroll position and marks the draft just viewed;
 // opening a draft starts at the top of the desk.
@@ -487,6 +596,7 @@ renderWorkspace=function(){
   const before=impactView;
   if(before==='list')impactListScroll=window.scrollY;
   originalRenderWorkspace();
+  if(aiFlow&&aiFlow.aid!==activity?.id)aiFlow=null;
   if(workspacePage!=='impact'){aiFlow=null;impactView=null;return;}
   if(!syncImpactRoute())return;
   const editor=activeImpactEditor();
@@ -499,8 +609,8 @@ renderWorkspace=function(){
   if(aiFlow?.topics){aiFlowSummary();return;}
   if(!editor)return;
   const prose=$('#impact-prose');deskRefresh(editor);
-  for(const [id,key] of Object.entries({'impact-title':'title','impact-method':'evaluation_method','impact-results':'quantitative_results','impact-limitations':'limitations'}))document.getElementById(id).oninput=e=>{key==='title'?editor.title=e.target.value:editor.fields[key]=e.target.value;deskDirty(editor);if(key==='title')$('#impact-desk-title').textContent=editor.title.trim()||t('imp.desk.untitled');};
-  prose.oninput=()=>{editor.fields.evaluation_notes=deskSerialize(prose);editor.caretOffset=deskCaretOffset(prose);deskDirty(editor);};
+  for(const [id,key] of Object.entries({'impact-title':'title','impact-method':'evaluation_method','impact-results':'quantitative_results','impact-limitations':'limitations'}))document.getElementById(id).oninput=e=>{key==='title'?editor.title=e.target.value:editor.fields[key]=e.target.value;deskDirty(editor);sentenceReview(editor);if(key==='title')$('#impact-desk-title').textContent=editor.title.trim()||t('imp.desk.untitled');};
+  prose.oninput=()=>{const review=$('#sentence-review');review.hidden=true;review.replaceChildren();review.reviewSignature=null;editor.fields.evaluation_notes=deskSerialize(prose);editor.caretOffset=deskCaretOffset(prose);deskDirty(editor);};
   // Checks and chip numbers refresh when leaving the text, so typing is never interrupted.
   // A button press that takes focus from the text must not have its button rebuilt under the pointer, or the click is lost:
   // then the refresh waits until the press is over.
@@ -654,7 +764,7 @@ function impactStep({finals,drafts}){
 }
 function impactMenu(step){
   const items=[
-    step.now!==1&&!step.reason?`<button type="button" role="menuitem" data-ai="start-new">${t('ai.draft_with_ai')}</button>`:'',
+    step.reason?`<button type="button" role="menuitem" data-ai="start-new">${topicText('管理 AI 主題','Manage AI topics')}</button>`:step.now!==1?`<button type="button" role="menuitem" data-ai="start-new">${t('ai.draft_with_ai')}</button>`:'',
     step.now!==3?`<button type="button" role="menuitem" data-ai="integrate-pick" ${step.reason||!step.integrable?'disabled':''} title="${esc(step.reason||(!step.integrable?t('ai.integrate_first'):''))}">${t('ai.integrate_button')}</button>`:'',
     `<button type="button" role="menuitem" data-ai="examples">${t('ai.library')}</button>`];
   return `<details class="more-menu"><summary class="btn" aria-label="${t('imp.step.more')}" title="${t('imp.step.more')}">⋯</summary><div class="more-menu-list" role="menu">${items.join('')}</div></details>`;
@@ -768,7 +878,7 @@ const baseRenderWorkspaceAi=renderWorkspace;
 renderWorkspace=function(){closeAiPopover();baseRenderWorkspaceAi();};
 
 // ---- step 4: topics (dialog) → "What will be sent" page, where the person ticks files / columns → generation with progress.
-// Nothing is ticked unless the person ticks it. Every run makes new drafts.
+// Restore the last explicit selections for this activity. Every run makes new drafts.
 let aiFlow=null,aiFlowTimer=null,aiFlowSeq=0;
 async function aiTopics(){if(!aiTopicsCache)aiTopicsCache=(await api('/impact-topics')).topics;return aiTopicsCache;}
 // Files › columns (question / transcript / document…) that can be ticked; each column holds source keys.
@@ -776,38 +886,183 @@ function aiFlowFiles(){
   const visible=aiFlow.sources.filter(s=>aiFlow.include_unconfirmed||s.review_status==='confirmed');
   return sourceTree(visible).map(file=>({id:file.id,label:file.label,columns:file.children.flatMap(cat=>cat.children.map(col=>({id:col.id,label:col.label,category:cat.label,keys:nodeKeys(col)})))}));
 }
-async function aiStart(){
-  const sources=(await api(`/activities/${activity.id}/impact-sources`)).sources;
-  if(!sources.length){toast(t('ai.no_sources'));return;}
-  aiFlow={sources,picked:new Set(),include_unconfirmed:false,topics:null,preview:null};
-  await aiTopicPicker();
+// Each activity remembers its own checkboxes and source columns. Project topics share definitions only.
+const topicWrites=new Map();
+const topicText=(zh,en)=>uiLang==='en'?en:zh;
+function topicLibrary(flow){
+  return [...flow.builtin,...flow.local.custom,...flow.shared];
 }
-async function aiTopicPicker(){
-  const topics=await aiTopics(),chosen=new Set((aiFlow?.topics||[]).map(tp=>tp.name));
-  openModal(t('ai.topics.title'),`<p class="helper">${t('ai.topics.help')}</p><fieldset class="ai-topic-list"><legend>${t('ai.topics.builtin')}</legend>${topics.map((tp,i)=>`<label class="inline-check"><input type="checkbox" data-ai-topic="${i}" ${chosen.has(tp.name)?'checked':''}><span><strong>${esc(tp.name)}</strong></span></label>`).join('')}</fieldset><details class="ai-custom"><summary>${t('ai.topics.custom')}</summary><label for="ai-custom-name">${t('ai.topics.topic')}</label><input id="ai-custom-name" maxlength="40"><details><summary class="text-link">${t('ai.topics.edit_words')}</summary><label for="ai-custom-query">${t('ai.topics.words')}</label><input id="ai-custom-query" maxlength="300" placeholder="${t('ai.topics.words_placeholder')}"><div class="actions"><button class="btn small" type="button" data-ai="expand">${t('ai.topics.expand')}</button></div><p id="ai-expand-status" class="helper" role="status"></p></details></details><p class="form-error" id="form-error" role="alert"></p><div class="modal-actions"><button class="btn" type="button" data-action="close-modal">${t('common.cancel')}</button><button class="btn primary" type="button" data-ai="preview">${t('ai.topics.next')}</button></div>`);
+function topicStatus(flow){
+  if(flow!==aiFlow)return;
+  for(const el of document.querySelectorAll('[data-topic-status]')){
+    el.textContent=flow.error|| (flow.saving?topicText('儲存中…','Saving…'):topicText('設定已儲存','Settings saved'));
+    el.classList.toggle('form-error',!!flow.error);
+  }
+}
+function saveTopicSettings(flow=aiFlow){
+  const local={...flow.local,picked:[...flow.picked],include_unconfirmed:flow.include_unconfirmed};
+  const payload=JSON.stringify({local,shared:flow.shared});
+  const token=flow.writeToken=Symbol();
+  flow.saving=true;flow.error='';topicStatus(flow);
+  const job=(topicWrites.get(flow.aid)||Promise.resolve()).then(async()=>{
+    if(flow.writeToken!==token)return; // Skip superseded keystrokes while a request is in flight.
+    try{
+      const result=await api('/activities/'+flow.aid+'/topic-settings','PATCH',{...JSON.parse(payload),revision:flow.revision});
+      flow.revision=result.revision;
+      flow.error='';
+    }catch(e){flow.error=topicText('未儲存。','Not saved. ')+e.message;}
+  }).finally(()=>{
+    if(topicWrites.get(flow.aid)===job){
+      topicWrites.delete(flow.aid);flow.saving=false;topicStatus(flow);
+      if(flow.error&&(!modal.open||flow!==aiFlow))toast(flow.error);
+    }
+  });
+  topicWrites.set(flow.aid,job);
+  return job;
+}
+async function aiStart(){
+  const aid=activity.id;
+  await topicWrites.get(aid);
+  const [sourceData,settings,topics]=await Promise.all([api('/activities/'+aid+'/impact-sources'),api('/activities/'+aid+'/topic-settings'),aiTopics()]);
+  if(activity?.id!==aid||workspacePage!=='impact')return;
+  const local={custom:[],selected:[],hidden:[],draft:{},...settings.local};
+  const builtin=topics.map(tp=>({...tp,id:'builtin:'+tp.name}));
+  aiFlow={aid,builtin,local,shared:settings.shared,revision:settings.revision,sources:sourceData.sources,
+    picked:new Set(local.picked||[]),include_unconfirmed:!!local.include_unconfirmed,topics:null,preview:null};
+  const valid=new Set(topicLibrary(aiFlow).map(tp=>tp.id));
+  local.selected=local.selected.filter(id=>valid.has(id)&&!local.hidden.includes(id));
+  if(!settings.revision[1])local.draft.share=false;
+  if(local.draft.id&&!valid.has(local.draft.id))local.draft={...local.draft,id:'',share:false};
+  const columns=new Set(aiFlowFiles().flatMap(f=>f.columns.map(c=>c.id)));
+  for(const id of aiFlow.picked)if(!columns.has(id))aiFlow.picked.delete(id);
+  aiTopicPicker();
+}
+function aiTopicPicker(){
+  const flow=aiFlow,local=flow.local,txt=topicText;
+  let managing=false;
+  openModal(t('ai.topics.title'),`<div class="topic-picker" data-no-draft>
+    <p class="helper">${t('ai.topics.help')}</p>
+    <div class="topic-head"><h3>${t('ai.topics.builtin')}</h3><button type="button" class="text-link" id="topic-manage"></button></div>
+    <div class="topic-builtins"></div>
+    <div id="topic-libraries"></div>
+    <details class="ai-custom"><summary>${t('ai.topics.custom')}</summary>
+      <label for="ai-custom-name">${t('ai.topics.topic')}</label><input id="ai-custom-name" maxlength="40">
+      <div class="topic-head"><label for="ai-custom-query">${t('ai.topics.words')}</label><button type="button" class="text-link" data-ai="expand" ${activity.ai_enabled&&activity.ai_mode!=='offline'?'':'disabled'}>${t('ai.topics.expand')}</button></div>
+      <input id="ai-custom-query" maxlength="300" placeholder="${t('ai.topics.words_placeholder')}">
+      <p id="ai-expand-status" class="helper" role="status"></p>
+      <div class="topic-head"><label class="inline-check" ${flow.revision[1]?'':'hidden'}><input type="checkbox" id="topic-share">${txt('專案共用','Share with project')} ${esc(activity.project?.name||'')}</label>
+      <div class="actions"><button type="button" class="btn small" id="topic-clear">${txt('清除','Clear')}</button><button type="button" class="btn small" id="topic-store"></button></div></div>
+    </details>
+    <p class="form-error" id="form-error" role="alert"></p>
+    <div class="modal-actions"><small data-topic-status role="status"></small><button class="btn" type="button" data-action="close-modal">${txt('關閉','Close')}</button><button class="btn primary" type="button" data-ai="preview">${t('ai.topics.next')}</button></div></div>`);
   modal.classList.add('ai-dialog');
+  const root=modal.querySelector('.topic-picker'),editor=root.querySelector('details');
+  const name=$('#ai-custom-name'),query=$('#ai-custom-query'),share=$('#topic-share'),error=$('#form-error');
+  const check=tp=>`<label class="inline-check"><input type="checkbox" data-ai-topic="${esc(tp.id)}" ${local.selected.includes(tp.id)?'checked':''}><span>${esc(tp.name)}</span></label>`;
+  function draw(){
+    $('#topic-manage').textContent=managing?txt('完成','Done'):txt('管理顯示','Manage visibility');
+    root.querySelector('.topic-builtins').innerHTML=flow.builtin.map(tp=>{
+      const hidden=local.hidden.includes(tp.id);
+      if(!managing)return hidden?'':check(tp);
+      return `<label class="inline-check"><input type="checkbox" data-visible="${esc(tp.id)}" ${hidden?'':'checked'}>${esc(tp.name)}</label>`;
+    }).join('');
+    if(managing)root.querySelector('.topic-builtins').insertAdjacentHTML('afterbegin',`<small>${txt('勾選要在此活動顯示的主題','Check topics to display in this activity')}</small>`);
+    $('#topic-libraries').innerHTML=[[txt('此活動的主題','Activity topics'),local.custom],[txt('專案共用主題','Project topics'),flow.shared]].map(([title,list])=>list.length?`<h3>${title}</h3>${list.map(tp=>`<div class="topic-entry"><div>${check(tp)}<small>${esc(tp.query)}</small></div><button type="button" class="text-link" data-topic-edit="${tp.id}">${t('common.edit')}</button><button type="button" class="text-link" data-topic-remove="${tp.id}">${txt('刪除','Delete')}</button></div>`).join('')}`:'').join('');
+    topicStatus(flow);
+  }
+  const loadEditor=d=>{
+    local.draft=d;
+    name.value=d.name||'';query.value=d.query||'';share.checked=!!d.share;
+    share.disabled=!!d.id?.startsWith('project:');
+    editor.open=!!(d.id||d.name||d.query||d.share);
+    editor.querySelector('summary').textContent=d.id?txt('編輯主題','Edit topic'):t('ai.topics.custom');
+    $('#topic-store').textContent=d.id?txt('儲存修改','Save changes'):txt('新增並勾選','Add and select');
+    $('#ai-expand-status').textContent='';error.textContent='';
+  };
+  loadEditor(local.draft);draw();
+  $('#topic-manage').onclick=()=>{managing=!managing;draw();};
+  root.oninput=e=>{
+    if(![name,query,share].includes(e.target))return;
+    local.draft={id:local.draft.id||'',name:name.value,query:query.value,share:share.checked};
+    saveTopicSettings(flow);
+  };
+  root.onchange=e=>{
+    const el=e.target,id=el.dataset.aiTopic||el.dataset.visible;
+    if(!id)return;
+    if(el.dataset.visible){
+      local.hidden=local.hidden.filter(k=>k!==id);
+      if(!el.checked){local.hidden.push(id);local.selected=local.selected.filter(k=>k!==id);}
+    }else{
+      local.selected=local.selected.filter(k=>k!==id);
+      if(el.checked)local.selected.push(id);
+    }
+    saveTopicSettings(flow);
+  };
+  $('#topic-clear').onclick=()=>{loadEditor({});saveTopicSettings(flow);};
+  $('#topic-libraries').onclick=async e=>{
+    const {topicEdit,topicRemove}=e.target.dataset;
+    const tp=topicLibrary(flow).find(x=>x.id===(topicEdit||topicRemove));if(!tp)return;
+    const shared=tp.id.startsWith('project:');
+    if(topicEdit){
+      if((local.draft.name||local.draft.query)&&!await askConfirm(txt('捨棄編輯中的內容？','Discard the current edits?')))return;
+      loadEditor({...tp,share:shared});name.focus();
+    }else{
+      const prompt=shared?txt('從整個專案刪除這個共用主題？既有草稿會保留。','Delete this topic across the project? Existing drafts will be kept.'):txt('刪除此主題？既有草稿會保留。','Delete this topic? Existing drafts will be kept.');
+      if(!await askConfirm(tp.name+' · '+prompt,{danger:true}))return;
+      if(shared)flow.shared=flow.shared.filter(x=>x!==tp);else local.custom=local.custom.filter(x=>x!==tp);
+      local.selected=local.selected.filter(k=>k!==tp.id);
+      if(local.draft.id===tp.id)loadEditor({});
+    }
+    draw();saveTopicSettings(flow);
+  };
+  flow.commitTopic=async()=>{
+    const value=name.value.trim(),id=local.draft.id;
+    if(!value){error.textContent=t('ai.expand.enter');return false;}
+    if(topicLibrary(flow).some(tp=>tp.id!==id&&tp.name.toLowerCase()===value.toLowerCase())){
+      error.textContent=txt('已有同名主題，請改用其他名稱。','A topic with that name already exists.');return false;
+    }
+    if(id&&share.checked&&!await askConfirm(txt('將修改套用至整個專案的共用主題？','Apply these changes to this project’s shared topic?')))return false;
+    const promote=id?.startsWith('activity:')&&share.checked;
+    const list=share.checked?flow.shared:local.custom;
+    const tp={name:value,query:query.value.trim(),id:(!promote&&id)||((share.checked?'project:':'activity:')+crypto.randomUUID())};
+    if(promote){
+      local.custom=local.custom.filter(x=>x.id!==id);
+      local.selected=local.selected.map(k=>k===id?tp.id:k);
+      list.push(tp);
+    }else if(id)list[list.findIndex(x=>x.id===id)]=tp;
+    else{list.push(tp);local.selected.push(tp.id);}
+    loadEditor({});draw();await saveTopicSettings(flow);return !flow.error;
+  };
+  $('#topic-store').onclick=()=>flow.commitTopic();
+}
+async function aiFlowFromTopics(){
+  const flow=aiFlow,d=flow.local.draft;
+  const original=topicLibrary(flow).find(tp=>tp.id===d.id);
+  const edited=original&&(original.name!==d.name||original.query!==d.query||d.share!==d.id.startsWith('project:'));
+  if((edited||(!original&&(d.name||d.query)))&&!await flow.commitTopic())return;
+  const topics=topicLibrary(flow).filter(tp=>flow.local.selected.includes(tp.id)).map(({name,query})=>({name,query}));
+  if(!topics.length){$('#form-error').textContent=t('ai.topics.none');return;}
+  if(topics.length>10){$('#form-error').textContent=topicText('一次最多選擇 10 個主題。','Choose up to 10 topics at a time.');return;}
+  await saveTopicSettings(flow);
+  if(flow!==aiFlow||flow.error||!modal.open)return;
+  flow.topics=topics;flow.preview=null;modal.close();window.scrollTo(0,0);renderWorkspace();
 }
 function aiFlowKeys(){
   const keys=new Set();for(const file of aiFlowFiles())for(const col of file.columns)if(aiFlow.picked.has(col.id))col.keys.forEach(k=>keys.add(k));
   return [...keys];
 }
-function aiFlowFromTopics(){
-  const topics=[...modal.querySelectorAll('[data-ai-topic]:checked')].map(i=>aiTopicsCache[Number(i.dataset.aiTopic)]);
-  const name=$('#ai-custom-name').value.trim();if(name)topics.push({name,query:$('#ai-custom-query').value.trim()});
-  if(!topics.length){$('#form-error').textContent=t('ai.topics.none');return;}
-  aiFlow.topics=topics;aiFlow.preview=null;modal.close();window.scrollTo(0,0);renderWorkspace();
-}
 function aiFlowPage(){
   const files=aiFlowFiles(),picked=aiFlow.picked,count=aiFlowKeys().length;
   const fileHtml=files.map(file=>{const on=file.columns.filter(c=>picked.has(c.id)).length;return `<div class="flow-file"><label class="flow-file-row"><input type="checkbox" data-flow-file="${esc(file.id)}" ${on&&on===file.columns.length?'checked':''} ${on&&on<file.columns.length?'data-indeterminate':''}><strong>${esc(file.label)}</strong><span class="count">${t('flow.columns_picked',{on,n:file.columns.length})}</span></label><ul>${file.columns.map(c=>`<li><label class="inline-check"><input type="checkbox" data-flow-col="${esc(c.id)}" ${picked.has(c.id)?'checked':''}><span>${esc(c.label)}<small>${esc(c.category)} · ${t('flow.n_items',{n:c.keys.length})}</small></span></label></li>`).join('')}</ul></div>`;}).join('')||`<p class="helper">${t('imp.tree.no_match')}</p>`;
-  return `<div class="impact-flow"><div class="impact-desk-bar"><button class="btn desk-back" type="button" data-ai="topics">${icon('back')} ${t('flow.back')}</button><div class="desk-title"><span class="desk-eyebrow">${t('flow.eyebrow')}</span><strong>${t('flow.title')}</strong></div></div><p class="flow-topics">${t('flow.topics',{n:aiFlow.topics.length,topics:esc(aiFlow.topics.map(tp=>tp.name).join('、'))})}</p><div class="flow-grid"><section class="panel flow-sources"><div class="flow-head"><h3>${t('flow.choose')}</h3><span class="flow-head-actions"><button type="button" class="text-link" data-ai="pick-all">${t('flow.select_all')}</button><button type="button" class="text-link" data-ai="pick-none">${t('flow.clear')}</button></span></div><p class="helper">${t('flow.choose_help')}</p>${fileHtml}<label class="inline-check flow-pending"><input type="checkbox" id="flow-pending" ${aiFlow.include_unconfirmed?'checked':''}> ${t('imp.editor.include_pending')}</label></section><section class="panel flow-summary" id="flow-summary" aria-live="polite">${count?`<p class="helper">${t('common.loading')}</p>`:`<p class="warning-text">${t('flow.none_selected')}</p>`}</section></div><p class="form-error" id="form-error" role="alert"></p><div class="flow-foot"><button type="button" class="btn" data-ai="cancel-flow">${t('common.cancel')}</button><button type="button" class="btn primary" data-ai="send" ${count&&activity.ai_enabled?'':'disabled'}>${t('ai.preview.send',{n:aiFlow.topics.length})}</button></div></div>`;
+  return `<div class="impact-flow"><div class="impact-desk-bar"><button class="btn desk-back" type="button" data-ai="topics">${icon('back')} ${t('flow.back')}</button><div class="desk-title"><span class="desk-eyebrow">${t('flow.eyebrow')}</span><strong>${t('flow.title')}</strong></div></div><p class="flow-topics">${t('flow.topics',{n:aiFlow.topics.length,topics:esc(aiFlow.topics.map(tp=>tp.name).join('、'))})}</p><div class="flow-grid"><section class="panel flow-sources"><div class="flow-head"><h3>${t('flow.choose')}</h3><span class="flow-head-actions"><button type="button" class="text-link" data-ai="pick-all">${t('flow.select_all')}</button><button type="button" class="text-link" data-ai="pick-none">${t('flow.clear')}</button></span></div><p class="helper">${files.length?t('flow.choose_help'):t('ai.no_sources')}</p>${fileHtml}<label class="inline-check flow-pending"><input type="checkbox" id="flow-pending" ${aiFlow.include_unconfirmed?'checked':''}> ${t('imp.editor.include_pending')}</label></section><section class="panel flow-summary" id="flow-summary" aria-live="polite">${count?`<p class="helper">${t('common.loading')}</p>`:`<p class="warning-text">${t('flow.none_selected')}</p>`}</section></div><p class="form-error" id="form-error" role="alert"></p><div class="flow-foot"><small data-topic-status role="status">${esc(aiFlow.error||(aiFlow.saving?topicText("儲存中…","Saving…"):topicText("設定已儲存","Settings saved")))}</small><button type="button" class="btn" data-ai="cancel-flow">${t('common.cancel')}</button><button type="button" class="btn primary" data-ai="send" ${count&&activity.ai_enabled?'':'disabled'}>${t('ai.preview.send',{n:aiFlow.topics.length})}</button></div></div>`;
 }
 // Summary of what would be sent for the ticked columns (read-only preview call; nothing leaves the server).
 function aiFlowSummary(){
   clearTimeout(aiFlowTimer);document.querySelectorAll('.flow-sources [data-indeterminate]').forEach(i=>{i.indeterminate=true;});
   const keys=aiFlowKeys();if(!keys.length)return;
-  const seq=++aiFlowSeq;
+  const seq=++aiFlowSeq,flow=aiFlow;
   aiFlowTimer=setTimeout(async()=>{
+    if(flow!==aiFlow||flow.aid!==activity?.id)return;
     try{
       const p=await api(`/activities/${activity.id}/impact-generate`,'POST',{action:'preview',topics:aiFlow.topics,include_unconfirmed:aiFlow.include_unconfirmed,source_keys:keys});
       if(seq!==aiFlowSeq||!$('#flow-summary'))return;aiFlow.preview=p;
@@ -825,7 +1080,7 @@ document.addEventListener('change',e=>{
   else if(file){const f=aiFlowFiles().find(x=>x.id===file.dataset.flowFile);for(const c of f?.columns||[])file.checked?aiFlow.picked.add(c.id):aiFlow.picked.delete(c.id);}
   else if(e.target.id==='flow-pending')aiFlow.include_unconfirmed=e.target.checked;
   else return;
-  renderWorkspace();
+  saveTopicSettings();aiFlow.preview=null;renderWorkspace();
 });
 function aiProgress(title,steps){
   openModal(title,`<progress id="ai-progress" max="${steps.length-1}" value="0" aria-label="${t('ai.progress.aria')}"></progress><p id="ai-progress-label" class="helper" role="status">${esc(steps[0])}</p><ol class="ai-steps">${steps.map((s,i)=>`<li data-ai-step="${i}" class="pending"><span class="ai-step-dot" aria-hidden="true"></span><span><strong>${esc(s)}</strong><small data-ai-detail></small></span></li>`).join('')}</ol><div class="modal-actions" id="ai-progress-actions"><button class="btn" type="button" data-ai="cancel">${t('ai.progress.stop')}</button></div>`);
@@ -839,7 +1094,10 @@ function aiStep(i,state,detail=''){
 }
 function aiFinish(html){const actions=$('#ai-progress-actions');if(actions)actions.innerHTML=html;}
 async function aiRun(){
-  const flow=aiFlow,keys=aiFlowKeys();
+  const flow=aiFlow;
+  await topicWrites.get(flow.aid);
+  if(flow!==aiFlow||flow.error)return;
+  const keys=aiFlowKeys();
   if(!keys.length){$('#form-error').textContent=t('flow.none_selected');return;}
   const topics=flow.topics,steps=[t('ai.run.preparing'),...topics.map((tp,i)=>t('ai.run.topic',{i:i+1,total:topics.length,name:tp.name})),t('ai.run.verifying'),t('ai.run.done')];
   aiProgress(t('ai.run.title'),steps);
@@ -905,11 +1163,14 @@ document.addEventListener('click',async e=>{
     if(action==='expand'){
       const name=$('#ai-custom-name').value.trim();if(!name){$('#ai-expand-status').textContent=t('ai.expand.enter');return;}
       setButtonBusy(button,true);$('#ai-expand-status').textContent=t('ai.expand.asking');
-      const r=await api('/impact-topics/expand','POST',{name});$('#ai-custom-query').value=r.query;$('#ai-expand-status').textContent=t('ai.expand.done');setButtonBusy(button,false);
+      const input=$('#ai-custom-query'),previous=input.value;
+      const r=await api('/impact-topics/expand','POST',{name});
+      if(!input.isConnected||name!==$('#ai-custom-name').value.trim()||previous!==input.value){setButtonBusy(button,false);return;}
+      input.value=r.query;input.dispatchEvent(new Event('input',{bubbles:true}));$('#ai-expand-status').textContent=t('ai.expand.done');setButtonBusy(button,false);
     }
-    if(action==='preview')aiFlowFromTopics();
+    if(action==='preview')await aiFlowFromTopics();
     if(action==='cancel-flow'){aiFlow=null;renderWorkspace();}
-    if(action==='pick-all'||action==='pick-none'){for(const f of aiFlowFiles())for(const c of f.columns)action==='pick-all'?aiFlow.picked.add(c.id):aiFlow.picked.delete(c.id);renderWorkspace();}
+    if(action==='pick-all'||action==='pick-none'){for(const f of aiFlowFiles())for(const c of f.columns)action==='pick-all'?aiFlow.picked.add(c.id):aiFlow.picked.delete(c.id);saveTopicSettings();aiFlow.preview=null;renderWorkspace();}
     if(action==='send')await aiRun();
     if(action==='cancel'){aiCancel=true;button.disabled=true;button.textContent=t('ai.progress.stopping');}
     if(action==='to-list'){modal.close();const editor=activeImpactEditor();if(editor?.dirty)deskDraftWrite(editor);impactEditors.delete(activity.id);renderWorkspace();}

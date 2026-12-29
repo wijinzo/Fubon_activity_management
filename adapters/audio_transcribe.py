@@ -168,7 +168,8 @@ def request_params(prompt):
 
 def transcribe(path, prompt, opener=None, clock_fn=time.monotonic):
     """Send one audio file. Returns {"segments": [...], "duration", "request_id", "elapsed"}. Raises TranscriptionError."""
-    key = env_config.get("GROQ_API_KEY")
+    import review_tools
+    key = None if review_tools.mode.get() == "offline" else env_config.get("GROQ_API_KEY")
     if not key:
         raise TranscriptionError(t("audio.err.not_configured"))
     params = request_params(prompt)
@@ -182,6 +183,8 @@ def transcribe(path, prompt, opener=None, clock_fn=time.monotonic):
     try:
         with (opener or urllib.request.urlopen)(request, timeout=TIMEOUT_SECONDS) as response:
             raw = response.read()
+            if review_tools.calls.get() is not None:
+                review_tools.calls.get().append(("Groq",params["model"],{}))
     except urllib.error.HTTPError as error:
         detail = _service_message(error.read() or b"", key)
         raise TranscriptionError(t("audio.err.service", code=error.code, detail=detail))

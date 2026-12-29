@@ -1,0 +1,77 @@
+const assert=require('node:assert/strict');
+const {chromium}=require(require('node:path').join(process.argv[2],'playwright'));
+const base='http://127.0.0.1:8777';
+(async()=>{
+ const fixture=require('node:child_process').spawn(process.argv[4],['-X','utf8','tests/browser_server.py'],{windowsHide:true,env:{...process.env,FIELDNOTE_ENV_FILE:'.test-runs/no-env',OPENAI_API_KEY:'',GROQ_API_KEY:''},stdio:['ignore','pipe','ignore']});
+ let browser;
+ try{
+  await new Promise((resolve,reject)=>{fixture.once('error',reject);fixture.once('exit',code=>reject(Error('Fixture exit '+code)));fixture.stdout.on('data',d=>{if(d.toString().includes('Browser fixture ready'))resolve();});});
+  browser=await chromium.launch({headless:true,executablePath:process.argv[3]});
+  const page=await browser.newPage({viewport:{width:1400,height:900}});
+  page.setDefaultTimeout(5000);
+  const errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error(e.message);});
+  const post=async(path,data)=>{const r=await page.request.post(base+'/api'+path,{data});assert(r.ok(),await r.text());return r.json();};
+  const project=await post('/projects',{name:'Synthetic project'});
+  const a=await post('/activities',{activity_name:'Synthetic activity',activity_date:'2026-04-16',project_id:project.id});
+  const path='/activities/'+a.id;
+  for(const n of [30,40])await post(path+'/records',{title:'Attendance '+n,category:'outputs',fields:{participant_count:n},source:{kind:'manual',original_values:{0:'Registered '+n}}});
+  await post(path+'/records',{title:'Observed change',category:'impact',fields:{evaluation_notes:'More confidence'}});
+  const add=async(title,category,fields)=>{
+    const data=await post(path+'/records',{title,category,fields});
+    return data.records.find(r=>r.title===title).id;
+  };
+  const hours=await add('Teacher','inputs',{total_person_hours:12});
+  const org=await add('Partner','stakeholders',{organization_name:'School A'});
+  const first=(await page.request.get(base+'/api'+path).then(r=>r.json())).records.find(r=>r.title==='Attendance 30');
+  await post(path+'/confirm',{record_ids:[hours,org,first.id]});
+  await add('Volunteer','inputs',{total_person_hours:4.5,organization_name:'School A'});
+  await add('Another partner','stakeholders',{organization_name:'School B'});
+  await add('Other role','stakeholders',{organization_name:'School B',participant_group:'Parents'});
+  const excluded=await add('Excluded','inputs',{total_person_hours:99,organization_name:'Excluded'});
+  await post(path+'/exclude',{record_ids:[excluded]});
+  await page.goto(base+'/#activity/'+a.id+'/overview');
+  const scope=page.locator('#overview-scope');
+  const values=()=>page.locator('button.metric-card>strong').allTextContents();
+  assert.equal(await scope.inputValue(),'confirmed');
+  assert.deepEqual((await values()).slice(0,3),['30','12','1']);
+  assert.deepEqual(await page.locator('.pending-metric').allTextContents(),['另有 40 人次待審核','另有 4.5 人時待審核','另有 1 個新單位待審核']);
+  await scope.selectOption('all');
+  assert.deepEqual((await values()).slice(0,3),['70','16.5','2']);
+  assert.equal(await page.locator('.pending-metric').count(),0);
+  await scope.selectOption('confirmed');
+  const click=sel=>page.locator(sel).first().click();
+  const close=()=>click('#modal .close-btn');
+  for(const [key,totals] of [['participant_count',['30 人次','40 人次']],['total_person_hours',['12 人時','4.5 人時','']],['organization_name',['1 個單位','1 個單位','']]]){
+    await click('[data-rt="'+key+'"]');
+    assert.deepEqual(await page.locator('#modal .metric-group strong').allTextContents(),totals);
+    assert.deepEqual(await page.locator('#modal .metric-group').evaluateAll(nodes=>nodes.map(n=>n.dataset.status)),['confirmed','pending_review','other'].slice(0,totals.length));
+    await close();
+  }
+  const matrix=async()=>{if(!await page.locator('[data-rt="matrix"]').first().isVisible())await click('.sr-secondary summary');await click('[data-rt="matrix"]');};
+  await matrix();await click('[data-group-tab="outputs"]');await click('#rt-members input');await click('#rt-save');await page.waitForSelector('#modal',{state:'hidden'});
+  await matrix();await click('[data-group-tab="outputs"]');assert.equal(await page.locator('#rt-members input:checked').count(),1);await close();
+  let count=0;
+  await page.route('**/claim-review',route=>route.fulfill(++count===1?{status:503,json:{error:'Mock failure'}}:{json:{finding:'abstain'}}));
+  assert.equal(await page.locator('[data-rt="audit"]').count(),0);
+  await click('a[href$="/review"]');await click('[data-value="imports"]');
+  assert.equal(await page.locator('.import-row').count(),2);
+  await click('[data-rt="audit"]');await click('#rt-run');
+  await click('#rt-jobs section button');await page.locator('#rt-progress').filter({hasText:'1 / 1'}).waitFor();assert.equal(count,2);await close();
+  await click('[data-rt="resolve-import"]');await page.locator('.import-review summary').waitFor();
+  await page.reload();await click('[data-value="imports"]');
+  await click('.import-review summary');await click('.import-review details [data-rt="resolve-import"]');
+  await page.locator('.import-review summary').waitFor({state:'detached'});
+  await page.goto(base+'/#activity/'+a.id+'/overview');await scope.waitFor();
+  await click('[data-rt="settings"]');await page.selectOption('#rt-mode','offline');await click('#rt-mode-save');await page.waitForSelector('#modal',{state:'hidden'});
+  await click('[data-action="upload-data"]');await page.waitForSelector('#upload-form');assert(await page.locator('#upload-photo-auto').isDisabled());await close();
+  await page.setViewportSize({width:390,height:844});await matrix();assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await close();
+  await click('[data-rt="checks"]');await close();
+  await click('a[href$="/report"]');await page.waitForSelector('.slide-panel [data-rt="checks"]');
+  await page.goto(base+'/#project/'+project.id);
+  await page.locator('.rt-list summary').filter({hasText:'2026-04'}).waitFor();
+  await click('.rt-list summary');await click('.rt-list a');
+  await scope.waitFor();
+  assert.deepEqual(errors,[]);console.log('PASS: trace, evidence links, retry isolation, offline mode, mobile and report');
+  await page.request.get(base+'/__test_stop');
+ }finally{if(browser)await browser.close();fixture.kill();}
+})().catch(e=>{console.error(e);process.exitCode=1;});
