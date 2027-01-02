@@ -340,11 +340,36 @@ const DESK_KINDS=[[k=>k.startsWith('audio:'),'ai.pop.audio','錄音逐字稿'],[
 function deskKind(s){return DESK_KINDS.find(([test])=>test(s.key||''))||[null,'ai.pop.record','活動紀錄'];}
 // The real evaluation method from the cited source kinds (report text, Traditional Chinese like the AI output).
 function deskMethod(editor){return [...new Set(deskKeys(editor).map(k=>deskKind(editor.selected.get(k)||{key:k})[2]))].join('、');}
+function reviewCitationLinks(source){
+  const ids=new Set(source.review_ids||[]);
+  const rows=activity.records.filter(r=>ids.has(r.id)&&r.review_status!=='confirmed');
+  if(rows.length)return `<div class="citation-review"><small>${t(source.purpose==='summary'||source.purpose==='statistics'?'desk.pending_rows':'desk.pending_one')}</small>${rows.map(r=>`<button type="button" class="btn small" data-impact="review-row" data-id="${esc(r.id)}">${t('desk.review_row')} · ${esc(r.title)}</button>`).join('')}</div>`;
+  return source.file_id?`<button type="button" class="btn small citation-review" data-impact="review-file" data-id="${esc(source.file_id)}">${t('desk.review_file')}</button>`:'';
+}
+async function syncReviewedSources(editor){
+  if(editor!==activeImpactEditor())return;
+  try{
+    const result=await api(`/activities/${editor.activityId}/impact-sources`);
+    if(editor!==activeImpactEditor())return;
+    editor.sources=result.sources.map(shownUnit);
+    let synced=false;
+    for(const [key,old] of editor.selected){
+      const now=editor.sources.find(s=>s.key===key);
+      if(now?.review_status==='confirmed'&&old.review_status!=='confirmed'&&
+        (now.raw_text??now.text)===(old.raw_text??old.text)&&now.title===old.title&&now.location===old.location){
+        editor.selected.set(key,now);
+        synced=true;
+      }
+    }
+    if(synced){deskDirty(editor);toast(t('desk.synced'));}
+    deskRefresh(editor);
+  }catch(error){toast(error.message);}
+}
 function deskCitedHtml(editor){
   const used=deskReferenced(editor),keys=deskKeys(editor);
   const item=(k,i)=>{
     const s=editor.selected.get(k),current=editor.sources.find(x=>x.key===k),stale=!current||current.fingerprint!==s.fingerprint;
-    return `<li class="cite-item"><button type="button" class="cite-item-main" data-cite-key="${esc(k)}"><span class="cite-chip">${i+1}</span><span><strong>${esc(t(deskKind(s)[1]))}</strong><small>${esc(s.location||s.title||'')}</small></span></button>${stale?`<p class="warning-text">${t('imp.cite.stale')}${current?` <button type="button" class="text-link" data-impact="refresh-citation" data-key="${esc(k)}">${t('imp.cite.use_current')}</button>`:''}</p>`:''}${current&&current.review_status!=='confirmed'?`<p class="warning-text">${t('imp.cite.unconfirmed')}</p>`:''}<div class="cite-item-actions">${used.has(k)?'':`<button type="button" class="btn small" data-impact="insert-source" data-key="${esc(k)}">${t('desk.insert')}</button>`}<button type="button" class="btn small" data-impact="remove-citation" data-key="${esc(k)}" aria-label="${t('desk.remove_source',{n:i+1})}">${t('common.remove')}</button></div></li>`;
+    return `<li class="cite-item"><button type="button" class="cite-item-main" data-cite-key="${esc(k)}"><span class="cite-chip">${i+1}</span><span><strong>${esc(t(deskKind(s)[1]))}</strong><small>${esc(s.location||s.title||'')}</small></span></button>${stale?`<p class="warning-text">${t('imp.cite.stale')} ${t('desk.refresh_help')}${current?` <button type="button" class="text-link" data-impact="refresh-citation" data-key="${esc(k)}">${t('imp.cite.use_current')}</button>`:''}</p>`:''}${current&&current.review_status!=='confirmed'?`<p class="warning-text">${t('imp.cite.unconfirmed')}</p>${reviewCitationLinks(current)}`:''}<div class="cite-item-actions">${used.has(k)?'':`<button type="button" class="btn small" data-impact="insert-source" data-key="${esc(k)}">${t('desk.insert')}</button>`}<button type="button" class="btn small" data-impact="remove-citation" data-key="${esc(k)}" aria-label="${t('desk.remove_source',{n:i+1})}">${t('common.remove')}</button></div></li>`;
   };
   const cited=keys.map((k,i)=>[k,i]).filter(([k])=>used.has(k)),unused=keys.map((k,i)=>[k,i]).filter(([k])=>!used.has(k));
   return `<h3>${t('desk.cited_title')} <span class="count">${cited.length}</span></h3>${cited.length?`<ul class="cite-list">${cited.map(([k,i])=>item(k,i)).join('')}</ul>`:`<p class="helper">${t('desk.cited_none')}</p>`}${unused.length?`<h4 class="cite-sub">${t('desk.not_in_text')}</h4><ul class="cite-list">${unused.map(([k,i])=>item(k,i)).join('')}</ul>`:''}<button type="button" class="btn add-source" data-impact="add-source">＋ ${t('desk.add_source')}</button><p class="helper">${t('desk.add_source_help')}</p>`;
@@ -552,7 +577,7 @@ function impactEditorPanel(editor){
   if(/^AI (草稿|整合)（/.test(editor.fields.evaluation_method||''))editor.fields.evaluation_method=deskMethod(editor);
   const badges=[ai?`<span class="badge ${ai.kind==='final'?'green':'outline'}">${ai.kind==='final'?t('ai.kind_final'):t('ai.kind_topic')}</span>`:'',ai?.topic&&ai.kind!=='final'?`<span class="badge outline">${t('ai.view.topic',{topic:esc(ai.topic)})}</span>`:'',record?.review_status==='integrated'?`<span class="badge">${t('label.integrated')}</span>`:'',`<span class="badge amber" id="desk-check-count" hidden></span>`,record?.citations_stale?`<span class="badge amber">${t('imp.list.sources_changed')}</span>`:''].join('');
   const area=(id,key,rows)=>`<textarea id="${id}" rows="${rows}" maxlength="10000">${esc(editor.fields[key]||'')}</textarea>`;
-  return `${impactDeskBar(editor)}<div class="impact-editor"><section class="impact-writing"><div class="desk-meta">${badges}</div><form id="impact-form"><label for="impact-title">${t('desk.title')}</label><input id="impact-title" maxlength="180" required value="${esc(editor.title)}"><label id="impact-prose-label" for="impact-prose">${t('desk.content')} <span class="helper inline">${t('desk.content_help')}</span></label><div id="impact-prose" class="desk-prose" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="impact-prose-label" spellcheck="false"></div><div id="desk-checks"></div><section id="sentence-review" hidden></section><div id="desk-ai-conflicts"></div><label for="impact-results">${t('label.quantitative_results')}</label>${area('impact-results','quantitative_results',2)}<label for="impact-method">${t('label.evaluation_method')}</label><input id="impact-method" maxlength="500" placeholder="${t('desk.method_placeholder')}" value="${esc(editor.fields.evaluation_method||'')}"><label for="impact-limitations">${t('label.limitations')}</label>${area('impact-limitations','limitations',2)}<p id="impact-error" class="form-error" role="alert"></p></form>${ai?.dropped?.length?`<p class="helper">${t('ai.view.dropped',{n:ai.dropped.length})}</p>`:''}${(n=>n?`<p class="helper warning-text">${t('ai.view.uncited',{n})}</p>`:'')((ai?.uncited||[]).filter(k=>!editor.selected.has(k)).length)}</section><aside class="impact-evidence" id="impact-cited"></aside></div>`;
+  return `${impactDeskBar(editor)}<div class="impact-editor">${panelGrip("evidence")}<section class="impact-writing"><div class="desk-meta">${badges}</div><form id="impact-form"><label for="impact-title">${t('desk.title')}</label><input id="impact-title" maxlength="180" required value="${esc(editor.title)}"><label id="impact-prose-label" for="impact-prose">${t('desk.content')} <span class="helper inline">${t('desk.content_help')}</span></label><div id="impact-prose" class="desk-prose" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="impact-prose-label" spellcheck="false"></div><div id="desk-checks"></div><section id="sentence-review" hidden></section><div id="desk-ai-conflicts"></div><label for="impact-results">${t('label.quantitative_results')}</label>${area('impact-results','quantitative_results',2)}<label for="impact-method">${t('label.evaluation_method')}</label><input id="impact-method" maxlength="500" placeholder="${t('desk.method_placeholder')}" value="${esc(editor.fields.evaluation_method||'')}"><label for="impact-limitations">${t('label.limitations')}</label>${area('impact-limitations','limitations',2)}<p id="impact-error" class="form-error" role="alert"></p></form>${ai?.dropped?.length?`<p class="helper">${t('ai.view.dropped',{n:ai.dropped.length})}</p>`:''}${(n=>n?`<p class="helper warning-text">${t('ai.view.uncited',{n})}</p>`:'')((ai?.uncited||[]).filter(k=>!editor.selected.has(k)).length)}</section><aside class="impact-evidence" id="impact-cited"></aside></div>`;
 }
 // Sources and citations are shown in the reader's language (server: show_*); the originals stay for parsing.
 const shownUnit=u=>u.show_title==null?u:{...u,raw_location:u.location,raw_text:u.text,title:u.show_title,location:u.show_location,text:u.show_text};
@@ -685,6 +710,13 @@ document.addEventListener('click',async e=>{
     if(action==='process'){setButtonBusy(button,true);const result=await api(`/files/${id}/process`,'POST',{});$('#process-message').textContent=result.message;setButtonBusy(button,false);}
     if(action==='new'||action==='open'||action==='review-next'){setButtonBusy(button,true);await openImpact(action!=='new'?activity.records.find(r=>r.id===id):null);if(button.isConnected)setButtonBusy(button,false);}
     const editor=activeImpactEditor();
+    if(action==='review-row'||action==='review-file'){
+      if(editor.dirty)deskDraftWrite(editor);
+      if(action==='review-row')detailDrawer(activity.records.find(r=>r.id===id));
+      else prepareFile(activity.files.find(f=>f.id===id));
+      modal.addEventListener('close',()=>syncReviewedSources(editor),{once:true});
+      return;
+    }
     if(action==='refresh-sources'){
       setButtonBusy(button,true);const result=await api(`/activities/${activity.id}/impact-sources`);editor.sources=result.sources.map(shownUnit);renderWorkspace();toast(t('imp.toast_refreshed'));
     }
@@ -704,6 +736,16 @@ document.addEventListener('click',async e=>{
       openModal(t('imp.source.title'),`${sourceFile?sourceBar({file:sourceFile,name:sourceFile.name,meta:esc(source.location||t('imp.tree.original_source')),workbook:true}):source.file_id?`<p class="warning-text">${t('imp.source.file_deleted')}</p>`:`<p class="helper">${t('imp.source.record')}</p>`}<h3>${esc(source.title)}</h3><p>${esc(source.location||t('imp.tree.original_source'))} · ${esc(source.purpose)}</p>${badge(source.review_status)}<pre class="source-quote">${esc(source.text)}</pre><p class="helper">${t('imp.source.provenance')}</p>`);
     }
     if(action==='confirm'||action==='reopen'){
+      if(action==='confirm'&&deskKeys(editor).some(k=>{
+        const live=editor.sources.find(s=>s.key===k);
+        return live?.review_status!=='confirmed'||live.fingerprint!==editor.selected.get(k).fingerprint;
+      })){
+        $('#impact-error').textContent=t('desk.resolve');
+        const first=$('#impact-cited .warning-text');
+        first?.scrollIntoView({block:'center'});
+        first?.closest('li')?.querySelector('.citation-review button,button.citation-review,.text-link,.cite-item-main')?.focus({preventScroll:true});
+        toast(t('desk.resolve'));return;
+      }
       if(action==='confirm'&&!(await askConfirm(t('imp.confirm_reviewed'),{ok:t('imp.editor.confirm')})))return;
       setButtonBusy(button,true);activity=await api(`/records/${editor.id}/${action==='confirm'?'confirm':'reopen'}`,'POST',{});renderWorkspace();toast(action==='confirm'?t('imp.toast_confirmed'):t('imp.toast_reopened'));
     }

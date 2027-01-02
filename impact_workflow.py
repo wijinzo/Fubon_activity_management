@@ -237,7 +237,7 @@ def sources(activity):
         else:
             unit_group = group(file_id, r["category"], "records", t("group.records"))
         add("record:" + r["id"], r["title"], text, source.get("label", "Activity record"),
-            r["review_status"], file_id, "record", r["updated_at"], unit_group)
+            r["review_status"], file_id, "record", r["updated_at"], unit_group, review_ids=[r["id"]])
         file_name = files.get(file_id, {}).get("name", "Questionnaire")
         for response in source.get("responses") or []:
             if not isinstance(response, dict) or not str(response.get("text", "")).strip():
@@ -247,7 +247,7 @@ def sources(activity):
                 f"Question: {question or r['title']}\nAnswer: {response['text']}",
                 f"{file_name} › {source.get('sheet_name')} › {response.get('cell')}",
                 r["review_status"], file_id, "survey", r["updated_at"], unit_group,
-                respondent_id=response.get("respondent_id"))
+                respondent_id=response.get("respondent_id"), review_ids=[r["id"]])
     # Program-computed summaries per file and category.
     buckets = {}
     for r in usable:
@@ -259,7 +259,7 @@ def sources(activity):
         place = files[file_id]["name"] if file_id else "Activity records"
         add(f"summary:{file_id or 'activity'}:{category}", f"Program summary — {category}", text, f"{place} › {category} (computed)",
             status, file_id, "summary", f"{len(records)}:{max(r['updated_at'] for r in records)}",
-            group(file_id, category, "summary", t("group.summary")))
+            group(file_id, category, "summary", t("group.summary")), review_ids=[r["id"] for r in records])
     # Column statistics stored with each questionnaire import.
     for file in activity["files"]:
         for sheet in file.get("survey_stats") or []:
@@ -278,7 +278,8 @@ def sources(activity):
                 add(f"stats:{file['id']}:{sheet['sheet_name']}:{item['column']}", f"{item['header'][:80]} — statistics",
                     f"{item['header']}\n{survey.statistics_text(item)}",
                     f"{file['name']} › {sheet['sheet_name']} › column {item['letter']} (computed)", status, file["id"], "statistics",
-                    sheet["updated_at"], group(file["id"], "observations", f"{sheet['sheet_name']}:{item['column']}", item["header"][:200]))
+                    sheet["updated_at"], group(file["id"], "observations", f"{sheet['sheet_name']}:{item['column']}", item["header"][:200]),
+                    review_ids=[r["id"] for r in records])
     return result
 
 

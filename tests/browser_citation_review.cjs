@@ -1,0 +1,76 @@
+// Synthetic browser acceptance test; starts a disposable server, never data/activity.db.
+const assert=require('node:assert/strict');
+const {chromium}=require(require('node:path').join(process.argv[2],'playwright'));
+const {spawn}=require('node:child_process');
+const base='http://127.0.0.1:8777';
+(async()=>{
+  const fixture=spawn(process.argv[4],['tests/browser_server.py'],{windowsHide:true,stdio:['ignore','pipe','pipe']});
+  let browser;
+  try{
+    await new Promise((resolve,reject)=>{fixture.once('error',reject);fixture.once('exit',code=>reject(Error('Fixture exited '+code)));fixture.stdout.on('data',d=>{if(d.toString().includes('Browser fixture ready'))resolve();});});
+    browser=await chromium.launch({headless:true,executablePath:process.argv[3]});
+    const page=await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:'reduce'}),errors=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    const api=async(path,method='GET',data)=>{const r=await page.request.fetch(base+'/api'+path,{method,data});assert(r.ok(),await r.text());return r.json();};
+    page.setDefaultTimeout(4500);
+    const {id}=await api('/activities','POST',{activity_name:'Review demo',activity_date:'2026-08-04'});
+    const path='/activities/'+id;
+    await api(path+'/records','POST',{category:'outputs',title:'營隊參與人數',fields:{participant_group:'Students',participant_count:28}});
+    const {sources}=await api(path+'/impact-sources');
+    const refs=sources.filter(s=>s.purpose==='record'||s.purpose==='summary');
+    assert.equal(refs.length,2);
+    const {record_id}=await api(path+'/impact-drafts','POST',{version:0,title:'Test impact',fields:{evaluation_method:'questionnaire',evaluation_notes:'Students [1] [2]'},selected_sources:refs.map(({key,fingerprint})=>({key,fingerprint}))});
+    await page.goto(base+'/#activity/'+id+'/impact/draft/'+record_id);
+    const review=page.locator('[data-impact="review-row"]');
+    await review.first().waitFor();
+    assert.equal(await review.count(),2);
+    const drag=async(name,selector,delta)=>{
+      const grip=page.locator('.grip-'+name),target=page.locator(selector);
+      const before=(await target.boundingBox()).width;
+      const box=await grip.boundingBox();
+      const x=box.x+6,y=box.y+55;
+      await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+delta,y,{steps:6});await page.mouse.up();
+      await page.waitForTimeout(270);
+      assert((await target.boundingBox()).width>before+20,name+' resize');
+    };
+    const shot=async(selector,name)=>page.locator(selector).screenshot({path:'output/review-guide/'+name+'.png'});
+    await shot('#impact-cited','source-review');
+    await drag('nav','#sidebar',48);
+    await drag('evidence','#impact-cited',-44);
+    await page.click('[data-impact="confirm"]');
+    assert(await page.locator('#impact-error').innerText());
+    await review.first().click();
+    await drag('drawer','#modal',-60);
+    await page.click('[data-work="detail-status"]');
+    await page.waitForFunction(()=>document.querySelector('#desk-save.primary'));
+    assert.equal(await review.count(),0);
+    await page.click('#desk-save');
+    await page.waitForSelector('[data-impact="confirm"]:enabled');
+    const saved=await api(path);
+    const draft=saved.records.find(r=>r.id===record_id);
+    assert.equal(draft.citations.length,2);
+    assert(draft.citations.every(c=>c.review_status==='confirmed'));
+    await api('/records/'+record_id+'/confirm','POST',{});
+    await page.evaluate(()=>applyProposalField({id:'example',name:'示範營隊活動簡章.pdf',preparation:{review_status:'confirmed',payload:{proposal_items:[{field:'planned_date',value:'2026 年',page:1,quote:'2026 年暑期營隊開始招生。'}]}}},0));
+    assert(await page.isVisible('#proposal-date-status'));
+    await shot('#modal','apply-date');
+    assert(await page.isDisabled('#proposal-apply-form button[type=submit]'));
+    await page.fill('#proposal-apply-value','2026-08-05');
+    assert(await page.isEnabled('#proposal-apply-form button[type=submit]'));
+    await page.evaluate(()=>{
+      const item={category:'stakeholders',nature:'planned',title:'目標受眾',page:2,fields:{audience:'對歷史與影像創作有興趣的高中生'},quote:'招收全臺各地對歷史與影像創作有興趣的高中生，透過三天的課程練習說故事。',record_ids:['demo']};
+      const file={id:'example',name:'示範營隊活動簡章.pdf',preparation:{payload:{report_items:[item]}}};
+      activity.files.push(file);
+      openModal(file.name,documentReportGroupedValues([item],file));
+      modal.classList.add('detail-drawer');
+    });
+    await shot('#modal','document-results');
+    await page.click('.document-value-edit');
+    await page.waitForSelector('.document-inline-edit textarea');
+    await shot('#modal','document-edit');
+    await page.click('[data-document-edit-cancel]');
+    assert(await page.isVisible('.extracted-copy'));
+    assert.deepEqual(errors,[]);
+    console.log('Citation review, resize and date guard passed');
+  }finally{await browser?.close();fixture.kill();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

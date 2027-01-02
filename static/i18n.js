@@ -13,6 +13,17 @@ let uiLang = 'zh-TW';
 try { if (localStorage.getItem(LANG_STORAGE_KEY) === 'en') uiLang = 'en'; } catch {}
 
 const MESSAGES = {
+  'desk.resolve': ['Review the highlighted sources first. Save the draft after updating citations, then confirm the impact.', '請先核對右側標示的來源。更新引用後，儲存草稿再確認衝擊。'],
+  'desk.pending_one': ['Open the record below, check its contents and choose Confirm.', '點下方紀錄核對內容，再按「確認」。'],
+  'desk.pending_rows': ['Review each pending record below. A summary needs all its records confirmed.', '點下方紀錄核對內容，再按「確認」。摘要需等所有相關紀錄都確認。'],
+  'desk.review_file': ['Review the source file', '核對來源檔案'],
+  'desk.review_row': ['Review', '核對'],
+  'desk.synced': ['Source status updated. Save the draft to keep the updated citations.', '已同步來源狀態，請儲存草稿以更新引用。'],
+  'desk.refresh_help': ['Check the updated source, then use the current version. Replace missing sources with another reference.', '請先比對最新內容，再更新引用。若找不到原來源，請加入其他來源替換。'],
+  'proposal.no_date': ['The source has no complete date. Enter a verified date to preview.', '來源缺少完整年月日，請輸入核對過的日期才能預覽。'],
+  'proposal.same_date': ['The source date is incomplete. The current date is unchanged. Enter a different verified date to preview.', '來源缺少完整年月日，已保留原日期，無需再帶入。輸入核對過的新日期後即可預覽。'],
+  'document_report.before': ['Before editing', '修改前'],
+  'panel.resize': ['Drag or use arrow keys to resize. Double-click to reset.', '拖曳或用左右鍵調整寬度，雙擊還原。'],
 
   'document_report.edit_description': ['Edit description', '編輯敘述'],
   'document_report.edit_description_help': ['Edit the organized text; the quotation stays unchanged. Saving checks the data differences again.', '修改整理後的文字，原文引用不變；儲存後會重新比對資料差異。'],
@@ -28,7 +39,6 @@ const MESSAGES = {
   'document_report.not_prepared': ['SROI data has not been prepared yet. Open Prepare SROI data to start.', '尚未整理SROI 資料，請從「整理SROI 資料」開始。'],
   'document_report.no_candidates': ['No stakeholders, inputs or outputs were prepared. Check the document results or scan again.', '目前尚無利害關係人、投入或產出候選資料，可開啟整理結果檢查或重新掃描。'],
   'proposal.pdf_original_help': ['If the PDF does not appear, open Original file below.', '若 PDF 未顯示，可使用下方「原始檔案」開啟。'],
-  'proposal.date_incomplete': ['This source does not state a full date. The existing date is kept; enter a checked full date only if you want to change it.', '這段來源沒有完整年月日，因此保留目前日期；如需調整，請填入核對後的完整日期。'],
   'proposal.preview_help': ['Preview shows the fields and values that will change. Nothing is saved until you confirm.', '預覽會列出將變更的欄位與數值；按下確認後才會儲存。'],
 
   'document_report.description': ['Description', '內容說明'],

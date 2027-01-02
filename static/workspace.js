@@ -1652,3 +1652,44 @@ document.addEventListener('keydown',event=>{
   }
 });
 // The Impact extension starts routing after installing its presentation hooks.
+
+// Independent widths for navigation, the detail dialog and citation panel.
+function panelGrip(name){
+  return `<span class="panel-grip grip-${name}" data-grip="${name}" tabindex="0" role="separator" aria-orientation="vertical" aria-label="${esc(t('panel.resize'))}" title="${esc(t('panel.resize'))}"></span>`;
+}
+(()=>{
+  $('#sidebar').insertAdjacentHTML('beforeend',panelGrip('nav'));
+  modal.insertAdjacentHTML('afterbegin',panelGrip('drawer'));
+  const panels={nav:'.sidebar',drawer:'#modal',evidence:'#impact-cited'};
+  const storage=name=>'fieldnote-width-'+name;
+  const root=document.documentElement;
+  function set(name,width){
+    const prop='--panel-'+name;
+    if(width)root.style.setProperty(prop,width+'px');else root.style.removeProperty(prop);
+    try{if(width)localStorage.setItem(storage(name),String(width));else localStorage.removeItem(storage(name));}catch{}
+  }
+  for(const name in panels){
+    try{const saved=Number(localStorage.getItem(storage(name)));if(saved>0)set(name,saved);}catch{}
+  }
+  function resize(grip,value){
+    const name=grip.dataset.grip;
+    const [min,max]=name==='nav'?[172,Math.min(380,innerWidth*.33)]:name==='drawer'?[360,innerWidth-16]:[260,$('.impact-editor').clientWidth*.55];
+    const width=Math.round(Math.max(min,Math.min(max,value)));
+    set(name,width);
+    for(const [key,n] of Object.entries({min,max,now:width}))grip.setAttribute('aria-value'+key,Math.round(n));
+  }
+  document.addEventListener('pointerdown',e=>{
+    const grip=e.target.closest('[data-grip]');if(!grip||e.button!==0)return;
+    const name=grip.dataset.grip,start=e.clientX,width=$(panels[name]).getBoundingClientRect().width;
+    grip.setPointerCapture(e.pointerId);
+    root.classList.add('panel-sizing');
+    grip.onpointermove=ev=>resize(grip,width+(ev.clientX-start)*(name==='nav'?1:-1));
+    grip.onlostpointercapture=()=>{root.classList.remove('panel-sizing');grip.onpointermove=null;};
+  });
+  document.addEventListener('keydown',e=>{
+    const name=e.target.dataset.grip;if(!name||!['ArrowLeft','ArrowRight'].includes(e.key))return;
+    e.preventDefault();
+    resize(e.target,$(panels[name]).offsetWidth+((e.key==='ArrowRight')===(name==='nav')?16:-16));
+  });
+  document.addEventListener('dblclick',e=>{if(e.target.dataset.grip)set(e.target.dataset.grip,0);});
+})();

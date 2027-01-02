@@ -80,9 +80,17 @@ function applyProposalField(file,index){
   if(!key||prep.review_status!=='confirmed')return;
   const previous=activity[key]||'',suggestion=key==='activity_date'?proposalDateSuggestion(item.value):item.value,value=suggestion||(key==='activity_date'?previous:'');
   const incompleteDate=key==='activity_date'&&!suggestion;
-  openModal(t('proposal.apply_title'),`<form id="proposal-apply-form"><p class="helper">${t('document_report.step')}</p><p>${t('proposal.apply_help')}</p><h3>${t('ws.activity_information')} / ${esc(label(key))}</h3><p>${t('proposal.current')}: ${fmt(previous)}</p><blockquote class="source-quote">${esc(item.value)}<br>${esc(item.quote)}<br>${esc(file.name)} · ${t('att.page_n',{n:item.page})}</blockquote><label for="proposal-apply-value">${t('proposal.new_value')}</label><input id="proposal-apply-value" name="value" type="${key==='activity_date'?'date':'text'}" maxlength="${key==='activity_date'?10:160}" required value="${esc(value)}">${key==='activity_date'?`<p class="helper">${t(incompleteDate?'proposal.date_incomplete':'proposal.apply_date_help')}</p>`:''}<p class="helper">${t('proposal.preview_help')}</p><p id="form-error" class="form-error" role="alert"></p><div id="proposal-apply-preview"></div>${actionsFooter(t('document_report.preview'))}</form>`);
+  openModal(t('proposal.apply_title'),`<form id="proposal-apply-form"><p class="helper">${t('document_report.step')}</p><p>${t('proposal.apply_help')}</p><h3>${t('ws.activity_information')} / ${esc(label(key))}</h3><p>${t('proposal.current')}: ${fmt(previous)}</p><blockquote class="source-quote">${esc(item.value)}<br>${esc(item.quote)}<br>${esc(file.name)} · ${t('att.page_n',{n:item.page})}</blockquote><label for="proposal-apply-value">${t('proposal.new_value')}</label><input id="proposal-apply-value" name="value" type="${key==='activity_date'?'date':'text'}" maxlength="${key==='activity_date'?10:160}" required value="${esc(value)}">${key==='activity_date'&&!incompleteDate?`<p class="helper">${t('proposal.apply_date_help')}</p>`:''}<p class="helper">${t('proposal.preview_help')}</p><p id="form-error" class="form-error" role="alert"></p><p id="proposal-date-status" role="status" class="date-status" hidden></p><div id="proposal-apply-preview"></div>${actionsFooter(t('document_report.preview'))}</form>`);
   let reviewedValue=null;
-  const syncDateButton=()=>{$('#proposal-apply-form button[type=submit]').disabled=incompleteDate&&(!$('#proposal-apply-value').value||$('#proposal-apply-value').value===previous);};
+  const syncDateButton=()=>{
+    const value=$('#proposal-apply-value').value;
+    const reason=incompleteDate&&(!value?'proposal.no_date':value===previous?'proposal.same_date':'');
+    const status=$('#proposal-date-status'),submit=$('#proposal-apply-form button[type=submit]');
+    status.hidden=!reason;
+    status.textContent=reason?t(reason):'';
+    submit.disabled=!!reason;
+    submit.setAttribute('aria-describedby',status.id);
+  };
   syncDateButton();
   $('#proposal-apply-value').oninput=()=>{reviewedValue=null;$('#proposal-apply-preview').innerHTML='';$('#proposal-apply-form button[type=submit]').textContent=t('document_report.preview');syncDateButton();};
   $('#proposal-apply-form').onsubmit=event=>{event.preventDefault();formSubmit(event.target,async fd=>{
